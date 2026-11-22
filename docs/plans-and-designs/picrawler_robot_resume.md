@@ -65,6 +65,16 @@ contact count; the count itself, 200, hid 55 light touches of the front-left foo
 - **Deferred lever:** `TerrainMemory datum_min_load` 0.15 passed 7–9 % of the front feet's touches on the robot (the
   pads report a fifth to two fifths of the weight). After the contact count has been run alone.
 - Bench dashboard: `[F]` switches the purple legs between 200 and 20 counts.
+- **The lift touch, in shadow on the robot (2026-11-22):** `…__2w__fc20__lts` = `__2w__fc20` plus PoseSequencer
+  `lift_touch_m 0.003`, `lift_touch_act 0`. It moves nothing. While a toe is lowered, the rise of the body above that toe is
+  read from the up vector; 3 mm held for 2 ticks would have ended the lowering. Read in `brain_diag.jsonl`, `pose_sequencer`
+  `lift_touch` = [landings it ended, creeps it ended, landings the pad ended first, shadow lowerings, of those the pad then
+  ended, of those that ran to the bound, shadow creeps]. The question for the run: of the lowerings it would have ended, how
+  many did the pad confirm, and how many then ran to the bound with a silent pad. In the simulator with the front pads blind
+  it restores the walk (ledger, to be written when the stairs battery is read); the rule that ends a creep is not yet
+  separated (`lift_touch_creep 0` turns it off).
+- **Archived for later (operator, 2026-11-22):** a piezo disc on the leg as a third touch channel, beside the pads
+  and the chassis lift. The concept, its risks and the first bench step are register item O74.
 
 ## Read before the next session (2026-10-28)
 

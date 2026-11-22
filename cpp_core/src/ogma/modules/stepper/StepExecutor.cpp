@@ -22,8 +22,9 @@ void StepExecutor::engage_now(uint64_t tick_id) {
         const Vec3f hip = kin_.hip1(i), h2 = kin_.hip2(i);
         const double hx = h2.x - hip.x, hz = h2.z - hip.z, hn = std::max(1e-6, std::hypot(hx, hz));
         neutral_[size_t(i)] = Vec3f(float(hip.x + hx / hn * neutral_r_m_), float(-stand_h_m_), float(hip.z + hz / hn * neutral_r_m_));
-        elev_[size_t(i)] = 0.0; elev_landed_[size_t(i)] = 0.0; ground_h_[size_t(i)] = -stand_h_m_; creep_[size_t(i)] = 0.0; air_ticks_[size_t(i)] = 0;
+        elev_[size_t(i)] = 0.0; elev_landed_[size_t(i)] = 0.0; ground_h_[size_t(i)] = -stand_h_m_; creep_[size_t(i)] = 0.0; air_ticks_[size_t(i)] = 0; lift_latch_[size_t(i)] = false; ct_[size_t(i)].stop();
     }
+    lt_.stop(); lt_back_ = false;
     reloc_active_ = false;   // (the planner's drift prediction is reset by the shell at engage)
     shift_acc_ = 0.0; fwd_acc_ = 0.0; fwd_blocked_ = false; still_ticks_ = 0; centre_off_ = false; phase_ticks_ = 0; leg_ = -1; phase_ = Phase::Settle; engaged_at_ = int64_t(tick_id); crouch_ = 0.0; ret_h_ = 0.0;
     yaw_ref_ = (heading_ref_ == "engage" && in_.have_odom_in_) ? in_.odom_in_[2] : 0.0; yaw_err_ = 0.0;
@@ -92,6 +93,19 @@ void StepExecutor::hold_stance() {
                 if (!bearing(i)) creep_[size_t(i)] = std::min(creep_max_m_, creep_[size_t(i)] + creep_v_ * dt_);
                 else creep_[size_t(i)] = std::max(0.0, creep_[size_t(i)] - creep_relax_v_ * dt_);
             }
+            if (lift_touch_m_ > 0.0 && in_.have_up_) {   // the lift touch on a creeping toe: the creep that raises the body above its own toe has found the ground
+                LiftTrack& c = ct_[size_t(i)];
+                if (bearing(i) || creep_[size_t(i)] <= 0.0) c.stop();
+                else if (creep_[size_t(i)] < creep_max_m_) {   // only while the creep is still descending: a tilt after it has stopped is not its doing
+                    if (!c.on) c.start(in_.up_);
+                    Vec3f at; double at_creep = 0.0;
+                    if (!c.fired && c.push(toe_tgt_[size_t(i)], creep_[size_t(i)], in_.up_, lift_touch_m_, lift_touch_ticks_, at, at_creep)) {
+                        c.fired = true;
+                        if (lift_touch_act_ > 0.5 && lift_touch_creep_ > 0.5) { creep_[size_t(i)] = at_creep; lift_latch_[size_t(i)] = true; bearing_[size_t(i)] = true; ++lift_creep_touches_; c.stop(); }
+                        else ++lift_shadow_creep_;
+                    }
+                }
+            }
         }
         // BODY-frame heights (equal legs = a level body on flat ground) plus a LEVELLING term from the IMU: the side the
         // body's up vector leans away from is low, and its toes are sent deeper by level_gain of the geometric correction
@@ -105,6 +119,7 @@ void StepExecutor::hold_stance() {
 
 void StepExecutor::step_machine() {
     ++phase_ticks_;
+    if (phase_ != Phase::Lower) { lt_.stop(); lt_back_ = false; }   // the lift touch's record belongs to one lowering
     const double adv = shift_v_ * dt_;
     switch (phase_) {
     case Phase::Idle: break;
@@ -286,7 +301,7 @@ void StepExecutor::step_machine() {
             land_h_ = h_land; lift_h_ = std::max(h_here, h_land) + lift_clear_m_ + (free_form_ == 3 && free_pending_ > 0 ? free_extra_m_ + free_out_dy_ : 0.0);
             lift_dy_ = lift_h_ - stance_h;                           // the lift as a BODY-frame rise over the stance (a gravity conversion on a rolling body ran a target up and the leg into its stops, 2026-11-08)
             if (miss_reacquire_ > 0.0 && miss_count_[size_t(leg_)] > 0) { const double drop = std::min(0.01 * miss_count_[size_t(leg_)], std::max(0.0, lift_clear_m_ - 0.015)); lift_h_ -= drop; lift_dy_ -= drop; }   // a re-attempt lifts lower
-            phase_ = Phase::Lift; phase_ticks_ = 0; left_ground_ = false; obstacle_run_ = 0; hang_run_ = 0; swing_v_fwd_ = 0.0; swing_d_fwd_ = 0.0; clip_run_ = 0; lower_retreats_ = 0; lift_from_ = cur;
+            phase_ = Phase::Lift; phase_ticks_ = 0; left_ground_ = false; obstacle_run_ = 0; hang_run_ = 0; swing_v_fwd_ = 0.0; swing_d_fwd_ = 0.0; clip_run_ = 0; lower_retreats_ = 0; lift_from_ = cur; lift_latch_[size_t(leg_)] = false;
         }
         break; }
     case Phase::Lift:
@@ -316,7 +331,7 @@ void StepExecutor::step_machine() {
                     // the toe dragged toward the hip along the ground, then lifted higher
                     free_retract_left_ = free_retract_m_ * free_pending_;
                     lift_h_ += free_extra_m_; lift_dy_ += free_extra_m_;
-                    phase_ = Phase::Lift; phase_ticks_ = 0; hang_run_ = 0; left_ground_ = false; obstacle_run_ = 0; swing_v_fwd_ = 0.0; swing_d_fwd_ = 0.0;
+                    phase_ = Phase::Lift; phase_ticks_ = 0; hang_run_ = 0; left_ground_ = false; obstacle_run_ = 0; swing_v_fwd_ = 0.0; swing_d_fwd_ = 0.0; lift_latch_[size_t(leg_)] = false;
                 }
                 if (free_pending_ >= 2) free_pending_ = 3;   // the second attempt on this leg is the last: a third hang lets the timeouts run (no loop)
                 break;
@@ -370,6 +385,20 @@ void StepExecutor::step_machine() {
         Vec3f& tg = toe_tgt_[size_t(leg_)];
         const Vec3f cmd = kin_.toe_of(leg_, angles_[size_t(leg_)]);
         const bool unreachable = len(sub(cmd, tg)) > unreach_tol_m_;
+        bool lift_done = false;
+        if (lift_touch_m_ > 0.0 && in_.have_up_ && !lt_back_) {     // the lift touch: the body rising above the toe it is lowering
+            if (!lt_.on) lt_.start(in_.up_);
+            Vec3f at; double unused = 0.0;
+            if (!lt_.fired && lt_.push(cmd, 0.0, in_.up_, lift_touch_m_, lift_touch_ticks_, at, unused)) {
+                lt_.fired = true;
+                if (lift_touch_act_ > 0.5) { lt_back_ = true; lt_back_ticks_ = 0; lt_back_pose_ = at; lift_back_last_ = double(at.y) - double(cmd.y); }
+                else ++lift_shadow_fires_;
+            }
+        }
+        if (lt_back_) {                                             // back to where the lift began; the landing is taken there
+            tg = lt_back_pose_; ++lt_back_ticks_;
+            lift_done = len(sub(cmd, tg)) < 2.0 * kin_.p.ik_tol_m || lt_back_ticks_ > 25;
+        }
         double v = lower_v_;
         if (lower_fast_v_ > 0.0 && land_sigma_ > 0.0) {            // the memory knows the ground at the landing: fast to a standoff above it, careful beneath
             const double h_tg = double(tg.y) + stand_h_m_ + in_.gravity_h(Vec3f(tg.x, float(-stand_h_m_), tg.z));
@@ -378,8 +407,10 @@ void StepExecutor::step_machine() {
         }
         const bool cant_reach_down = unreachable && double(cmd.y) > double(tg.y) + 0.005;   // the leg is ABOVE its target and cannot get down
         if (unreachable && !cant_reach_down) ++lower_fold_ticks_;    // the leg is below a target it cannot fold up to: descending helps (a 50 mm riser left a front leg at both its stops with its target above the tread, 2026-11-09)
-        if (cant_reach_down && crouch_max_m_ > 0.0) { crouch_ = std::min(crouch_max_m_, crouch_ + crouch_v_ * dt_); ++crouch_ticks_; }   // the body comes down to the toe
-        if (!cant_reach_down) tg.y -= float(v * dt_);
+        if (lt_back_) {}                                             // the lift touch holds the toe where the lift began
+        else if (cant_reach_down && crouch_max_m_ > 0.0) { crouch_ = std::min(crouch_max_m_, crouch_ + crouch_v_ * dt_); ++crouch_ticks_; }   // the body comes down to the toe
+        if (lt_back_) {}
+        else if (!cant_reach_down) tg.y -= float(v * dt_);
         else if (phase_ticks_ % 5 == 0) {                            // out of reach downward: the landing retreats toward the hip and the toe tries again
             const Vec3f hip = kin_.hip1(leg_); const double dx = hip.x - tg.x, dz = hip.z - tg.z, dn = std::hypot(dx, dz);
             if (dn > kin_.p.reach_min_m + retreat_m_) { const Vec3f b = tg; tg.x += float(dx / dn * retreat_m_); tg.z += float(dz / dn * retreat_m_); reloc_add(RelRetreat, b, tg); ++retreats_; ++lower_retreats_; }
@@ -388,10 +419,18 @@ void StepExecutor::step_machine() {
         const double h_cmd = double(cmd.y) + stand_h_m_ + in_.gravity_h(Vec3f(cmd.x, float(-stand_h_m_), cmd.z));   // the commanded toe's height in the stance's terms
         const bool raw_touch = in_.have_contact_ && in_.contact_[size_t(leg_)] > 0.5f && (!in_.have_load_ || in_.load_[size_t(leg_)] >= float(touch_load_));
         touch_run_ = raw_touch ? touch_run_ + 1 : 0;
-        const bool touched = touch_run_ >= touch_ticks_ && phase_ticks_ > 3;
+        const bool pad_touched = touch_run_ >= touch_ticks_ && phase_ticks_ > 3;
+        const bool touched = pad_touched || lift_done;
         const bool sunk = h_cmd < land_h_ - sink_max_m_ || phase_ticks_ > (miss_reacquire_ > 0.0 && miss_ticks_ > 0 ? miss_ticks_ : 4 * phase_max_ticks_) || (miss_reacquire_ > 0.0 && lower_retreats_ >= 6);
         if (touched || sunk) {
             if (sunk) ++lower_sunk_;
+            if (lift_touch_m_ > 0.0) {                               // the lift touch's books for this landing
+                lift_rise_last_ = lt_.rise;
+                if (pad_touched) { lift_rise_pad_ema_ += 0.1 * (lt_.rise - lift_rise_pad_ema_); if (lt_.fired && lift_touch_act_ <= 0.5) ++lift_shadow_first_; else if (!lift_done) ++lift_pad_first_; }
+                else if (lift_done) { ++lift_touches_; lift_latch_[size_t(leg_)] = true; bearing_[size_t(leg_)] = true; }
+                else if (lt_.fired) ++lift_shadow_sunk_;
+            }
+            lt_.stop(); lt_back_ = false;
             // the toe's height where it stopped, against the toes already down: its relative elevation; and the memory's
             // prediction of the ground here against where the toe met it -- the careful stepper's error
             const double h_toe = (touched && in_.have_y_) ? double(in_.y_[size_t(leg_)]) : h_cmd;
@@ -425,6 +464,7 @@ void StepExecutor::sense(uint64_t tick_id) {
         for (int i = 0; i < 4; ++i) {
             bear_[size_t(i)] += a * ((in_.contact_[size_t(i)] > 0.5f ? 1.0 : 0.0) - bear_[size_t(i)]);
             if (bear_[size_t(i)] > bear_on_) bearing_[size_t(i)] = true; else if (bear_[size_t(i)] < bear_off_) bearing_[size_t(i)] = false;
+            if (lift_latch_[size_t(i)]) { if (bear_[size_t(i)] > bear_on_) lift_latch_[size_t(i)] = false; else bearing_[size_t(i)] = true; }   // the lift touch: bearing until the leg lifts, or its pad reads and the pad's rule takes over
         }
     }
 }

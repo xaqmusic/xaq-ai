@@ -120,6 +120,43 @@ public:
     std::array<double, 4> bear_{};
     std::array<bool, 4> bearing_{};
     int touch_run_ = 0;
+    // THE LIFT TOUCH (operator, 2026-11-22, after the first stepper run on the robot: "when the force is in line with the
+    // femur, the toes are very sensitive ... off that line the sensitivity goes down quickly ... if the press lifts the
+    // chassis at the commanded corner, then the toes touched something at the commanded position where the lift began";
+    // then: "the front legs pressed down quite far before lift and swing. We want a sensitive touch that does not tilt the
+    // chassis too much").  The prediction: a toe lowered through free air does not move the body.  The error: the body
+    // point above that toe rises (from the up vector alone: x (ux - ux0) + z (uz - uz0), the reference taken when the
+    // descent began).  A rise of lift_touch_m held lift_touch_ticks ticks is a touch the pad did not report: the toe
+    // returns to the commanded pose it had when the rise began (the surface is there, and the chassis comes back down),
+    // the landing is taken at that pose, and the toe counts as bearing until it next lifts or its pad reads.  The same
+    // rule ends a planted toe's creep.  lift_touch_m 0 = off (byte-identical).  lift_touch_act 0 = shadow: it counts
+    // what it would have done (diag lift_*) and moves nothing.
+    double lift_touch_m_ = 0.0; double lift_touch_act_ = 1.0; double lift_touch_creep_ = 1.0; int lift_touch_ticks_ = 2;
+    struct LiftTrack {
+        static constexpr int N = 96;
+        bool on = false; bool fired = false; int n = 0; int run = 0; double rise = 0.0;
+        std::array<double, 3> up0{};
+        std::array<Vec3f, N> pose{}; std::array<double, N> val{}; std::array<double, N> r{};
+        void start(const std::array<double, 3>& up) { on = true; fired = false; n = 0; run = 0; rise = 0.0; up0 = up; }
+        void stop() { on = false; fired = false; n = 0; run = 0; rise = 0.0; }
+        // one tick of a descent: the commanded toe p (body frame) and a scalar that goes with it (the creep); true on the
+        // tick the rise has held.  at/at_val: the pose and the scalar of the last tick the rise was still under a quarter
+        // of the threshold -- where the lift began.
+        bool push(const Vec3f& p, double v, const std::array<double, 3>& up, double thr, int ticks, Vec3f& at, double& at_val) {
+            rise = double(p.x) * (up[0] - up0[0]) + double(p.z) * (up[2] - up0[2]);
+            pose[size_t(n % N)] = p; val[size_t(n % N)] = v; r[size_t(n % N)] = rise; ++n;
+            run = rise >= thr ? run + 1 : 0;
+            if (run < ticks) return false;
+            at = p; at_val = v;
+            for (int k = n - 1; k >= std::max(0, n - N); --k) { at = pose[size_t(k % N)]; at_val = val[size_t(k % N)]; if (r[size_t(k % N)] < 0.25 * thr) break; }
+            return true;
+        }
+    };
+    LiftTrack lt_; std::array<LiftTrack, 4> ct_{};
+    bool lt_back_ = false; int lt_back_ticks_ = 0; Vec3f lt_back_pose_{};
+    std::array<bool, 4> lift_latch_{};
+    int64_t lift_touches_ = 0; int64_t lift_creep_touches_ = 0; int64_t lift_pad_first_ = 0; int64_t lift_shadow_fires_ = 0; int64_t lift_shadow_first_ = 0; int64_t lift_shadow_sunk_ = 0; int64_t lift_shadow_creep_ = 0;
+    double lift_rise_last_ = 0.0; double lift_rise_pad_ema_ = 0.0; double lift_back_last_ = 0.0;
     double creep_v_ = 0.02; double creep_max_m_ = 0.02; double creep_relax_v_ = 0.005; double elev_deadband_m_ = 0.03;
     int air_ticks_min_ = 100;
     // the elevation of each toe's ground comes from the TERRAIN MEMORY's patch (the ground under the toe against the mean

@@ -1715,6 +1715,14 @@ var publish_toe_y: bool = false
 # the action-to-angle mapping, 116 floats on reality.proprio.leg_model every tick (OGMA_PICRAWLER_LEG_MODEL=1).  The body's
 # own geometry is a fact the robot knows about itself; nothing about the world is in it.
 var publish_leg_model: bool = false
+# THE PAD AS THE ROBOT HAS IT (2026-11-22; the first stepper run on the robot, ledger of that date): the robot's toe pads
+# read a force along the leg and little of one across it, and nothing under some tens of grams, while this body's contact
+# is any physics touch.  Two switches make a sim pad miss touches the way the robot's does, to test what the brain does
+# without them: OGMA_PICRAWLER_PAD_BLIND_LEGS "0,1" (sim leg indices: those pads never read -- contact 0, load 0) and
+# OGMA_PICRAWLER_PAD_MIN_LOAD x (a pad reads only once its foot carries x of the body's weight).  Both off = the body as
+# it was (the published arrays are the same values).  The touch cloud and the true swing fraction keep the physics flag.
+var pad_blind: Array = [false, false, false, false]
+var pad_min_load: float = 0.0
 # THE FORWARD 8x8 TIME-OF-FLIGHT FIELD (OGMA_PICRAWLER_TOF8=1; 2026-11-04, scripts/tof8.gd): 64 slant ranges on
 # sense.tof8 at 15 Hz from a mount on the front face whose height (OGMA_PICRAWLER_TOF8_HEIGHT_MM above the chassis
 # bottom) and downward pitch (OGMA_PICRAWLER_TOF8_PITCH_DEG) are live: [7]/[8] pitch -/+ 5 deg, [9]/[0] height -/+ 10 mm,
@@ -3891,7 +3899,7 @@ func _resolve_env() -> void:
 			  "OGMA_PICRAWLER_HONEST_IMU",
 			  "OGMA_PICRAWLER_POWER_MODEL", "OGMA_PICRAWLER_POWER_LOG",
 			  "OGMA_PICRAWLER_HONEST_TORQUE_CAP", "OGMA_PICRAWLER_HONEST_HOLD_CAP",
-			  "OGMA_PICRAWLER_ULTRASONIC", "OGMA_PICRAWLER_US_DEADZONE", "OGMA_PICRAWLER_FEET_JAC", "OGMA_PICRAWLER_FEET_XZ", "OGMA_PICRAWLER_TOE_Y", "OGMA_PICRAWLER_LEG_MODEL", "OGMA_PICRAWLER_STAIRS_H_MM", "OGMA_PICRAWLER_STAIRS_N", "OGMA_PICRAWLER_STAIRS_TREAD_M", "OGMA_PICRAWLER_STAIRS_START_M", "OGMA_PICRAWLER_STAIRS_WIDTH_M", "OGMA_PICRAWLER_STAIRS_WALLS", "OGMA_PICRAWLER_STAIRS_DOWN", "OGMA_PICRAWLER_TOF8", "OGMA_PICRAWLER_TOF8_PITCH_DEG", "OGMA_PICRAWLER_TOF8_HEIGHT_MM", "OGMA_PICRAWLER_TOF8_FWD_MM", "OGMA_PICRAWLER_TOF8_LAT_MM", "OGMA_PICRAWLER_TOF8_SELF", "OGMA_PICRAWLER_TOF8_CLOUD_M", "OGMA_PICRAWLER_ROOM_SIZE",
+			  "OGMA_PICRAWLER_ULTRASONIC", "OGMA_PICRAWLER_US_DEADZONE", "OGMA_PICRAWLER_FEET_JAC", "OGMA_PICRAWLER_FEET_XZ", "OGMA_PICRAWLER_TOE_Y", "OGMA_PICRAWLER_LEG_MODEL", "OGMA_PICRAWLER_PAD_BLIND_LEGS", "OGMA_PICRAWLER_PAD_MIN_LOAD", "OGMA_PICRAWLER_STAIRS_H_MM", "OGMA_PICRAWLER_STAIRS_N", "OGMA_PICRAWLER_STAIRS_TREAD_M", "OGMA_PICRAWLER_STAIRS_START_M", "OGMA_PICRAWLER_STAIRS_WIDTH_M", "OGMA_PICRAWLER_STAIRS_WALLS", "OGMA_PICRAWLER_STAIRS_DOWN", "OGMA_PICRAWLER_TOF8", "OGMA_PICRAWLER_TOF8_PITCH_DEG", "OGMA_PICRAWLER_TOF8_HEIGHT_MM", "OGMA_PICRAWLER_TOF8_FWD_MM", "OGMA_PICRAWLER_TOF8_LAT_MM", "OGMA_PICRAWLER_TOF8_SELF", "OGMA_PICRAWLER_TOF8_CLOUD_M", "OGMA_PICRAWLER_ROOM_SIZE",
 			  "OGMA_PICRAWLER_CAMERA_ROBOT", "OGMA_PICRAWLER_ODOM", "OGMA_PICRAWLER_ODOM_SCALE",
 			  "OGMA_PICRAWLER_HONEST_VEL_EGO", "OGMA_PICRAWLER_SPEED_CMD", "OGMA_PICRAWLER_GOAL_BEARING_DEG",
 			  "OGMA_PICRAWLER_PUBLISH_CURRENT", "OGMA_PICRAWLER_BROWNOUT",
@@ -3944,6 +3952,13 @@ func _resolve_env() -> void:
 			"OGMA_PICRAWLER_FEET_XZ":           publish_feet_xz   = (v != "0" and v != "")
 			"OGMA_PICRAWLER_TOE_Y":             publish_toe_y     = (v != "0" and v != "")
 			"OGMA_PICRAWLER_LEG_MODEL":         publish_leg_model = (v != "0" and v != "")
+			"OGMA_PICRAWLER_PAD_BLIND_LEGS":
+				for tok in v.split(",", false):
+					if tok.strip_edges().is_valid_int() and int(tok) >= 0 and int(tok) < 4: pad_blind[int(tok)] = true
+				print("picrawler_body: pads blind on sim legs ", pad_blind)
+			"OGMA_PICRAWLER_PAD_MIN_LOAD":
+				pad_min_load = maxf(0.0, v.to_float())
+				print("picrawler_body: a pad reads from ", pad_min_load, " of the body's weight")
 			"OGMA_PICRAWLER_TOF8":              tof8_model        = (v != "0" and v != "")
 			"OGMA_PICRAWLER_TOF8_PITCH_DEG":    _tof8_pitch_env   = v.to_float()
 			"OGMA_PICRAWLER_TOF8_HEIGHT_MM":    _tof8_height_env  = v.to_float() / 1000.0
@@ -8346,7 +8361,14 @@ func _step_one() -> void:
 	var foot_contact_arr := PackedFloat64Array()
 	for i in range(4):
 		foot_contact_arr.append(1.0 if not _lowers[i].get_colliding_bodies().is_empty() else 0.0)
-	brain.publish_proprio(foot_contact_arr, "foot_contact")
+	if pad_min_load > 0.0 or pad_blind.has(true):   # the pad as the robot has it: the PUBLISHED flag misses touches, the physics flag is kept for the instruments
+		var pad_arr := PackedFloat64Array()
+		for i in range(4):
+			var reads: bool = foot_contact_arr[i] > 0.5 and not pad_blind[i] and (pad_min_load <= 0.0 or _foot_load_ema[i] / _fl_norm() >= pad_min_load)
+			pad_arr.append(1.0 if reads else 0.0)
+		brain.publish_proprio(pad_arr, "foot_contact")
+	else:
+		brain.publish_proprio(foot_contact_arr, "foot_contact")
 	_last_foot_contact = foot_contact_arr
 	_touch_cloud_step(foot_contact_arr)
 	# Cache the TRUE swing fraction (legs touching nothing) for the diag line.  This is
@@ -8668,7 +8690,7 @@ func _step_one() -> void:
 	# to ~1 when all the weight is on the feet.  Egocentric and physically realisable
 	# (foot FSR / servo current), so unlike fwd_v this is a LAWFUL brain input.
 	var fload := PackedFloat64Array()
-	for i in range(4): fload.append(clamp(_foot_load_ema[i] / _fl_norm(), -2.0, 2.0))
+	for i in range(4): fload.append(0.0 if pad_blind[i] else clamp(_foot_load_ema[i] / _fl_norm(), -2.0, 2.0))
 	brain.publish_proprio(fload, "foot_load")
 	if not foot_display_external and DisplayServer.get_name() != "headless" and _last_foot_contact.size() == 4:
 		for i in range(4):
@@ -13395,6 +13417,11 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 		if ps.has("plan_model_margin"):   # the plan predicts its gate (2026-11-17), only when on: [decisions biased, the summed shortfall m]
 			var pmm: Array = ps.get("plan_model_margin", [])
 			if pmm.size() >= 2: line["ps_pmm"] = [int(pmm[0]), snappedf(float(pmm[1]), 0.0001)]
+		if ps.has("lift_touch"):   # the lift touch (2026-11-22), only when it is on: [landings it ended, creeps it ended, landings the pad ended first, shadow x 4]; the rise [last landing, mean at the pad's landings, the last back-off, now] in m; the latch per leg
+			var ltc: Array = ps.get("lift_touch", []); var ltr: Array = ps.get("lift_rise", []); var ltl: Array = ps.get("lift_latch", [])
+			if ltc.size() >= 7: line["ps_lt"] = [int(ltc[0]), int(ltc[1]), int(ltc[2]), int(ltc[3]), int(ltc[4]), int(ltc[5]), int(ltc[6])]
+			if ltr.size() >= 4: line["ps_ltr"] = [snappedf(float(ltr[0]), 0.0001), snappedf(float(ltr[1]), 0.0001), snappedf(float(ltr[2]), 0.0001), snappedf(float(ltr[3]), 0.0001)]
+			if ltl.size() >= 4: line["ps_ltl"] = [int(ltl[0]), int(ltl[1]), int(ltl[2]), int(ltl[3])]
 		if ps.has("follow"):     # the selection's authority (2026-11-20), only with engage_topic: [engage_follow, the want heard, sets, engage]
 			var fo: Array = ps.get("follow", [])
 			if fo.size() >= 4: line["ps_fol"] = [int(fo[0]), int(fo[1]), int(fo[2]), int(fo[3])]
