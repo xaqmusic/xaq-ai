@@ -132,6 +132,11 @@ struct Args {
     // no-echo encoding); host_sensors keeps the raw reading and counts the substitutions.
     // 0 = off.  The dash passes it from body_env OGMA_PICRAWLER_US_DEADZONE, as the sim reads it.
     double range_deadzone_m = 0.0;
+    // The FSR count at or above which a foot is published as touching (foot_contact).  200 is the value every
+    // run before 2026-11-22 used.  The pad reads 0-5 counts unloaded (wiring doc 5.7.6; the stand of two runs on
+    // 2026-11-22), so a lower value reports lighter touches; the stepper, the two touch memories and the walker's
+    // contact shares all read this one flag.  The dash passes it from body_env OGMA_PICRAWLER_FSR_CONTACT_COUNTS.
+    int fsr_contact_counts = 200;
     // Per-leg lift gains (feet_lift_gain) on reality.proprio.feet_jac, for the kinematics-aware press.  The dash passes
     // it from body_env OGMA_PICRAWLER_FEET_JAC, as the sim reads it.  Off = not published.
     bool   feet_jac = false;
@@ -163,6 +168,7 @@ void usage() {
         "  --leg-model publishes the body's leg model (116 floats: FK anchors, axes, toe offsets, the action-to-angle map)\n"
         "    on reality.proprio.leg_model, built from --body-calib -- the stepper's kinematics; needs --brain-inputs\n"
         "  --range-deadzone M publishes a valid range closer than M metres as no-echo (leg occlusion); 0 = off\n"
+        "  --fsr-contact N a foot reading N counts or more is published as touching (foot_contact); default 200\n"
         "  --cmd-fk publishes feet_y_gravity_cmd_imu from the COMMANDED pose (the sim's CMD_FK_SOURCE=1) instead of the zero pose\n"
         "    from stride_v; both need --brain-inputs and are what the sim's OGMA_PICRAWLER_ODOM / _HONEST_VEL_EGO publish\n"
         "  sensors are opt-in, one at a time: an unattributable failure is worse than a slow bring-up\n"
@@ -215,6 +221,7 @@ int main(int argc, char** argv) {
         else if (v == "--dump-actions")                a.dump_actions = true;
         else if (v == "--cmd-fk")                      a.cmd_fk = true;
         else if (v == "--range-deadzone" && i + 1 < argc) a.range_deadzone_m = std::atof(argv[++i]);
+        else if (v == "--fsr-contact" && i + 1 < argc) a.fsr_contact_counts = std::atoi(argv[++i]);
         else if (v == "--feet-jac")                    a.feet_jac = true;
         else if (v == "--feet-xz")                     a.feet_xz = true;
         else if (v == "--toe-y")                       a.toe_y = true;
@@ -551,6 +558,8 @@ int main(int argc, char** argv) {
             if (!body.ok) { std::fprintf(stderr, "ogma_host: body calib %s: %s\n", a.body_calib.c_str(), body.why.c_str()); return 1; }
             if (!map.complete) { std::fprintf(stderr, "ogma_host: servo map %s incomplete: %s\n", a.servo_map.c_str(), map.why.c_str()); return 1; }
             ogma::hw::brain::FsrModel fsr;
+            if (a.fsr_contact_counts < 1 || a.fsr_contact_counts > 4095) { std::fprintf(stderr, "ogma_host: --fsr-contact %d is outside 1..4095 counts\n", a.fsr_contact_counts); return 1; }
+            fsr.contact_counts = a.fsr_contact_counts;
             fsr.body_mass_g = body.total_mass_kg * 1000.0;
             std::printf("ogma_host: brain inputs ON — body '%s' (L3 %.4f m, %.0f g), servo map complete, "
                         "%.1f us/rad, FSR contact >= %d counts, state feed %s\n",

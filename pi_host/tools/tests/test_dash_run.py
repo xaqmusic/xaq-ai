@@ -139,6 +139,7 @@ class FakeRobot:
 
     def start_brain_diag(self, path, module_ids, port=7400):
         self.log("bdiag_start")
+        self.bdiag_ids = list(module_ids)
         robot = self
         class H:
             def stop(self_inner):
@@ -790,3 +791,37 @@ def test_the_stepper_tempo_and_the_legs_are_set_live_and_the_tempo_before_the_ru
     assert ctrl.st.tuned["legs"] == 0.0
     ctrl.end()
     ctrl.join(10)
+
+
+# ---- the foot-contact count and the stepper's recorded state (2026-11-22, after the first stepper run on the robot) --
+_PORT = ("the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg"
+         "__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w")
+
+
+def port_cfg(suffix=""):
+    import tempfile
+    lg = Path(tempfile.mkdtemp()) / "launcher.gd"
+    lg.write_text('const _PICRAWLER_CONFIG_ALLOWLIST: Array = [\n\t"%s%s.json",\n]\n' % (_PORT, suffix))
+    return dash_run.list_configs(launcher_gd=lg)[0]
+
+
+def test_the_contact_count_reaches_the_host_only_from_the_config_that_sets_it():
+    base, fc20 = port_cfg(), port_cfg("__fc20")
+    assert "--fsr-contact" not in base.host_flags                   # the control: the host's own 200
+    i = fc20.host_flags.index("--fsr-contact")
+    assert fc20.host_flags[i + 1] == "20"
+    assert [f for f in fc20.host_flags if f not in ("--fsr-contact", "20")] == list(base.host_flags)   # one lever
+    assert fc20.tunables == base.tunables
+
+
+def test_a_run_of_the_two_walkers_records_the_steppers_own_state(tmp_path, monkeypatch):
+    monkeypatch.setattr(dash_run, "LOG_DIR", tmp_path)
+    robot = FakeRobot(tmp_path)
+    ctrl = dash_run.RunController(robot, port_cfg(), "stand", countdown_s=0.3, ready_extra_s=0.0)
+    ctrl.start()
+    assert wait_phase(ctrl, {"running"}, 8.0)
+    ctrl.end(); ctrl.join(10)
+    for mid in ("pose_sequencer", "terrain_memory", "touch_memory", "support_model", "walker_outage", "walker_select",
+                "report_walker", "report_stepper", "load_phase", "motor_epm", "stuck_sense"):
+        assert mid in robot.bdiag_ids, mid
+

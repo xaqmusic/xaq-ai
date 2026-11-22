@@ -357,3 +357,14 @@ overwrites `engage`).
 `pi_host/log/benchd_<YYYYMMDD_HHMMSS>.jsonl` on the Pi: every verb (with reply) and every
 telemetry frame, `CLOCK_MONOTONIC` timestamps. The wifi stream is the view; this file is the
 evidence.
+
+## The foot-contact count (2026-11-22)
+
+`ogma_host --fsr-contact N` sets the FSR count at or above which a foot is published as touching on
+`reality.proprio.foot_contact` (1–4095; default 200, the value of every run before this date). The dash passes it from a
+config's `body_env OGMA_PICRAWLER_FSR_CONTACT_COUNTS`; the simulator ignores the key. `foot_load` is unchanged. The pads
+read 0–5 counts unloaded. The host's opening line prints the count in use ("FSR contact >= N counts").
+
+A run of a config that carries the stepper records its state too: `brain_diag.jsonl` gains `pose_sequencer`,
+`terrain_memory`, `touch_memory`, `support_model`, `walker_outage`, `walker_select` and the walker reports, at 5 Hz, without
+the memories' voxel lists.

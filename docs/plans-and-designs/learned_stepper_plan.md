@@ -1153,3 +1153,10 @@ as *an unreachable target winds a learner into a trap*.
    node keeps the scaffold as fallback; gain-0-guarded; the learning-rate tool re-pointed at *behaviour and outcome error*
    (progress against the command, floor vetoes, touchdown error), not only the stance QE. The no-teacher rule holds: the
    learned layer learns consequences of steps, never the scaffold's choices.
+
+**Addendum, 2026-11-22 — the first stepper run on the robot.** Gate (d) of the table above was run by the operator: the
+stepper alone, tempo 1, 7 min, no HAT reset. The run's log carried none of the stepper's state (fixed: the dash records
+it now), so it was read from the pads: the front pads read unloaded for most of the run, and the contact count of 200
+is forty times the pad's unloaded reading. The count is now a host parameter (`--fsr-contact`, default 200) and
+`…__2w__fc20` runs it at 20; `TerrainMemory datum_min_load` is measured as nearly shut for the front feet on the robot
+and deferred as the next lever. Ledger 2026-11-22; robot resume, "The first stepper run".

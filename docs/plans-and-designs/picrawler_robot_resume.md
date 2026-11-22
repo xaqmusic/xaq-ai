@@ -50,6 +50,22 @@ The stepper, the footfall terrain memory and the walker selection are on the rob
   shadow selection); `t` on the flat floor for the stepper alone at tempo 1; hand-overs by hand, flat then one obstacle; `a`
   on carpet or mulch.
 
+## The first stepper run, and the contact count (2026-11-22)
+
+The stepper drove the robot for 7 min at tempo 1 with no HAT reset (`dashrun_20261122_154110`). Read from the pads
+(ledger 2026-11-22): the front pads read unloaded for most of the run (front-left under 10 counts 78 % of it), at any
+contact count; the count itself, 200, hid 55 light touches of the front-left foot and 23 of the front-right.
+
+- **Next run:** `…__2w__fc20` (contact at 20 counts, one lever against `__2w`). It needs the host rebuilt on the robot
+  (`--fsr-contact`); the dash on the robot must be the same commit (it records the stepper's state from now on).
+- **Read first in that run's `brain_diag.jsonl`:** `pose_sequencer` `bear`, `creep`, `missed`, `landings`,
+  `miss_count`; `terrain_memory`'s datum and `recent` rows. They say whether the stepper believed the front toes were down.
+- **Open:** whether the front toes rested under the pad's dead zone or carried weight past the pad. A bench check that
+  separates them: the stepper's stance, a hand pressing the nose down, the two front counts on the dashboard.
+- **Deferred lever:** `TerrainMemory datum_min_load` 0.15 passed 7–9 % of the front feet's touches on the robot (the
+  pads report a fifth to two fifths of the weight). After the contact count has been run alone.
+- Bench dashboard: `[F]` switches the purple legs between 200 and 20 counts.
+
 ## Read before the next session (2026-10-28)
 
 - **Leg names in brain_diag are the sim's order and the sim is mirrored:** sim `fl` = physical FR (ADC A1), `fr` = FL (A0), `rl` = RR (A3), `rr` = RL (A2).

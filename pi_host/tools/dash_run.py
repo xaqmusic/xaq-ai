@@ -194,7 +194,7 @@ class ConfigEntry:
     # flags, so one config publishes the same channels on both.  body_env
     # OGMA_PICRAWLER_ULTRASONIC -> --range, _CAMERA_ROBOT -> --camera, _ODOM -> --odom
     # (--odom-scale from _ODOM_SCALE), _HONEST_VEL_EGO -> --vel-ego, _CMD_FK_SOURCE -> --cmd-fk,
-    # _US_DEADZONE -> --range-deadzone.
+    # _US_DEADZONE -> --range-deadzone, _FSR_CONTACT_COUNTS -> --fsr-contact.
     host_flags: tuple = ()
     # The LoadPhaseGait module's id and its configured period (ticks), for the live period keys.
     lpg_id: Optional[str] = None
@@ -332,6 +332,9 @@ def list_configs(config_dir: Path = CONFIG_DIR, launcher_gd: Path = LAUNCHER_GD)
             flags.append("--toe-y")            # the calibrated toe tip's height for the touch modules (2026-11-02)
         if str(be.get("OGMA_PICRAWLER_LEG_MODEL", "")) == "1":
             flags.append("--leg-model")        # the body's leg model for the stepper's kinematics (2026-11-21)
+        fc = str(be.get("OGMA_PICRAWLER_FSR_CONTACT_COUNTS", "")).strip()
+        if fc not in ("", "200"):
+            flags += ["--fsr-contact", fc]     # the count at which a foot is published as touching (2026-11-22); 200 = the host's default
         out.append(ConfigEntry(file=f, path=p, name=str(md.get("name", f)),
                                faithful=str(be.get("OGMA_PICRAWLER_HONEST_JOINTS", "")) == "1",
                                phase=str(md.get("phase_tag", "")), speed_rad_s=spd,
@@ -511,6 +514,11 @@ class RobotIo:
                                     "tuck_", "belly_", "conf_", "selfcol_", "swing_", "track_",                                     # learned stance height, handover, keep-out
                                     "press_", "reach_", "hk_", "kin_")                                                                                     # the learned stance press (per leg) and its deficit
                             r = dict(r, diag={k: v for k, v in r["diag"].items() if k.startswith(keep)})
+                        elif isinstance(r, dict) and isinstance(r.get("diag"), dict):
+                            # The memories list their voxels (hundreds of rows) in every view; the log keeps the
+                            # scalars and the short arrays (the last landings, the per-leg state), not the map.
+                            r = dict(r, diag={k: v for k, v in r["diag"].items()
+                                              if not (isinstance(v, list) and len(v) > 64)})
                         if r.get("status") == "ok":
                             row["mods"][mid] = r.get("diag", {})
                     f.write(json.dumps(row) + "\n"); f.flush(); count[0] += 1
@@ -1025,7 +1033,12 @@ class RunController:
                 mods = json.loads(self.cfg.path.read_text()).get("modules", [])
                 ids = [m["id"] for m in mods if m.get("type") in
                        ("ProxMemory", "TofAvoidLoop", "BearingToIntent", "StuckSense", "StuckEscape",
-                        "LoadPhaseGait", "MotorEPMv2")]   # 2026-10-13: the gait levers' own state, read from the module
+                        "LoadPhaseGait", "MotorEPMv2",    # 2026-10-13: the gait levers' own state, read from the module
+                        # 2026-11-22: the stepper's side.  The first stepper run on the robot recorded none of it and
+                        # had to be read from the pulses and the pads: what the sequence believed about each toe
+                        # (bear, creep, missed landings), the terrain memory's datum and the selection's evidence.
+                        "PoseSequencer", "TerrainMemory", "TouchMemory", "SupportModel",
+                        "WalkerOutage", "WalkerSelect", "WalkerCompetence")]
             except (OSError, ValueError, KeyError):
                 ids = []
             self._bdiag = self.io.start_brain_diag(self.rec_dir / "brain_diag.jsonl", ids)

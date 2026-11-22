@@ -33,8 +33,13 @@ const RANGE_POLL_MS := 100
 # The FSRs: HAT ADC A0-A3 = PHYSICAL FL, FR, RL, RR; the sim legs are mirrored, so sim leg i
 # reads A[FSR_CH_FOR_SIM[i]] (BrainInputs.hpp kFsrChannelForSimLeg).  Contact at 200 counts,
 # grams through the divider's curve, body 598 g — the FsrModel the brain's inputs use.
+# 2026-11-22: the contact count is the host's --fsr-contact (a config's body_env
+# OGMA_PICRAWLER_FSR_CONTACT_COUNTS); this window cannot read which the running host was given,
+# so [F] switches what it DRAWS between the two values in use (200, 20) and
+# OGMA_BENCH_FSR_CONTACT sets the one it opens with.  The unloaded pad reads 0-5 counts.
 const FSR_CH_FOR_SIM := [1, 0, 3, 2]
-const FSR_CONTACT_COUNTS := 200
+const FSR_CONTACT_CHOICES := [200, 20]
+var _fsr_contact_counts := 200
 const FSR_CURVE := [[60, 0.0], [1536, 30.0], [1920, 50.0], [2118, 100.0], [2362, 175.0], [2603, 300.0], [2925, 500.0]]
 const BODY_MASS_G := 598.0
 const IMU_WHO_AM_I := 0xEA
@@ -294,6 +299,8 @@ func _build_ui() -> void:
 	_host_edit = LineEdit.new()
 	# OGMA_BENCH_HOST overrides the default (a preview or screenshot run points it somewhere
 	# that does not exist, so the window cannot reach the robot by accident).
+	if OS.get_environment("OGMA_BENCH_FSR_CONTACT").is_valid_int() and int(OS.get_environment("OGMA_BENCH_FSR_CONTACT")) > 0:
+		_fsr_contact_counts = int(OS.get_environment("OGMA_BENCH_FSR_CONTACT"))
 	_host_edit.text = OS.get_environment("OGMA_BENCH_HOST") if OS.get_environment("OGMA_BENCH_HOST") != "" else "picrawler.local"; _host_edit.custom_minimum_size.x = 160
 	row.add_child(_host_edit)
 	row.add_child(_lbl(":%d / :%d" % [REP_PORT, PUB_PORT]))
@@ -1049,6 +1056,10 @@ func _input(event: InputEvent) -> void:
 			and (event as InputEventKey).keycode == KEY_C and not _text_focused():
 		_clear_touches()
 	elif event is InputEventKey and event.pressed and not event.echo \
+			and (event as InputEventKey).keycode == KEY_F and not _text_focused():
+		var k: int = FSR_CONTACT_CHOICES.find(_fsr_contact_counts)
+		_fsr_contact_counts = int(FSR_CONTACT_CHOICES[(k + 1) % FSR_CONTACT_CHOICES.size()])
+	elif event is InputEventKey and event.pressed and not event.echo \
 			and (event as InputEventKey).keycode == KEY_M and not _text_focused():
 		_send_mark()
 
@@ -1380,7 +1391,7 @@ func _update_labels() -> void:
 		var touching := 0
 		for i in range(4):
 			g += _fsr_grams(float(adc[i]))
-			if int(adc[i]) >= FSR_CONTACT_COUNTS: touching += 1
+			if int(adc[i]) >= _fsr_contact_counts: touching += 1
 		var bw := g / BODY_MASS_G
 		if touching == 0:
 			_check_lbls["FSR sum ≈ 1.0 BW"].text = "○ FSR sum ≈ 1.0 BW — all four feet unloaded (on a stand?)"
@@ -1425,12 +1436,12 @@ func _drive_body() -> void:
 	# known physical leg reach the model.
 	if _body == null: return
 	# The lower legs show the robot's foot sensors: leg colour unloaded, purple at contact
-	# (200 counts), brighter with load.  Stale telemetry clears them rather than freezing.
+	# (the contact count, [F]: 200 or 20), brighter with load.  Stale telemetry clears them rather than freezing.
 	var adc: Array = _tele.get("adc", []) if _tele_fresh() else []
 	if _body.has_method("set_foot_force_display"):
 		for i in range(4):
 			var counts := float(adc[FSR_CH_FOR_SIM[i]]) if adc.size() >= 4 else 0.0
-			_body.call("set_foot_force_display", i, counts >= FSR_CONTACT_COUNTS, _fsr_grams(counts) / BODY_MASS_G)
+			_body.call("set_foot_force_display", i, counts >= _fsr_contact_counts, _fsr_grams(counts) / BODY_MASS_G)
 	_touch_twin_step(adc)
 	var targets: Variant = _body.get("servo_targets")
 	if not (targets is Array) or targets.size() < 12: return
@@ -1670,7 +1681,7 @@ func _touch_twin_step(adc: Array) -> void:
 	var left_l: Vector3 = up.cross(fwd_l).normalized()                     # body +X, levelled
 	var contact: Array = []; var xz: Array = []; var ys: Array = []
 	for i in range(4):
-		contact.append(1.0 if float(adc[FSR_CH_FOR_SIM[i]]) >= FSR_CONTACT_COUNTS else 0.0)
+		contact.append(1.0 if float(adc[FSR_CH_FOR_SIM[i]]) >= _fsr_contact_counts else 0.0)
 		var tl: Vector3 = inv * ((lowers[i] as Node3D).global_transform * (toe_off[i] as Vector3))
 		xz.append(tl.dot(left_l)); xz.append(tl.dot(fwd_l))               # [x = body +X, z = forward], levelled
 		ys.append(tl.dot(up) + _toe_calib_m(i))                           # height along gravity, body origin 0, calibrated
@@ -1703,7 +1714,7 @@ func _touch_label_text() -> String:
 	if td.has("count"):
 		var age := (Time.get_ticks_msec() - td_ms) if td_ms >= 0 else 0
 		brain = "brain %d voxels / %d touches (lavender%s)" % [int(td.get("count", 0)), int(td.get("touches", 0)), "" if age < 2000 else ", stale"]
-	return "touches: twin %d voxels / %d onsets (purple) · %s   [X] %s  [C] clear" % [twin_n, twin_t, brain, "hide" if _touch_show else "show"]
+	return "touches: twin %d voxels / %d onsets (purple) · %s   [X] %s  [C] clear  [F] foot touch at %d counts" % [twin_n, twin_t, brain, "hide" if _touch_show else "show", _fsr_contact_counts]
 
 
 # [C] / the button: the TWIN's voxels go; the brain's cloud is the module's own state and stays
