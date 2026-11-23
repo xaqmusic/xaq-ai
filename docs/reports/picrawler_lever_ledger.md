@@ -11605,3 +11605,37 @@ On the block, the error the lever acts on did not fall: jammed time 595 → 520 
 **Next (proposed, none built).** The error is the same; the action moves to the leg. (1) At a stall in a swing or a lowering, the toe stops advancing, returns to where it last moved freely and lifts again from there, and the place is written to the terrain memory (the proposal of 2026-11-22, and the class that holds the body longest here). (2) The hold released when its corner falls 10 mm. (3) The reach for a lower floor begun under the hip. The torque-limited block bench can carry (1) and (3).
 
 *Also seen:* `RunTumbleNavV2.DirectionalBeliefInfersGoodDirection` fails in the core test suite, in files this change does not touch (the rest of the project's tests pass or are skipped as before).
+
+### 2026-11-23 (night) — THE STEPPING TOE'S STALL: BUILT, AND A `REGRESSION` IN THE SIMULATOR; THE JAMS AT THE BLOCK BEGIN WITH A SUPPORT THAT IS NOT THERE (operator: "yea proceed")
+
+**The jams were read before the lever was built** (the control arm of the entry above: 12 runs at the 35 mm block on the torque-limited body, 62 jams, 7140 ticks; `jam_class.py`, `jam_rows.py`, `support_read.py` in `~/xaq_runs/stepper/sb1`).
+- *Where the leg is held.* 48 % of the jammed time is a front leg whose toe stands on the floor just behind the block's far face with its hip yaw held (39 % as a planted leg while the body moves, 9 % on its own turn). 42 % is a rear leg at the block's front face (32 % on its own turn: the toe 15–25 mm up a 35 mm face, the knee or the hip pitch up to a radian from its command; 10 % planted).
+- *What the stepper then does with a rear toe at the face.* The swing runs to its timeout, the lowering takes the face's contact for the ground, the step is booked as landed, and the toe "stands" pressed against the face for 200–480 ticks with its command inside the block.
+- *What nearly every jam has in common.* In 52 of the 62 jams (6465 of 7140 ticks) a toe the stepper counted as planted had its contact flag off when the jam began. Against the base rate at the same place: of the steps begun with the body's centre over the block, 205 began with a planted toe's pad off and 53 of them jammed (26 %); 132 began with every planted pad on and 6 jammed (5 %). On the flat corridor a planted pad is off in 25 % of rows and nothing jams, so the silent pad is not the cause alone: at the block it marks a body carried on fewer legs than the stepper believes, and a torque-limited leg asked to lift or to slide under that load does not move.
+
+**The lever.** `PoseSequencer stall_toe` (default 0, byte-identical: the golden battery 15 of 15, `~/xaq_runs/stepper/st_gate`; three control runs of the A/B re-run on this build, 0 of 3.57 M fields differ). The prediction: the stepping toe moves through free air at the free-move current. The error: the stall sense on for `stall_toe_ticks` (10) while the toe is in its lift, swing or lowering. The action: the toe's target returns to the commanded pose it had when the current was last free in this step (no more than a quarter of the way from its median to the threshold, allowing for the sense's two ticks of latency; where the toe stood, if it never was) and the toe is lowered there to its own touch; when the strain began within the lowering the landing is taken there. Twice in a row per leg, a third left to the ordinary rules. Diag `stall_toe` (body log `ps_stoe`). Test: `StallToe_TheToeReturnsToWhereItLastMovedFreely…` (a ledge in the way of a swing: the toe is driven against it for less than half the time and is set down short of it).
+
+**The A/B** (same benches, seeds, bodies and ratios as the entry above; its control arms are the controls; every run passed the harness gates).
+
+| bench (body) | n a arm | true advance, control → lever | paired difference | past the obstacle |
+|---|---|---|---|---|
+| 35 mm block (limited) | 12 | 0.94 → 0.67 m | −0.27 m, sd 0.33 (3 up, 9 down) | 9 of 12 → 7 of 12 |
+| 38 mm flight (limited) | 4 | 0.83 → 0.62 m | −0.21 m (1 up, 3 down) | 3 of 4 → 2 of 4 |
+| corridor (limited) | 4 | 1.37 → 1.37 m | identical traces | |
+| 38 mm flight (stack) | 2 | 0.89 → 0.66 m | 1 up, 1 down | 2 of 2 → 1 of 2 |
+| graded stairs (stack) | 2 | 1.22 → 1.05 m | 0 up, 2 down | |
+| 64 mm flight, corridor, arena (stack) | 2 each | the same to 2 mm, or identical traces | | |
+
+No fall and no reset in the 30 runs with the lever. Landings 76 → 91 a run on the block: more steps, shorter.
+
+**Why it lost.** The lever made 283 responses in the 12 block runs (24 a run). 276 were in a lift, and in all 283 the toe was set down where it stood: the sense was already on when the lift began, so in that step the toe had never moved freely and "where it last moved freely" was the ground under it. 215 of the 283 answered a load with no joint held; 27 answered a real jam of the stepping leg, and after those the leg was jammed for 79 of the next 150 ticks on average (freed in 1 of 27). The lever was in effect "a lift under load is cancelled", and a cancelled lift is a step that moves nothing. Jammed time did fall, 595 → 383 ticks a run, and the stepping leg's own swing jams from 1910 to 125 ticks; that is a blind metric here, since a leg that is not swung cannot jam in its swing, and the advance is the complement that shows it.
+
+**What the two levers of today share.** Both act on the stall, and on this bench the stall is mostly a consequence: the stepper lifts a leg, or slides the body over its toes, while one of the toes it counts on carries nothing. Setting the toe down, or taking the shift back, returns the body to the same stance with the same missing support, and the next decision is the same. The clip of 2026-11-12 ended the same way for the same reason.
+
+**Verdicts.**
+- `stall_toe`: `REGRESSION` on the torque-limited body at the 35 mm block (n = 12 paired) and the 38 mm flight (n = 4), and on the stack's stairs (n = 2 a bench: a signal). Kept at 0, not sent to the robot. *Re-use context:* a current that is quiet through a loaded lift and rises only at a jam, so that a toe has a free pose to return to; in this simulator it is not (the sense is on for 18–34 % of its time in a jam). On the robot's blocks the stalls counted so far began in a swing, a lowering or a shift, none in a lift, so the lever would act differently there; the second reading above (27 jams answered, 1 freed) is about the leg and would hold.
+- A planted toe's silent pad as a risk for a jam at the block: 26 % against 5 % (53 and 6 jams: a signal with enough events to stand on, one bench, the simulator's truthful pads).
+
+**The principle.** A reflex on a symptom returns the body to the state that produced it. Before a recovery is built, read what the stuck states have in common at their onset, against the base rate of the same sign in the steps that did not get stuck.
+
+**Next (proposed, none built).** The error moves from the stall to the support. (1) In the simulator, where the pads are truthful: a leg does not go, and the body does not advance, while a toe counted as planted is not bearing; that toe is brought to bear first (lowered to its touch, or stepped). The block bench and the joints' truth can carry the A/B, and the prediction is the 26 % falling toward the 5 %. (2) On the robot the pads cannot say this, which is what the corner's sag is for: the hold released when its corner falls 10 mm is the same lever with the robot's own evidence. (3) The reach for a lower floor under the hip, which is the front toe behind the far face.

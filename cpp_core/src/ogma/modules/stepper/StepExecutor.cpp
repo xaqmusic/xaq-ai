@@ -26,6 +26,7 @@ void StepExecutor::engage_now(uint64_t tick_id) {
     }
     lt_.stop(); lt_back_ = false;
     sb_backing_ = false; sb_after_ = false; sb_x_ = sb_z_ = sb_left_x_ = sb_left_z_ = 0.0; sb_count_ = {0, 0, 0, 0}; sb_seen_ = stall_.episodes_;
+    st_run_ = 0; st_done_ = false; st_landing_ = false; st_step_ = false; st_count_ = {0, 0, 0, 0};
     reloc_active_ = false;   // (the planner's drift prediction is reset by the shell at engage)
     shift_acc_ = 0.0; fwd_acc_ = 0.0; fwd_blocked_ = false; still_ticks_ = 0; centre_off_ = false; phase_ticks_ = 0; leg_ = -1; phase_ = Phase::Settle; engaged_at_ = int64_t(tick_id); crouch_ = 0.0; ret_h_ = 0.0;
     yaw_ref_ = (heading_ref_ == "engage" && in_.have_odom_in_) ? in_.odom_in_[2] : 0.0; yaw_err_ = 0.0;
@@ -35,7 +36,7 @@ void StepExecutor::engage_now(uint64_t tick_id) {
 void StepExecutor::return_now(const std::array<Vec3f, 4>& places, double h_m) {
     if (phase_ == Phase::Shift || phase_ == Phase::Settle) leg_ = -1;   // all four are planted (Shift's leg_ is only the next to lift)
     ret_place_ = places; ret_h_goal_m_ = h_m; plan_active_ = false; plan_pending_ = false; relief_for_ = -1; free_pending_ = 0; reloc_active_ = false;
-    sb_backing_ = false; sb_after_ = false;
+    sb_backing_ = false; sb_after_ = false; st_run_ = 0; st_landing_ = false;
     touch_run_ = 0; phase_ = Phase::Return; phase_ticks_ = 0; ++returns_;
 }
 
@@ -127,6 +128,30 @@ void StepExecutor::step_machine() {
         sb_seen_ = stall_.episodes_;
         if (!sb_backing_ && leg_ >= 0 && (phase_ == Phase::Shift || phase_ == Phase::Lift)) stall_back_begin(); else ++sb_other_;
     }
+    if (stall_toe_ > 0.0 && stall_.on() && leg_ >= 0 && (phase_ == Phase::Lift || phase_ == Phase::Swing || phase_ == Phase::Lower)) {   // THE STEPPING TOE'S STALL
+        const size_t l = size_t(leg_);
+        // free: the filtered current no more than a quarter of the way from its median to the threshold (the lift touch's rule for where a rise began)
+        // The sense's state here is the last tick's, from a sample taken while the toe was at the pose before that one: st_prev_.
+        if (!stall_.on_ && !st_done_ && stall_.i_f_ < stall_.med_ * (1.0 + 0.25 * (stall_.ratio_ - 1.0))) { st_free_ = st_prev_; st_free_low_ = st_prev_low_; }
+        st_prev_ = toe_tgt_[l]; st_prev_low_ = phase_ == Phase::Lower;
+        st_run_ = stall_.on_ ? st_run_ + 1 : 0;
+        if (!st_done_ && st_run_ >= stall_toe_ticks_) {
+            st_done_ = true; st_run_ = 0;
+            if (st_count_[l] >= 2) ++st_left_;   // the third in a row on this leg: the ordinary rules run
+            else {
+                ++st_count_[l]; ++st_n_; st_step_ = true;
+                if (phase_ == Phase::Lift) ++st_lift_; else if (phase_ == Phase::Swing) ++st_swing_; else ++st_lower_;
+                Vec3f& tg = toe_tgt_[l];
+                st_dist_ += len(sub(tg, st_free_));
+                if (std::hypot(double(st_free_.x) - lift_from_.x, double(st_free_.z) - lift_from_.z) < 1e-4 && !st_free_low_) ++st_stood_;   // it never moved freely: set down where it stood
+                if (phase_ == Phase::Lower && st_free_low_) { lt_back_ = true; lt_back_ticks_ = 0; lt_back_pose_ = st_free_; st_landing_ = true; }   // the press was the ground: the landing is taken where the current was last free
+                else {   // the swing ends: the toe goes back to where it last moved freely and is lowered there to its own touch
+                    reloc_add(RelObstacle, land_, st_free_); land_ = st_free_; land_h_ = -stand_h_m_; tg = st_free_; free_retract_left_ = 0.0;
+                    phase_ = Phase::Lower; phase_ticks_ = 0; touch_run_ = 0; left_ground_ = false; obstacle_run_ = 0; hang_run_ = 0; lt_.stop(); lt_back_ = false;
+                }
+            }
+        }
+    } else st_run_ = 0;
     switch (phase_) {
     case Phase::Idle: break;
     case Phase::Settle: {   // the toes slide to their neutral places; then the crawl begins
@@ -284,6 +309,7 @@ void StepExecutor::step_machine() {
         if (go) {
             if (sb_after_) { ++sb_went_; sb_after_ = false; }
             const Vec3f cur = toe_tgt_[size_t(leg_)];
+            st_free_ = cur; st_prev_ = cur; st_free_low_ = false; st_prev_low_ = false; st_run_ = 0; st_done_ = false; st_landing_ = false; st_step_ = false;   // the stepping toe's stall: this step's record
             // the landing point: the neutral place plus half a stride ahead, kept within reach of the hip
             const bool was_planned = plan_pending_ && !relief_pending_;   // (the tag's: read before the landing consumes it)
             if (relief_pending_) { land_ = Vec3f(relief_land_.x, cur.y, relief_land_.z); relief_pending_ = false; }
@@ -454,6 +480,9 @@ void StepExecutor::step_machine() {
                 else if (lift_done) { ++lift_touches_; lift_latch_[size_t(leg_)] = true; bearing_[size_t(leg_)] = true; }
                 else if (lt_.fired) ++lift_shadow_sunk_;
             }
+            if (st_landing_ && lift_done && !pad_touched) { lift_latch_[size_t(leg_)] = true; bearing_[size_t(leg_)] = true; }   // the stall in a lowering was the ground: bearing until the pad reads or the leg lifts
+            if (touched && !st_step_) st_count_[size_t(leg_)] = 0;   // a step that met no stall clears the leg's count
+            st_landing_ = false; st_step_ = false; st_run_ = 0;
             if (touch_hold_ > 0.5 && touched) hold_[size_t(leg_)] = true;   // the touch holds: landed, so bearing until it lifts
             lt_.stop(); lt_back_ = false;
             // the toe's height where it stopped, against the toes already down: its relative elevation; and the memory's

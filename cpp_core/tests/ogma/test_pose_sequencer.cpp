@@ -727,6 +727,71 @@ TEST(PoseSequencer, StallBack_TheBodyReturnsAlongItsShift_TheStallIsShorter_AndT
     for (size_t k = 0; k < free_off.last_out.size(); ++k) EXPECT_FLOAT_EQ(free.last_out[k], free_off.last_out[k]) << "with no stall the lever changes nothing";
 }
 
+// ---- the stepping toe's stall (2026-11-23) ---------------------------------------------------------------------------
+namespace {
+// The floor of lift_run, every pad reading, and a LEDGE in the way of leg `jam`'s swing: the servo current is 2.5 A while that
+// toe, in its swing or its lowering, is commanded more than ledge_m ahead of where it lifted off (it is driven into something
+// it cannot pass), and 0.3 A otherwise.  The ledge stands for two spells of `spell` ticks (two of the leg's steps each), a free
+// spell between them: a third stall in a row on one leg is left to the ordinary rules, and a free step clears the count.
+struct LedgeRun { double responses = 0, in_swing = 0, left = 0, pressed_ticks = 0, past = 0, landed_past_max = 0; int steps = 0, jam_steps = 0; std::vector<float> last_out; nlohmann::json diag; };
+LedgeRun ledge_run(ogma::ParamMap p, int jam = 3, double ledge_m = 0.015, int ticks = 5000, int from_tick = 1500, int spell = 700) {
+    p.emplace("engage", ogma::ParamValue{1.0}); p.emplace("engage_ramp_ticks", ogma::ParamValue{int64_t{10}}); p.emplace("engage_min_tick", ogma::ParamValue{int64_t{0}});
+    p.emplace("belly_topic", ogma::ParamValue{std::string("")}); p.emplace("engage_min_contacts", ogma::ParamValue{int64_t{2}});
+    p.emplace("current_topic", ogma::ParamValue{std::string("sense.servo_current")}); p.emplace("stall_ratio", ogma::ParamValue{5.0});
+    p.emplace("stall_ticks", ogma::ParamValue{int64_t{5}}); p.emplace("stall_tau_ticks", ogma::ParamValue{3.0}); p.emplace("stall_toe_ticks", ogma::ParamValue{int64_t{5}});
+    Fix f(p); LedgeRun r;
+    std::vector<float> contact = {1, 1, 1, 1};
+    double z_off = 0.0; PoseSequencer::Phase prev = PoseSequencer::Phase::Idle; int prev_steps = 0; bool met = false;
+    for (uint64_t t = 0; t < uint64_t(ticks); ++t) {
+        const int leg = f.m.active_leg(); auto d = f.m.diag_snapshot(); const auto ph = f.m.phase();
+        const double zj = d["toe_tgt"][jam][2].get<double>();
+        if (leg == jam && ph == PoseSequencer::Phase::Lift && prev != PoseSequencer::Phase::Lift) z_off = zj;   // the lift-off place
+        const bool ledge = (int(t) > from_tick && int(t) <= from_tick + spell) || (int(t) > from_tick + 2 * spell && int(t) <= from_tick + 3 * spell);
+        if (f.m.steps(jam) != prev_steps) { prev_steps = f.m.steps(jam); if (met) r.landed_past_max = std::max(r.landed_past_max, zj - z_off); met = false; }   // where a step that met the ledge was taken as landed
+        prev = leg == jam ? ph : PoseSequencer::Phase::Idle;
+        for (int i = 0; i < 4; ++i) {
+            const double y = d["toe_tgt"][i][1].get<double>();
+            const bool in_air = i == leg && (ph == PoseSequencer::Phase::Lift || ph == PoseSequencer::Phase::Swing);
+            const bool lowering = i == leg && ph == PoseSequencer::Phase::Lower;
+            contact[size_t(i)] = (!in_air && (!lowering || y <= -0.09)) ? 1.0f : 0.0f;
+        }
+        const bool pressed = ledge && leg == jam && (ph == PoseSequencer::Phase::Swing || ph == PoseSequencer::Phase::Lower) && zj - z_off > ledge_m;
+        if (pressed) { ++r.pressed_ticks; met = true; }
+        auto c = std::make_shared<ogma::ProprioToken>(); c->tick_id = t; c->producer_id = "host"; c->sensor = "servo_current"; c->values = Eigen::VectorXf(1);
+        c->values[0] = pressed ? 2.5f : 0.3f + 0.05f * float((t * 7) % 5) / 5.0f; f.bus.publish("sense.servo_current", c);
+        f.run(t, contact, 0.03f, {0, 1, 0});
+    }
+    auto d = f.m.diag_snapshot();
+    if (d.contains("stall_toe")) { r.responses = d["stall_toe"][0].get<double>(); r.in_swing = d["stall_toe"][2].get<double>(); r.left = d["stall_toe"][4].get<double>(); }
+    for (int i = 0; i < 4; ++i) r.steps += f.m.steps(i);
+    r.jam_steps = f.m.steps(jam); r.last_out = f.out; r.diag = d;
+    return r;
+}
+}
+
+TEST(PoseSequencer, StallToe_TheToeReturnsToWhereItLastMovedFreely_AndIsSetDownThere) {
+    const LedgeRun off = ledge_run({});
+    EXPECT_FALSE(off.diag.contains("stall_toe")) << "off: the diag is the shadow's";
+    EXPECT_GT(off.pressed_ticks, 100.0) << "the ledge is met: the toe is driven on against it";
+    EXPECT_GT(off.landed_past_max, 0.04) << "... and the stepper takes the toe as landed well beyond the ledge";
+    const LedgeRun zero = ledge_run({{"stall_toe", ogma::ParamValue{0.0}}});
+    ASSERT_EQ(zero.last_out.size(), off.last_out.size());
+    for (size_t k = 0; k < off.last_out.size(); ++k) EXPECT_FLOAT_EQ(zero.last_out[k], off.last_out[k]) << "at 0 the commanded pose is the same to the last tick";
+    const LedgeRun on = ledge_run({{"stall_toe", ogma::ParamValue{1.0}}});
+    ASSERT_TRUE(on.diag.contains("stall_toe"));
+    EXPECT_GE(on.responses, 2.0) << "the stalled swings are answered";
+    EXPECT_EQ(on.left, 0.0) << "... each one: no leg stalls three times in a row here";
+    EXPECT_GE(on.in_swing, on.responses - 1.0) << "... in the swing, where the ledge is met (a short swing can end before the sense has held)";
+    EXPECT_LT(on.pressed_ticks, 0.5 * off.pressed_ticks) << "the action reduces its own error: " << on.pressed_ticks << " ticks against the ledge, against " << off.pressed_ticks;
+    EXPECT_LT(on.landed_past_max, 0.03) << "the toe is set down at the ledge, where it last moved freely (" << on.landed_past_max << " m past its lift-off; a short swing that ends at the ledge meets it in the lowering, and the landing is taken there)";
+    EXPECT_GE(on.steps, off.steps - 8) << "the crawl goes on (" << on.steps << " steps against " << off.steps << ")";
+    const LedgeRun free = ledge_run({{"stall_toe", ogma::ParamValue{1.0}}}, 3, 1.0);   // a ledge a metre ahead is never met
+    const LedgeRun free_off = ledge_run({}, 3, 1.0);
+    EXPECT_EQ(free.responses, 0.0);
+    ASSERT_EQ(free.last_out.size(), free_off.last_out.size());
+    for (size_t k = 0; k < free_off.last_out.size(); ++k) EXPECT_FLOAT_EQ(free.last_out[k], free_off.last_out[k]) << "with no stall the lever changes nothing";
+}
+
 TEST(PoseSequencer, LiftTouch_InShadowItCountsAndMovesNothing) {
     const std::vector<int> front = {0, 1};
     const LiftRun off = lift_run({}, front, 2500);

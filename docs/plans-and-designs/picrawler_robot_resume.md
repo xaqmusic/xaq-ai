@@ -118,6 +118,12 @@ contact count; the count itself, 200, hid 55 light touches of the front-left foo
   one-block bench (`~/xaq_runs/stepper/sb1/sb_run.sh`, bench `blk35`), graded against the joints (commanded against real);
   and the jams that hold the body longest begin in a swing, so the next form acts on the toe (stop, return to where it
   last moved freely, lift again, remember the place), not on the body.
+  **That form, built and measured (2026-11-23 night, ledger):** `stall_toe` (default 0) is a `REGRESSION` in the simulator
+  (the block: 0.94 → 0.67 m, n = 12 paired) and stays off; not on the robot. The sense is already on when a loaded lift
+  begins, so the toe has no free pose to return to and the lever cancels lifts. What the jams share at their onset: a toe
+  the stepper counts as planted with its pad off (a step at the block begun that way jams in 26 %, against 5 % with every
+  planted pad on). Next, none built: no leg goes while a planted toe is not bearing (simulator, truthful pads); on the
+  robot the same lever is the hold released when its corner falls 10 mm.
 - **Archived for later (operator, 2026-11-22):** a piezo disc on the leg as a third touch channel, beside the pads
   and the chassis lift. The concept, its risks and the first bench step are register item O74.
 

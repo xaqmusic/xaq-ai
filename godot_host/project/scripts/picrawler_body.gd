@@ -13452,6 +13452,8 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 			if sts.size() >= 4: line["ps_stall_sh"] = [int(sts[0]), int(sts[1]), int(sts[2]), int(sts[3])]
 			var sbk: Array = ps.get("stall_back", [])   # the stall takes the shift back (2026-11-23), only when it is on: [backs, from a shift, from a lift, third stalls left alone, stalls in a swing or lowering, lifts begun after a back, ticks going back, metres taken back, going back now]
 			if sbk.size() >= 9: line["ps_sback"] = [int(sbk[0]), int(sbk[1]), int(sbk[2]), int(sbk[3]), int(sbk[4]), int(sbk[5]), int(sbk[6]), snappedf(float(sbk[7]), 0.0001), int(sbk[8])]
+			var stt: Array = ps.get("stall_toe", [])   # the stepping toe's stall (2026-11-23), only when it is on: [responses, in a lift, in a swing, in a lowering, thirds left alone, set down where the toe stood, metres the target went back]
+			if stt.size() >= 7: line["ps_stoe"] = [int(stt[0]), int(stt[1]), int(stt[2]), int(stt[3]), int(stt[4]), int(stt[5]), snappedf(float(stt[6]), 0.0001)]
 		if ps.has("sag_n_pad"):   # the planted corner's sag in shadow (2026-11-23), only when it is on: counts per leg (np/ns observations by pad class, fp/fs at the threshold, ws woke, fw both, nl lifted), sums and maxima in m (sp/ss/mp/ms/sl/ml), the fall now, and the histograms hp/hs/hl
 			for kk in [["sag_n_pad", "ps_sag_np"], ["sag_n_sil", "ps_sag_ns"], ["sag_fire_pad", "ps_sag_fp"], ["sag_fire_sil", "ps_sag_fs"], ["sag_woke_sil", "ps_sag_ws"], ["sag_fire_woke", "ps_sag_fw"], ["sag_n_lift", "ps_sag_nl"], ["sag_hist_pad", "ps_sag_hp"], ["sag_hist_sil", "ps_sag_hs"], ["sag_hist_lift", "ps_sag_hl"]]:
 				var si: Array = []

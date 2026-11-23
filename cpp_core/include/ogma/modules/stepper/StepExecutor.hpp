@@ -345,6 +345,27 @@ public:
     double sb_dist_ = 0.0;
     void stall_back_begin();
 
+    // THE STEPPING TOE'S STALL (2026-11-23 evening; the proposal of 2026-11-22 after the robot's blocks run: "the toe's target
+    // stops advancing ... and the leg re-lifts from where it last moved freely").  The simulator's torque-limited body at a
+    // 35 mm block shows what the stepper does today with a toe it cannot move: the swing runs to its timeout with the command
+    // a radian ahead of the leg, the lowering takes the block's face for the ground, and the toe then "stands" pressed against
+    // the face for hundreds of ticks (a third of all jammed time there is a rear leg on its own turn at the front face).
+    // The prediction: the stepping toe moves through free air at the free-move current.  The error: the stall sense on for
+    // stall_toe_ticks ticks while the toe is in its lift, its swing or its lowering.  The action: the toe's target returns to
+    // the commanded pose it had on the last tick of this step at which the current was free (no more than a quarter of the way
+    // from its median to the threshold; where the toe stood, if it never was),
+    // so the command and the leg agree again and the strain is released; from a lift or a swing the toe is then lowered there
+    // to its own touch; when the strain began within the lowering itself the landing is taken there (the press was the ground).
+    // The step ends short; the next
+    // decision is the ordinary one.  Twice in a row per leg; a third is left to the ordinary rules (no loop).
+    // The clip of 2026-11-12 was the same act without a sense of the stall (it acted on the commanded pose alone and turned a
+    // freeze into a loop in place); its re-use context named this sense.  stall_toe 0 = off (byte-identical).
+    double stall_toe_ = 0.0; int stall_toe_ticks_ = 10;
+    Vec3f st_free_{}; Vec3f st_prev_{}; bool st_free_low_ = false; bool st_prev_low_ = false; int st_run_ = 0; bool st_done_ = false; bool st_landing_ = false; bool st_step_ = false;
+    std::array<int, 4> st_count_{};
+    int64_t st_n_ = 0; int64_t st_lift_ = 0; int64_t st_swing_ = 0; int64_t st_lower_ = 0; int64_t st_left_ = 0; int64_t st_stood_ = 0;
+    double st_dist_ = 0.0;
+
     // THE STEP OUTCOME (Phase 2, 2026-11-15; an instrument, deciding nothing): each step's record, written at its touch
     StepOutcome outcome_; int64_t outcome_seq_ = 0; uint64_t go_tick_ = 0;
     void record_outcome(bool tracked, bool touched, double h_touch, const Vec3f& landed);
