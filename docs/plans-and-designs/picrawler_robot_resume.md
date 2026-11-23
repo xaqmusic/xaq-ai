@@ -73,6 +73,15 @@ contact count; the count itself, 200, hid 55 light touches of the front-left foo
   many did the pad confirm, and how many then ran to the bound with a silent pad. In the simulator with the front pads blind
   it restores the walk (ledger, to be written when the stairs battery is read); the rule that ends a creep is not yet
   separated (`lift_touch_creep 0` turns it off).
+- **The second stepper run (2026-11-22 evening, `dashrun_20261122_224045`, ledger):** landings register at 20 counts
+  (252, 2 missed) and the lift touch in shadow was confirmed by the pad 83 times of 83. The presses the operator saw are
+  the creep: a planted front toe whose pad goes silent (front-left reads on 22 % of its planted time, front-right 37 %) is
+  pressed to the 20 mm bound and re-stepped. **Next run: `…__2w__fc20__lts__th`** (`touch_hold 1`, one lever): a landed toe
+  is held as bearing until it lifts. Flat floor or carpet only. Read in `brain_diag.jsonl` (`pose_sequencer`): `creep`
+  (front toes near 0), `steps` (even), `touch_hold_silent` (ticks each held toe's pad said "not bearing"), `lift_touch`;
+  in the feed, the front pads' share of planted time at 20 counts or more (reader: `~/xaq_robot_runs/analysis_20261122/lts_read.py`).
+  After it: the lift touch active on lowerings (`lift_touch_act 1`, `lift_touch_creep 0`), then a release of the hold on
+  evidence of loss (the corner sagging when a neighbour lifts).
 - **Archived for later (operator, 2026-11-22):** a piezo disc on the leg as a third touch channel, beside the pads
   and the chassis lift. The concept, its risks and the first bench step are register item O74.
 

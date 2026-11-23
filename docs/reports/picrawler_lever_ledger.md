@@ -11341,3 +11341,69 @@ Two readings fit, and the pads alone cannot choose: (1) the weight sat on the re
 | RR | 38 | 11 | 19 | 1 | 7 |
 
 The lift answers in about half of the landings the pad saw, and where both answer the lift begins a median 0.02–0.12 s before the pad; it adds 6 touches of the front-left foot and 1 of the front-right that the pad never read. The spread of the lag (−0.7 to +0.45 s) says this crude version also counts tilts the lowering toe did not cause: it does not know which toe the sequence is lowering or that the rest of the body is meant to be still. A signal that the channel carries the event, not yet a separation. The proper read needs the sequence's own phase and leg, which the next run records; instrument-only until it separates (`imu_touch.py` in the analysis folder).
+
+### 2026-11-22 (afternoon and evening) — THE LIFT TOUCH BUILT AND MEASURED: THE BODY'S RISE ABOVE A LOWERING TOE ENDS THE LOWERING (WORKING WITH BLIND FRONT PADS, CONFIRMED 83 OF 83 IN SHADOW ON THE ROBOT); THE SAME RULE ON A CREEPING TOE IS NOT SEPARATED; THE ROBOT'S PRESSES ARE THE CREEP UNDER A PAD THAT WENT SILENT (operator: "I noticed the front legs pressed down quite far before lift and swing. We want a sensitive touch that does not tilt the chassis too much"; after the second run: "the front legs still attempted full presses but would also land correctly")
+
+**The lever.** The prediction: a toe lowered through free air does not move the body. The error: the rise of the body point above that toe, from the up vector, since the descent began (`rise = x·Δux + z·Δuz` at the toe's place in the body frame). `PoseSequencer lift_touch_m` (0 = off, byte-identical): a rise of that much held for `lift_touch_ticks` (2) ends the lowering, the toe returns to the commanded pose where the rise was last under a quarter of it, the landing is taken there, and the toe is held as bearing until it lifts or its pad reads. `lift_touch_act 0` is shadow (it counts and moves nothing). A second rule applies the same test to a planted toe's creep (`lift_touch_creep`, 1 as first built). `touch_topic` publishes the pads' flags OR the lift's latch for the memories. Simulator body: `OGMA_PICRAWLER_PAD_BLIND_LEGS` (pads that never read), `OGMA_PICRAWLER_PAD_MIN_LOAD`. Unit tests 29 pass; golden label `auto_t2_gngfix_2026_11_21` identical 15 of 15 with the lever off (three times: after the lever, after the log fields, after the creep switch).
+
+**The simulator battery** (`~/xaq_runs/stepper/lt1`; the stepper alone on `…__bo__ft`, tempo 1, 13 runs an arm: arena × 2, corridor × 2, 38 mm and 64 mm risers × 2, graded stairs × 2, terrain × 3; threshold 3 mm; every arm passed its gates and no run fell). `cr_f` is the mean extra press the stepper holds on the front toes.
+
+| ground | pace cm/min: pads read / front blind / blind + lift (both rules) / blind + lift (lowerings only) | front lowerings run to the bound: blind / + lift | front press mm: read / blind / lift | tilt 95th pct: read / blind / both rules / lowerings only |
+|---|---|---|---|---|
+| arena | 44.3 / 14.3 / 44.0 / 44.6 | 70 of 70 / 0 | 1.5 / 10.2 / 0.2–0.5 | 2.8° / 19.4° / 1.4° / 1.7° |
+| corridor | 43.6 / 15.7 / 44.2 / 44.7 | 52 of 52 / 0 | 0.8 / 10.2 / 0.0–0.6 | 1.7° / 19.2° / 1.1° / 2.0° |
+| graded stairs | 37.7 / 14.8 / 38.5 / 39.4 | 52 of 52 / 0 | 3.6 / 10.2 / 0.2–0.6 | 7.2° / 19.3° / 5.4° / 6.6° |
+| 38 mm risers | 35.2 / 18.4 / 34.4 / 34.0 | 51 of 51 / 0 | 4.8 / 10.4 / 0.1–0.7 | 12.7° / 23.4° / 9.7° / 8.5° |
+| 64 mm risers | 16.1 / 17.5 / 19.2 / 14.7 | 43 of 43 / 0 | 3.5 / 11.7 / 0.2–0.7 | 11.5° / 28.8° / 18.7° / 9.8° |
+| terrain | 26.4 / 12.5 / 24.3 / 28.2 | 269 of 269 / 0 | 3.7 / 10.1 / 0.0–0.4 | 16.0° / 23.2° / 14.9° / 16.8° |
+
+Blind front pads alone reproduce the robot: every front lowering runs to the 60 mm bound, the body tilts 19–29°, the pace on flat ground falls to a third and the power in the arena rises from 1.8 W to 3.3 W. With the lift touch the walk is the pads-read walk on every ground; one sunk lowering in 1 580 landings with both rules, none in 1 667 with lowerings only. Landing-height error on flat ground is the pads' (front median 6.3–6.4 mm against 6.0); on terrain it is larger (16–17.5 mm against 7.9), so the surface is placed less exactly there.
+
+**The lowering rule is separated; the creep rule is not.**
+- *Lowering, pads reading, shadow:* it would have ended 129 of 1 795 lowerings, and the pad then ended all 129. Shadow is identical to control on every number.
+- *Creep, pads reading, active:* a toe the creep rule declared bearing had a silent pad for 3 397 of 4 097 toe-rows on terrain and 405 of 533 on the 64 mm risers; 46 of 434 such holds on terrain never saw a pad contact. Its first firing in the traced run is at the handover, the body still rocking, on a hind toe that had crept 1 mm. A creep runs while the body is moved by other things (a shift, another leg's lift), and a tilt from any of them reads as the rise.
+- *On the fixed risers* (six seeds each, 12 runs an arm; a "loop" = one leg stepped at least twice the median leg, the others refused for margin): control 0 of 12; both rules with pads reading 2 of 12, and 4 of 12 with the memories on the fused touch; both rules blind 1 of 12 and 2 of 12; lowerings only, blind 0 of 12 (cycles 18–23, control's 17–23); lowerings only with pads reading 1 of 12. In the traced loop (64 mm, seed 22) the body sits nose-up on the step where the shift that would free three of the legs is refused and the fourth steps in place to the end of the run; control's creep had pressed the hind toes 12–20 mm to find the lower tread, and the creep rule cut that reach short.
+
+**The memories on the fused touch** (`contact_topic` → `foot_touch` for TouchMemory, TerrainMemory, SupportModel, the features): terrain 28.2 cm/min against 24.3 with blind pads; on the 64 mm risers 4–7 sunk lowerings and fewer cycles. Not separated from the creep rule's effect, which it was run with.
+
+**The robot, second stepper run** (`dashrun_20261122_224045`, `…__2w__fc20__lts`: contact at 20 counts, the lift touch in shadow; 586 s with the stepper, tempo 1; one HAT reset at 8.5 s, before the stepper had the legs; the stepper's state recorded for the first time). Physical legs.
+
+| | FL | FR | RL | RR |
+|---|---|---|---|---|
+| planted time with the pad at ≥ 20 counts | 22 % | 37 % | 93 % | 88 % |
+| planted time pressed to the creep's 20 mm bound | 67 % | 47 % | 1 % | 1 % |
+| pad at ≥ 20 counts with the press under 5 mm / 5–19 mm / at the bound | 62 / 40 / 10 % | 79 / 52 / 5 % | 95 / 76 / 40 % | 92 / 78 / 36 % |
+| lowerings the lift would have ended before the pad | 21 | 42 | 13 | 7 |
+
+- *Landings:* 252, 2 missed. The lift would have ended 83 lowerings first and the pad then ended all 83; none of its firings was followed by a miss. The lowering rule holds on the real IMU in this run.
+- *Contact at 20 counts* did not change the front pads' silence (front-left ≥ 20 counts 19 % of the run, 20 % in the first run), as the first run's read predicted.
+- *The presses are the creep.* A planted front toe whose pad stops reading is taken as having lost the ground: the stepper presses it down (to the 20 mm bound for 67 % and 47 % of the front toes' planted time) and after `air_ticks_min` (2 s) counts it airborne and steps it first (steps by sim leg 73 / 71 / 59 / 51). The pad reads less the further the press goes, so the press keeps itself going.
+- *The operator's observation* (the front-left leg extended out at about 45° while pressing; pressing straight down read better): the commands to the two front legs are the same posture at the bound (hip2 about −10°, knee about +25°, toe 70 mm out, lower leg within 10° of vertical). There is no joint feedback; a toe pushed into a floor it cannot enter sliding outward would give what was seen. Not confirmed: a bench check of the stand pose and of the leg while its pad is silent separates it from a calibration offset.
+
+**The principle.** The pad is one-sided evidence. A reading means contact; silence does not mean no contact (the pad reads along the leg's axis only). The stepper read the silence as loss in three places: the lowering (run to the bound), the creep (the press) and the airborne count (the re-step). The lift touch answers the first. For the other two: `touch_hold` (built this evening, default off): a toe that landed is held as bearing until it next lifts, and at engage the stand is taken as four toes down. A unit test with front pads that read for 15 ticks of each contact reproduces the robot's pattern (12 mm of press, extra front steps) and the hold removes it (30 tests pass). This is the weak form: evidence of loss (the corner sagging when a neighbour lifts, the same IMU signal with the other sign) is not yet read.
+
+**Verdicts.**
+- Lift touch on lowerings (`lift_touch_m 0.003`, `lift_touch_creep 0`): `WORKING` in the simulator with blind front pads (n = 13 + 12 an arm, fixed seeds: a signal); separated in shadow in the simulator (129 of 129) and on the robot (83 of 83, one run). Not yet active on the robot. With pads that read it acts on 2–11 % of landings and is not told from control (one loop in 12 riser runs, one flip in 3 terrain runs: single events, to be watched).
+- Lift touch on the creep (`lift_touch_creep 1`): `REGRESSION` in this form, on the fixed risers: fired by any tilt during a creep, and 9 loops in 48 riser runs against 0 in 12 (on flat ground it ties the lowerings-only form). *Re-use context:* a creep rule that tests the rise only while nothing else moves the body, or one driven by the corner's sag.
+- The memories on the fused touch: `PARTIAL`, confounded with the creep rule; to be rerun with lowerings only.
+- Contact at 20 counts: `PARTIAL` on the robot: landings register (252 of 254), the front pads' silence is unchanged.
+- `touch_hold`: `IN_FLIGHT` (simulator arms with pads that go silent after landing, then the robot).
+
+**Process notes.** (1) The first three blind arms (39 runs) measured nothing: engaging asks for three toes in contact (`engage_min_contacts` 3), two blind pads leave two, and the harness's gates do not check that the stepper engaged; the unit test's own fixture already set the count to 2. The reader printing no row for those arms is what showed it. Rerun with the count at 2; a gate on the engaged share belongs in the runner. (2) The creep rule went in with the lowering rule and without its own separation check; the pads-reading arm with truth from the pads is the check it should have had before any blind arm. (3) The robot holds the same engage gate: at the stand before both of today's runs the front-left pad read 2 counts, so the robot engaged on exactly three toes.
+
+**Addendum, the same evening — THE TOUCH HOLDS, measured in the simulator** (`~/xaq_runs/stepper/lt1/th`; operator: "let's wait for the sim battery then make the best move based on all current data"). The robot's front pads are imitated by `OGMA_PICRAWLER_PAD_FLICKER_LEGS "0,1"` (a pad reads for the first 60 ticks of each contact and then nothing); `touch_hold 1` holds a landed toe as bearing until it next lifts. Three arms of 13 runs, all gates passed, no fall or flip; golden label identical 15 of 15 on the host with the hold off.
+
+| ground | pace cm/min: pads read / silent / silent + hold / read + hold | front press mm: read / silent / silent + hold | tilt 95th pct: read / silent / silent + hold / read + hold |
+|---|---|---|---|
+| arena | 44.3 / 43.1 / 46.1 / 45.7 | 1.5 / 9.9 / 0.0 | 2.8° / 4.5° / 0.7° / 0.7° |
+| corridor | 43.6 / 42.4 / 44.4 / 45.2 | 0.8 / 10.2 / 0.0 | 1.7° / 4.6° / 0.8° / 0.7° |
+| graded stairs | 37.7 / 36.8 / 38.3 / 38.6 | 3.6 / 10.1 / 0.0 | 7.2° / 12.8° / 5.3° / 6.9° |
+| 38 mm risers | 35.2 / 27.2 / 27.4 / 31.8 | 4.8 / 10.4 / 0.0 | 12.7° / 17.2° / 15.4° / 8.2° |
+| 64 mm risers | 16.1 / 17.7 / 20.4 / 11.9 | 3.5 / 9.8 / 0.1 | 11.5° / 23.6° / 19.1° / 10.0° |
+| terrain | 26.4 / 19.4 / 26.1 / 21.3 | 3.7 / 10.2 / 0.2 | 16.0° / 14.6° / 17.4° / 13.9° |
+
+- *Pads that go silent reproduce the robot's press:* about 10 mm held on the front toes on every ground, 15–30 % more power on flat ground, a quarter less pace on terrain.
+- *With the hold* the press is gone on every ground; on flat ground the body tilts less than with pads that read (0.7° against 2.8°) and the pace and power are a little better; terrain's pace returns (26.1 against 26.4). The 38 mm risers stay slow with silent pads, hold or no hold.
+- *With pads that read, the hold costs where the creep has a job:* on the 64 mm risers both runs loop (one leg stepped 105 and 68 times, 11.9 cm/min against 16.1) and terrain loses a fifth of its pace: a toe that hangs off a tread's edge has to reach down, and the hold assumes it still stands. On flat ground the hold with reading pads ties or beats control.
+
+**Verdict.** `touch_hold`: `WORKING` where the pads go silent under a planted toe (the robot's condition), on flat ground, graded stairs and terrain (n = 13 an arm, fixed seeds: a signal); `REGRESSION` with pads that read on the 64 mm risers and terrain. It is the weak form of the belief (contact persists until the toe lifts). *Re-use context / the next form:* evidence of loss read from the body (the corner sagging when a neighbour lifts), so that a hold is released when the toe really leaves the ground; until then the hold is a flat-floor and carpet setting. On the robot: `…__2w__fc20__lts__th`, `IN_FLIGHT` (the operator's run).

@@ -553,13 +553,14 @@ TEST(PoseSequencer, Tempo_OneIsTheRatesAsGiven_AndTwoStepsMoreInTheSameTime) {
 namespace {
 // A floor at -0.09 m in the body frame.  The pads of the legs in `blind` never read.  A toe commanded below the floor
 // raises the body point above it by the depth (a rigid leg on a rigid floor): the up vector tilts by exactly that.
-struct LiftRun { double sunk = 0, missed = 0, landings = 0, lift = 0, creep_lift = 0, pad_first = 0, shadow = 0, shadow_creep = 0, deepest = 0; std::vector<float> last_out; std::vector<float> touch; int steps = 0; };
-LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000) {
+struct LiftRun { double sunk = 0, missed = 0, landings = 0, lift = 0, creep_lift = 0, pad_first = 0, shadow = 0, shadow_creep = 0, deepest = 0; std::vector<float> last_out; std::vector<float> touch; int steps = 0; int cycles = 0; int front_steps = 0, hind_steps = 0; };
+LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000, std::vector<int> flicker = {}) {
     p.emplace("engage", ogma::ParamValue{1.0}); p.emplace("engage_ramp_ticks", ogma::ParamValue{int64_t{10}}); p.emplace("engage_min_tick", ogma::ParamValue{int64_t{0}});
     p.emplace("belly_topic", ogma::ParamValue{std::string("")}); p.emplace("engage_min_contacts", ogma::ParamValue{int64_t{2}});
     Fix f(p); LiftRun r;
     f.bus.subscribe("reality.proprio.foot_touch", ogma::SubscriptionKind::Direct, [&r](std::string_view, ogma::MessagePtr msg){ auto t = std::dynamic_pointer_cast<const ogma::ProprioToken>(msg); r.touch.assign(t->values.data(), t->values.data() + t->values.size()); });
     std::vector<float> contact = {1, 1, 1, 1}, up = {0, 1, 0};
+    std::array<int, 4> planted{1000, 1000, 1000, 1000};   // ticks since each toe came down (a flickering pad reads for its first 15 only; silent at the stand)
     for (uint64_t t = 0; t < uint64_t(ticks); ++t) {
         const int leg = f.m.active_leg(); auto d = f.m.diag_snapshot();
         double ux = 0.0, uz = 0.0;
@@ -568,7 +569,10 @@ LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000) {
             const bool in_air = i == leg && (f.m.phase() == PoseSequencer::Phase::Lift || f.m.phase() == PoseSequencer::Phase::Swing);
             const bool is_blind = std::find(blind.begin(), blind.end(), i) != blind.end();
             const bool lowering = i == leg && f.m.phase() == PoseSequencer::Phase::Lower;
-            contact[size_t(i)] = (!in_air && !is_blind && (!lowering || y <= -0.09)) ? 1.0f : 0.0f;
+            const bool down = !in_air && (!lowering || y <= -0.09);
+            if (in_air) planted[size_t(i)] = -1; else if (down && planted[size_t(i)] < 1000) ++planted[size_t(i)]; else if (lowering && planted[size_t(i)] < 0) planted[size_t(i)] = -1;
+            const bool flick = std::find(flicker.begin(), flicker.end(), i) != flicker.end();
+            contact[size_t(i)] = (down && !is_blind && (!flick || (planted[size_t(i)] >= 0 && planted[size_t(i)] < 15))) ? 1.0f : 0.0f;
             const double depth = in_air ? 0.0 : std::max(0.0, -0.09 - y);
             if (depth > 0.0 && (x * x + z * z) > 1e-6) { ux += depth * x / (x * x + z * z); uz += depth * z / (x * x + z * z); r.deepest = std::max(r.deepest, depth); }
         }
@@ -581,7 +585,8 @@ LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000) {
         r.lift = d["lift_touch"][0].get<double>(); r.creep_lift = d["lift_touch"][1].get<double>(); r.pad_first = d["lift_touch"][2].get<double>();
         r.shadow = d["lift_touch"][3].get<double>(); r.shadow_creep = d["lift_touch"][6].get<double>();
     }
-    for (int i = 0; i < 4; ++i) r.steps += f.m.steps(i);
+    for (int i = 0; i < 4; ++i) { r.steps += f.m.steps(i); (i < 2 ? r.front_steps : r.hind_steps) += f.m.steps(i); }
+    r.cycles = d["cycles"].get<int>();
     r.last_out = f.out;
     return r;
 }
@@ -610,6 +615,21 @@ TEST(PoseSequencer, LiftTouch_WithTheCreepRuleOffItEndsLoweringsOnly) {
     EXPECT_EQ(low.sunk, 0) << "... and none runs to the bound";
     EXPECT_GE(low.shadow_creep, both.creep_lift > 0 ? 1 : 0) << "the creeps it would have ended are counted";
     EXPECT_GE(low.steps, both.steps - 1) << "the crawl is not slower without the creep rule";
+}
+
+TEST(PoseSequencer, TouchHold_APadThatGoesSilentUnderAPlantedToeIsNotPressedDown) {
+    const std::vector<int> front = {0, 1};
+    const LiftRun off = lift_run({}, {}, 4000, front);   // the front pads read for 15 ticks after each landing, then nothing
+    EXPECT_GT(off.deepest, 0.010) << "off: the silent pad is taken as lost contact and the toe is pressed toward the creep's bound";
+    EXPECT_GT(off.front_steps, off.hind_steps + 4) << "... and re-stepped as if it hung in the air";
+    const LiftRun on = lift_run({{"touch_hold", ogma::ParamValue{1.0}}}, {}, 4000, front);
+    EXPECT_LT(on.deepest, 0.004) << "on: the landed toe is held as bearing and is not pressed";
+    EXPECT_LE(std::abs(on.front_steps - on.hind_steps), 3) << "... nor re-stepped: the four legs step in turn";
+    EXPECT_GE(on.cycles, off.cycles) << "... and the crawl is not slower for it";
+    EXPECT_EQ(on.sunk, 0);
+    const LiftRun same = lift_run({{"touch_hold", ogma::ParamValue{1.0}}}, {}, 2500);   // every pad reads all the time
+    const LiftRun base = lift_run({}, {}, 2500);
+    EXPECT_EQ(same.steps, base.steps) << "with pads that never go silent the hold has nothing to override";
 }
 
 TEST(PoseSequencer, LiftTouch_InShadowItCountsAndMovesNothing) {

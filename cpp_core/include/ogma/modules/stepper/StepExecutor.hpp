@@ -155,6 +155,12 @@ public:
     LiftTrack lt_; std::array<LiftTrack, 4> ct_{};
     bool lt_back_ = false; int lt_back_ticks_ = 0; Vec3f lt_back_pose_{};
     std::array<bool, 4> lift_latch_{};
+    // THE TOUCH HOLDS (2026-11-22, the robot's second stepper run): the toe pads read force along the leg's axis only, so a pad
+    // that goes silent under a planted toe is not evidence that the toe left the ground.  On the robot the front pads read on
+    // 22 % and 37 % of their planted time; the stepper took the silence as lost contact, pressed those toes to the creep's
+    // 20 mm bound for 67 % and 47 % of it, and the press silenced the pad further.  touch_hold 1: a toe that landed (by its pad
+    // or by the lift touch) is held as bearing until it next lifts; at engage the stand is taken as four toes down.  0 = off.
+    double touch_hold_ = 0.0; std::array<bool, 4> hold_{}; std::array<int64_t, 4> hold_silent_ticks_{};   // ticks a held toe's own pad estimate said "not bearing"
     int64_t lift_touches_ = 0; int64_t lift_creep_touches_ = 0; int64_t lift_pad_first_ = 0; int64_t lift_shadow_fires_ = 0; int64_t lift_shadow_first_ = 0; int64_t lift_shadow_sunk_ = 0; int64_t lift_shadow_creep_ = 0;
     double lift_rise_last_ = 0.0; double lift_rise_pad_ema_ = 0.0; double lift_back_last_ = 0.0;
     double creep_v_ = 0.02; double creep_max_m_ = 0.02; double creep_relax_v_ = 0.005; double elev_deadband_m_ = 0.03;
