@@ -82,6 +82,13 @@ contact count; the count itself, 200, hid 55 light touches of the front-left foo
   in the feed, the front pads' share of planted time at 20 counts or more (reader: `~/xaq_robot_runs/analysis_20261122/lts_read.py`).
   After it: the lift touch active on lowerings (`lift_touch_act 1`, `lift_touch_creep 0`), then a release of the hold on
   evidence of loss (the corner sagging when a neighbour lifts).
+- **The third stepper run, over 35 mm blocks (2026-11-22 night, `dashrun_20261123_021120`, ledger):** the config was
+  `…__2w__fc20`, so the `__lts__th` run above is still to be done, on flat floor. The front legs climbed; the rear-left
+  leg jammed on a ledge seven times. Each jam reads 2–3 A on the servo branch against 0.3 A for a free leg (99th
+  percentile under 1 A in every phase), 4.5 % of the stepper's time and a quarter of its charge; the pad is silent in
+  six of the seven and the IMU is as quiet as at an ordinary swing. **Proposed next, awaiting the operator:** the
+  stepper reads `sense.servo_current` in shadow (ticks above a level while one leg moves, per leg and phase), then one
+  lever that stops driving the toe and writes the place to the terrain memory. Readers: `~/xaq_robot_runs/analysis_20261123/`.
 - **Archived for later (operator, 2026-11-22):** a piezo disc on the leg as a third touch channel, beside the pads
   and the chassis lift. The concept, its risks and the first bench step are register item O74.
 

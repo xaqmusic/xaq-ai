@@ -11407,3 +11407,50 @@ Blind front pads alone reproduce the robot: every front lowering runs to the 60 
 - *With pads that read, the hold costs where the creep has a job:* on the 64 mm risers both runs loop (one leg stepped 105 and 68 times, 11.9 cm/min against 16.1) and terrain loses a fifth of its pace: a toe that hangs off a tread's edge has to reach down, and the hold assumes it still stands. On flat ground the hold with reading pads ties or beats control.
 
 **Verdict.** `touch_hold`: `WORKING` where the pads go silent under a planted toe (the robot's condition), on flat ground, graded stairs and terrain (n = 13 an arm, fixed seeds: a signal); `REGRESSION` with pads that read on the 64 mm risers and terrain. It is the weak form of the belief (contact persists until the toe lifts). *Re-use context / the next form:* evidence of loss read from the body (the corner sagging when a neighbour lifts), so that a hold is released when the toe really leaves the ground; until then the hold is a flat-floor and carpet setting. On the robot: `…__2w__fc20__lts__th`, `IN_FLIGHT` (the operator's run).
+
+### 2026-11-22 (night) — THE THIRD STEPPER RUN ON THE ROBOT, OVER 35 mm BLOCKS: A REAR LEG JAMMED ON A LEDGE READS AS 2–3 A AGAINST 0.3 A, ON EVERY EVENT; THE IMU IS QUIET AT THE SAME MOMENTS (operator: "the front legs had no issues. however, the rear legs had a tendency to hang on the block ledge when attempting to lift and swing. you will see the large current draw during those events. since only one leg swings at a time, that stuck condition should be detectable via current and IMU (the chassis can get pulled backward)")
+
+One run, 12 min, read offline: a signal. No lever was built; the instrument is the recorded log.
+
+**The run.** `dashrun_20261123_021120` (the robot's clock), config `…__2w__fc20`: contact at 20 counts, no touch hold and no lift-touch counts. The run on `…__2w__fc20__lts__th` is therefore still to be done (flat floor). The stepper had the legs for 560 s: 236 landings, 3 missed, 57 crawl cycles, steps per leg 63 / 62 / 57 / 57, no HAT reset. The rhythm then had the legs for 130 s and the HAT reset three times in it. Current is the INA219 on the servo branch (931 Hz capture, the Pi excluded); the IMU is the host log's per-tick record; both are on the feed's clock (660 of 660 sync matches, residual 2 ms).
+
+**What a free leg costs.** With the stepper, outside the episodes below, the 200 ms mean current has a median of 0.29–0.32 A in every phase (shift, lift, swing, lower), a 99th percentile of 0.81–0.97 A, and a maximum of 1.2 A in lift and lower, 1.4 A in swing, 1.7 A in shift. The rhythm draws a median of 1.25 A and a mean of 1.37 A.
+
+**The stalls.** Seven times the 200 ms mean rose through 1.5 A and stayed above 1 A for at least 0.3 s. All seven began in a rear-left step.
+
+| run s | where it began | lasted s | mean A | pad of that toe | stepper's contact rule |
+|---|---|---|---|---|---|
+| 195.3 | rear-left, start of its lift | 4.7 | 2.16 | 960, then clear | silent |
+| 202.1 | rear-left, shift into lift; the toe never left | 11.6 | 2.58 | held at 1390 through lift and swing | fired twice |
+| 349.8 | just after the rear-left swing | 0.5 | 1.90 | silent | silent |
+| 358.8 | rear-left, end of swing into lowering | 1.0 | 2.01 | silent | silent |
+| 373.6 | rear-left, end of swing | 1.4 | 2.35 | silent | silent |
+| 382.7 | rear-left, end of swing | 2.8 | 2.58 | silent | silent |
+| 399.6 | rear-left, end of swing | 3.3 | 2.73 | silent | silent |
+
+- *Cost:* 25.2 s, 4.5 % of the stepper's time, and 63 A·s of 248, a quarter of its charge. Without them the stepper's mean falls from 0.44 A to 0.35 A.
+- *The two long ones are one event:* from 195.3 s to 214.1 s the current stays at 1.3–3.3 A through eight further steps of the other legs, and falls to 0.35 A in the tick the rear-left pad clears. A leg that stays jammed keeps drawing after its step is over.
+- *The five at the end of a swing* begin as the toe comes forward 40–55 mm above its stance with the leg drawn in (toe 80–95 mm from the hip). The pad is silent, so the obstacle reflex has nothing to read, and the lowering runs to its bound against the jam (commanded 100–123 mm below the hip). They end when the next leg's shift moves the body.
+- *The rear-right leg* shows only brief rises (1.1–1.7 A for 0.3–0.4 s, one of 1.8 s at 1.2 A) at 266–287 s and 511 s.
+
+**The stepper's own hang rule** (the pad still reading 20 ticks after the toe is asked up) fired 18 times. Fourteen were at ordinary current (0.28–0.56 A). It saw one of the seven stalls. Two of its detections were on the front-left toe during a rear-left stall: the body was leaning on the front-left, which could not unload.
+
+**The IMU at the same moments.** The half second after each stall's onset against the half second before, beside 225 ordinary swing starts:
+
+| | stalls (n = 7), median | ordinary swing starts, median (quartiles) |
+|---|---|---|
+| pitch change | 0.4° | 0.6° (0.2–1.6) |
+| roll change | 0.7° | 0.6° (0.2–1.6) |
+| gyro, rms | 5.6 °/s | 8.6 °/s (4.7–16.1) |
+| forward velocity change (accelerometer, gravity removed) | −1.8 cm/s | −0.3 cm/s (−3.8 to +2.0) |
+
+The body is at least as still at a stall as at an ordinary swing. The forward velocity change is backward in 6 of 7, which is the direction the operator names, and its size is inside the ordinary spread. Three planted feet hold the chassis while the jammed servo pushes on the block.
+
+**The principle.** The servos regulate position, so a blocked leg shows in the effort and not in the pose, and the pads report only along the leg's axis. With one leg commanded to move at a time, the excess current belongs to that leg. The prediction is "a leg moved through free air draws the free-move current"; the error is the current above it; the action that reduces it is to stop driving the toe into the thing and to remember the thing where it was met.
+
+**Verdicts.**
+- Servo current as the sign of a jammed stepping leg: separated offline, 7 events of 7 above every free-move sample of lift, swing and lower, attributed to the stepping leg 7 of 7 (one run, no truth channel beyond the operator's observation: a signal). `IN_FLIGHT` as an instrument; not yet read by the stepper (`sense.servo_current` is published on the robot and by the simulator's power model, with no consumer in the stepper).
+- The IMU at the onset of a jam: `NULL` in this context (three feet planted, a rigid block, n = 7). It agrees with 2026-11-09, where the accelerometer integrated twice was noise at the centimetre. *Re-use context:* a jam that does move the body (a light stance, a loose block), or a body-motion term used to tell a jam from work that lifts the body, once such work is seen above 1 A.
+- The pad-based hang rule on the robot: 14 of its 18 detections were not stalls and it missed 6 of 7 stalls: `PARTIAL` as a detector of a caught toe on blocks; not changed.
+
+**Next (proposed, not built).** One instrument in shadow: the stepper reads `sense.servo_current`, and counts, per leg and phase, the ticks its 200 ms mean stands above a level while that leg is the one moving. Then one lever on that error: the toe's target stops advancing, the place is written to the terrain memory as something met at that height, and the leg re-lifts from where it last moved freely. The learned side is the memory raising the next lift there, so the reflex goes quiet. Readers and extracts: `~/xaq_robot_runs/analysis_20261123/` (`extract.py`, `steps.py`, `episodes.py`, `onsets.py`, `tl.py`).
