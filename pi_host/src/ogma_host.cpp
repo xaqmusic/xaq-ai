@@ -334,9 +334,29 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "ogma_host: camera: %s\n", cam.last_error().c_str());
         if (a.range && !rangefinder.start())
             std::fprintf(stderr, "ogma_host: rangefinder: %s\n", rangefinder.last_error().c_str());
+        // The camera is "up" once a frame has ARRIVED, not once rpicam-vid has been forked.  From 2026-11-22 a
+        // loose ribbon left libcamera with no camera; rpicam-vid exited at once, the reader recorded why in a
+        // string nobody printed, and eight runs said "camera=up" while delivering 0 frames (live harness plan
+        // §4.1).  Wait up to 4 s for the first frame (rpicam-vid's start-up is ~1 s), and say why if none came.
+        const char* cam_state = "off";
+        if (a.camera) {
+            const auto t_cam = std::chrono::steady_clock::now();
+            while (cam.running() && cam.frames() == 0 &&
+                   std::chrono::steady_clock::now() - t_cam < std::chrono::seconds(4))
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if (cam.frames() > 0) {
+                cam_state = "up";
+            } else {
+                cam_state = "FAILED";
+                std::fprintf(stderr, "ogma_host: camera: no frame within 4 s (%s)\n",
+                             cam.running() ? "rpicam-vid is running but silent"
+                                           : (cam.last_error().empty() ? "the capture did not start"
+                                                                       : cam.last_error().c_str()));
+            }
+        }
         std::printf("ogma_host: sensors mic=%s camera=%s range=%s\n",
                     a.mic ? (mic.running() ? "up" : "FAILED") : "off",
-                    a.camera ? (cam.running() ? "up" : "FAILED") : "off",
+                    cam_state,
                     a.range ? (rangefinder.running() ? "up" : "FAILED") : "off");
 
 
@@ -1248,13 +1268,13 @@ int main(int argc, char** argv) {
                             "\"cpu_p50\":%.3f,\"overruns\":%ld,"
                             "\"mic_windows\":%llu,\"mic_delivered\":%llu,"
                             "\"mic_peak\":%.4f,\"mic_xruns\":%llu,"
-                            "\"cam_frames\":%llu,\"cam_mean\":%.1f,"
+                            "\"cam_frames\":%llu,\"cam_mean\":%.1f,\"cam_up\":%d,"
                             "\"range_pings\":%llu,\"range_timeouts\":%llu,"
                             "\"proc_cpu_pct\":%.1f,\"load1\":%.2f,\"rss_mb\":%.1f,\"mem_avail_mb\":%.0f,\"cpu_temp_c\":%.1f}\n",
                             ticks, s.budget_ms, s.wall_p50, s.wall_p95, s.wall_max, s.cpu_p50, overruns,
                             (unsigned long long)mic.windows(), (unsigned long long)mic.delivered(),
                             double(mic.peak()), (unsigned long long)mic.xruns(),
-                            (unsigned long long)cam.frames(), double(cam.mean_level()),
+                            (unsigned long long)cam.frames(), double(cam.mean_level()), cam.running() ? 1 : 0,
                             (unsigned long long)rangefinder.pings(), (unsigned long long)rangefinder.timeouts(),
                             [&]{ std::lock_guard<std::mutex> lk(hs_mtx); return hs_last.proc_cpu_pct; }(),
                             [&]{ std::lock_guard<std::mutex> lk(hs_mtx); return hs_load1; }(),

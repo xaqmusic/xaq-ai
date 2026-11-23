@@ -568,7 +568,7 @@ class Check:
     blocking: bool = True
 
 
-def preflight(io, pose: str) -> list[Check]:
+def preflight(io, pose: str, camera: bool = False) -> list[Check]:
     out: list[Check] = []
     ctl = io.ctl.call("mode.get")
     out.append(Check(ctl is not None and ctl.get("ok", False),
@@ -607,7 +607,26 @@ def preflight(io, pose: str) -> list[Check]:
                      else f"{OGMA_HOST} missing — build with PI_HOST_BUILD_BRAIN=ON"))
     out.append(Check(io.can_sudo(), "passwordless sudo (to stop/start the ogma-host service)"
                      if io.can_sudo() else "sudo -n fails — cannot stop the ogma-host service"))
+    if camera:
+        out.append(camera_check(io))
     return out
+
+
+def camera_check(io) -> Check:
+    """For a config that runs the camera: is the senses-only service's camera delivering frames NOW?  From
+    2026-11-22 a loose ribbon left eight runs with 0 frames while the host said "camera=up" (live harness plan
+    §4.1).  The senses service holds the camera until the run's host replaces it, so its host_sensors report is the
+    camera the run will get.  Not blocking: the stepper does not need vision, but a run without it should be chosen."""
+    r = io.brain_call("host_sensors")
+    cam = (r or {}).get("camera") if isinstance(r, dict) else None
+    if not isinstance(cam, dict):
+        return Check(False, "camera: no report from the senses service on :7400 (is ogma-host running?)",
+                     blocking=False)
+    fps = float(cam.get("fps") or 0.0)
+    if cam.get("up") and fps > 0.0:
+        return Check(True, f"camera delivering frames ({fps:.1f} fps)", blocking=False)
+    return Check(False, f"camera NOT delivering frames (up={cam.get('up')}, {fps:.1f} fps) — "
+                        "check the ribbon (power off), reboot, rpicam-hello --list-cameras", blocking=False)
 
 
 # --------------------------------------------------------------------------- controller
@@ -944,7 +963,8 @@ class RunController:
         """Returns None if aborted before anything moved, False if the run could not start
         (cleanup still runs), True when the brain has the servos."""
         self.st.phase = "prepare"
-        bad = [c for c in preflight(self.io, self.pose) if c.blocking and not c.ok]
+        bad = [c for c in preflight(self.io, self.pose, camera="--camera" in self.cfg.host_flags)
+               if c.blocking and not c.ok]
         if bad:
             self._ev("preflight failed: " + bad[0].text)
             return None

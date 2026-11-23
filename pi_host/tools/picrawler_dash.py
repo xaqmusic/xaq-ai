@@ -356,13 +356,17 @@ class Dash:
         io = dash_run.RobotIo()
         self.poses = (io.bench.call("pose.list") or {}).get("poses") or ["stand"]
         self.pose_idx = self.poses.index("stand") if "stand" in self.poses else 0
-        self.checks = dash_run.preflight(io, self.poses[self.pose_idx])
+        self.checks = dash_run.preflight(io, self.poses[self.pose_idx], camera=self._runs_camera())
         io.bench.close(); io.ctl.close()
         self.ui = "confirm"
 
+    def _runs_camera(self) -> bool:
+        """Does the picked config start the run's host with --camera (its body_env carries the camera)?"""
+        return 0 <= self.sel < len(self.configs) and "--camera" in self.configs[self.sel].host_flags
+
     def open_confirm_keep_pose(self) -> None:
         io = dash_run.RobotIo()
-        self.checks = dash_run.preflight(io, self.poses[self.pose_idx])
+        self.checks = dash_run.preflight(io, self.poses[self.pose_idx], camera=self._runs_camera())
         io.bench.close(); io.ctl.close()
 
     # ---- service restart (operator, 2026-10-23): S, then S again within 3 s ----

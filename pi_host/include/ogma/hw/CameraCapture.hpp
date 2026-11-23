@@ -80,8 +80,10 @@ public:
     // first — the bug this shape prevents.  Compare `seq` to detect a new frame.
     bool snapshot(Frame& out) const;
 
+    // ⚠ Written by the reader thread just before it clears running_: read it only after running() is false.
     const std::string& last_error() const { return err_; }
-    uint64_t frames()      const { return frames_; }
+    // Under the frame lock: the reader thread increments it, and ogma_host polls it from another thread.
+    uint64_t frames()      const { std::lock_guard<std::mutex> lk(m_); return frames_; }
     // Frames overwritten before the brain's latest() consumed them — the camera's
     // equivalent of an ALSA xrun, and the honest measure of whether the tick is keeping
     // up with the sensor rather than of how long it has been running.

@@ -651,7 +651,7 @@ def test_picking_a_config_resets_the_tuning(monkeypatch):
         bench = type("B", (), {"call": lambda self, *a, **k: {"poses": ["stand"]}, "close": lambda self: None})()
         ctl = type("C", (), {"close": lambda self: None})()
     monkeypatch.setattr(pd.dash_run, "RobotIo", lambda: IO())
-    monkeypatch.setattr(pd.dash_run, "preflight", lambda io, pose: [])
+    monkeypatch.setattr(pd.dash_run, "preflight", lambda io, pose, camera=False: [])
     d.open_confirm()
     assert d.tune_slew is None and d.tune_period is None and d.tune_other == {}
 
@@ -825,3 +825,24 @@ def test_a_run_of_the_two_walkers_records_the_steppers_own_state(tmp_path, monke
                 "report_walker", "report_stepper", "load_phase", "motor_epm", "stuck_sense"):
         assert mid in robot.bdiag_ids, mid
 
+
+
+# ---- the camera preflight (live harness plan §4.1, 2026-11-23) ---------------------------------------------------
+class _CamIo:
+    def __init__(self, rep):
+        self.rep = rep
+
+    def brain_call(self, verb, **kw):
+        assert verb == "host_sensors"
+        return self.rep
+
+
+def test_camera_check_passes_on_frames_and_warns_without_blocking():
+    ok = dash_run.camera_check(_CamIo({"status": "ok", "camera": {"up": True, "fps": 14.9}}))
+    assert ok.ok and "14.9 fps" in ok.text and not ok.blocking
+    for rep in ({"status": "ok", "camera": {"up": True, "fps": 0.0}},      # the 2026-11-22 failure: up, no frames
+                {"status": "ok", "camera": {"up": False, "fps": 0.0}},
+                None,
+                {"status": "error", "message": "unknown verb"}):
+        c = dash_run.camera_check(_CamIo(rep))
+        assert not c.ok and not c.blocking, rep
