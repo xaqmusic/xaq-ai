@@ -658,6 +658,75 @@ TEST(PoseSequencer, ShadowSenses_TheStallIsCountedOncePerEpisodeByLegAndPhase_An
     EXPECT_EQ(quiet.diag["stall"][0].get<double>(), 0.0) << "a steady current is no stall";
 }
 
+// ---- the stall takes the shift back (2026-11-23) --------------------------------------------------------------------
+namespace {
+// The floor of lift_run, every pad reading, and a WALL on leg `jam`'s turn: the servo current is 2.5 A while the body stands more
+// than wall_m ahead of where that turn began (the body's shift presses the leg into something), and 0.3 A otherwise.
+struct WallRun { double stall_ticks = 0, episodes = 0, backs = 0, from_shift = 0, went = 0, stood_down = 0, back_m = 0, pressed_ticks = 0; int steps = 0, jam_steps = 0; std::vector<float> last_out; nlohmann::json diag; };
+WallRun wall_run(ogma::ParamMap p, int jam = 3, double wall_m = 0.0105, int ticks = 5000, int from_tick = 1500) {
+    p.emplace("engage", ogma::ParamValue{1.0}); p.emplace("engage_ramp_ticks", ogma::ParamValue{int64_t{10}}); p.emplace("engage_min_tick", ogma::ParamValue{int64_t{0}});
+    p.emplace("belly_topic", ogma::ParamValue{std::string("")}); p.emplace("engage_min_contacts", ogma::ParamValue{int64_t{2}});
+    p.emplace("current_topic", ogma::ParamValue{std::string("sense.servo_current")}); p.emplace("stall_ratio", ogma::ParamValue{5.0});
+    p.emplace("stall_ticks", ogma::ParamValue{int64_t{5}}); p.emplace("stall_tau_ticks", ogma::ParamValue{3.0});
+    Fix f(p); WallRun r;
+    std::vector<float> contact = {1, 1, 1, 1};
+    int turn_leg = -1, turn_steps = -1; double x0 = 0.0;
+    for (uint64_t t = 0; t < uint64_t(ticks); ++t) {
+        const int leg = f.m.active_leg(); auto d = f.m.diag_snapshot();
+        const double x = d["odom"][0].get<double>();
+        const int st = leg >= 0 ? f.m.steps(leg) : -1;
+        if (leg != turn_leg || st != turn_steps) { turn_leg = leg; turn_steps = st; x0 = x; }   // a turn begins: the leg changed, or it landed
+        for (int i = 0; i < 4; ++i) {
+            const double y = d["toe_tgt"][i][1].get<double>();
+            const bool in_air = i == leg && (f.m.phase() == PoseSequencer::Phase::Lift || f.m.phase() == PoseSequencer::Phase::Swing);
+            const bool lowering = i == leg && f.m.phase() == PoseSequencer::Phase::Lower;
+            contact[size_t(i)] = (!in_air && (!lowering || y <= -0.09)) ? 1.0f : 0.0f;
+        }
+        const bool pressed = int(t) > from_tick && leg == jam && x - x0 > wall_m;
+        if (pressed) ++r.pressed_ticks;
+        auto c = std::make_shared<ogma::ProprioToken>(); c->tick_id = t; c->producer_id = "host"; c->sensor = "servo_current"; c->values = Eigen::VectorXf(1);
+        c->values[0] = pressed ? 2.5f : 0.3f + 0.05f * float((t * 7) % 5) / 5.0f; f.bus.publish("sense.servo_current", c);
+        f.run(t, contact, 0.03f, {0, 1, 0});
+    }
+    auto d = f.m.diag_snapshot();
+    r.episodes = d["stall"][0].get<double>(); r.stall_ticks = d["stall"][1].get<double>();
+    if (d.contains("stall_back")) { r.backs = d["stall_back"][0].get<double>(); r.from_shift = d["stall_back"][1].get<double>(); r.stood_down = d["stall_back"][3].get<double>(); r.went = d["stall_back"][5].get<double>(); r.back_m = d["stall_back"][7].get<double>(); }
+    for (int i = 0; i < 4; ++i) r.steps += f.m.steps(i);
+    r.jam_steps = f.m.steps(jam); r.last_out = f.out; r.diag = d;
+    return r;
+}
+}
+
+TEST(PoseSequencer, StallBack_TheBodyReturnsAlongItsShift_TheStallIsShorter_AndTheLegStillSteps) {
+    const WallRun off = wall_run({});
+    EXPECT_FALSE(off.diag.contains("stall_back")) << "off: the diag is the shadow's";
+    EXPECT_GT(off.episodes, 2.0) << "the wall is met on the jammed leg's turns";
+    const WallRun zero = wall_run({{"stall_back", ogma::ParamValue{0.0}}});
+    ASSERT_EQ(zero.last_out.size(), off.last_out.size());
+    for (size_t k = 0; k < off.last_out.size(); ++k) EXPECT_FLOAT_EQ(zero.last_out[k], off.last_out[k]) << "at 0 the commanded pose is the same to the last tick";
+    const WallRun on = wall_run({{"stall_back", ogma::ParamValue{1.0}}});
+    ASSERT_TRUE(on.diag.contains("stall_back"));
+    EXPECT_GT(on.backs, 2.0) << "each stall is answered (the sense is a few ticks late, so most are met in the lift and the toe is set down first)";
+    EXPECT_EQ(on.stood_down, 0.0) << "... once each: behind the wall the margin's own shift is free";
+    EXPECT_GT(on.back_m, 0.004 * on.backs) << "the body goes back by what it had moved";
+    EXPECT_GT(on.went, 0.0) << "the leg's lift is tried again after the back";
+    EXPECT_LT(on.pressed_ticks, 0.5 * off.pressed_ticks) << "the action reduces its own error: the body stands against the wall for less than half the time (" << on.pressed_ticks << " against " << off.pressed_ticks << " ticks)";
+    EXPECT_GE(on.jam_steps, off.jam_steps - 2) << "the jammed leg still takes its steps (" << on.jam_steps << " against " << off.jam_steps << ")";
+    EXPECT_GE(on.steps, off.steps - 6) << "... and the crawl goes on (" << on.steps << " against " << off.steps << ")";
+    // a wall INSIDE the shift the margin itself needs (the fixture's rear leg needs 9.5 mm of it): the retry presses again, the
+    // second stall is answered, the third is left to the ordinary rules, and the crawl goes on -- no loop
+    const WallRun near_off = wall_run({}, 3, 0.008);
+    const WallRun near = wall_run({{"stall_back", ogma::ParamValue{1.0}}}, 3, 0.008);
+    EXPECT_GT(near.stood_down, 0.0) << "a third stall of the same leg before it lands is left alone";
+    EXPECT_LE(near.backs, 2.0 * (near.jam_steps + 1)) << "at most two backs for each step of the jammed leg";
+    EXPECT_GE(near.jam_steps, near_off.jam_steps - 4) << "the leg still steps (" << near.jam_steps << " against " << near_off.jam_steps << ")";
+    const WallRun free = wall_run({{"stall_back", ogma::ParamValue{1.0}}}, 3, 1.0);   // a wall a metre ahead is never met
+    const WallRun free_off = wall_run({}, 3, 1.0);
+    EXPECT_EQ(free.backs, 0.0);
+    ASSERT_EQ(free.last_out.size(), free_off.last_out.size());
+    for (size_t k = 0; k < free_off.last_out.size(); ++k) EXPECT_FLOAT_EQ(free.last_out[k], free_off.last_out[k]) << "with no stall the lever changes nothing";
+}
+
 TEST(PoseSequencer, LiftTouch_InShadowItCountsAndMovesNothing) {
     const std::vector<int> front = {0, 1};
     const LiftRun off = lift_run({}, front, 2500);

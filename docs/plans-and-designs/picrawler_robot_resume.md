@@ -111,6 +111,13 @@ contact count; the count itself, 200, hid 55 light touches of the front-left foo
   other) and misses catches that draw under 1.6 A; the hold is not promoted beyond the flat floor. Next, none built: take the
   body's shift back at a stall before the lift is retried; release the hold when its corner falls 10 mm; start a reach for a
   lower floor under the hip.
+  **The first of those, built and measured (2026-11-23 evening, ledger):** `stall_back` (default 0; the body returns along
+  its last shift at a stall, then the turn is retried with the margin's shift alone) is `NULL` in the simulator and stays
+  off; it is in the code on this branch and not on the robot. Two facts to carry: the stack's simulated body cannot jam a
+  leg (its servo has no torque limit), so jam work runs with `OGMA_PICRAWLER_HONEST_TORQUE_CAP=0.25 _HOLD_CAP=0.6` on the
+  one-block bench (`~/xaq_runs/stepper/sb1/sb_run.sh`, bench `blk35`), graded against the joints (commanded against real);
+  and the jams that hold the body longest begin in a swing, so the next form acts on the toe (stop, return to where it
+  last moved freely, lift again, remember the place), not on the body.
 - **Archived for later (operator, 2026-11-22):** a piezo disc on the leg as a third touch channel, beside the pads
   and the chassis lift. The concept, its risks and the first bench step are register item O74.
 

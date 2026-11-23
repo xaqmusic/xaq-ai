@@ -324,6 +324,27 @@ public:
     // planted corner while another leg is in the air.  Both off by default; neither moves a toe.
     StallSense stall_; SagSense sag_;
 
+    // THE STALL TAKES THE SHIFT BACK (operator, 2026-11-23, the robot's runs over 35 mm blocks: "the stalls happened as the front
+    // legs moved the cog forward while trying to lift the rear legs; the force of the forward lean pressing the toes/femur into
+    // the front of the block prevented the legs from lifting; the robot is usually unable to recover from that stuck state").
+    // The prediction: the body moves over its planted toes at the free-move current.  The error: a stall (the stall sense).
+    // The action that reduces it: the body returns along the shift it has made since the last toe landed, at the shift's own
+    // rate (a toe already asked up is first set down where it stood); then the leg's turn is tried again with the shift the
+    // margin needs and no more -- no advance, no pull to the centroid, the planned landing kept.  A second stall of the same
+    // leg before it lands is answered the same way; a third is left to the ordinary rules (no loop).  It answers a stall that
+    // begins in a shift or a lift; one that begins in a swing or a lowering is the toe's own and is only counted.
+    // NOT the freeing move of 2026-11-09 (form 1: a fixed 2 cm back at every pad-detected hang, 18-141 a run, the body walked
+    // backward and fell): this one is driven by the current, and it takes back only what the body has just moved.
+    // stall_back 0 = off (byte-identical); it needs stall_ratio > 0 and a current.
+    double stall_back_ = 0.0;
+    bool sb_backing_ = false; bool sb_after_ = false;
+    int64_t sb_seen_ = 0;
+    double sb_x_ = 0.0; double sb_z_ = 0.0; double sb_left_x_ = 0.0; double sb_left_z_ = 0.0;   // the body's move since the last landing; what is left to take back
+    std::array<int, 4> sb_count_{};
+    int64_t sb_backs_ = 0; int64_t sb_from_shift_ = 0; int64_t sb_from_lift_ = 0; int64_t sb_stood_down_ = 0; int64_t sb_other_ = 0; int64_t sb_went_ = 0; int64_t sb_ticks_ = 0;
+    double sb_dist_ = 0.0;
+    void stall_back_begin();
+
     // THE STEP OUTCOME (Phase 2, 2026-11-15; an instrument, deciding nothing): each step's record, written at its touch
     StepOutcome outcome_; int64_t outcome_seq_ = 0; uint64_t go_tick_ = 0;
     void record_outcome(bool tracked, bool touched, double h_touch, const Vec3f& landed);

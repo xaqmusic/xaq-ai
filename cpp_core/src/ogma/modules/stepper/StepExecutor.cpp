@@ -25,6 +25,7 @@ void StepExecutor::engage_now(uint64_t tick_id) {
         elev_[size_t(i)] = 0.0; elev_landed_[size_t(i)] = 0.0; ground_h_[size_t(i)] = -stand_h_m_; creep_[size_t(i)] = 0.0; air_ticks_[size_t(i)] = 0; lift_latch_[size_t(i)] = false; hold_[size_t(i)] = touch_hold_ > 0.5; ct_[size_t(i)].stop();
     }
     lt_.stop(); lt_back_ = false;
+    sb_backing_ = false; sb_after_ = false; sb_x_ = sb_z_ = sb_left_x_ = sb_left_z_ = 0.0; sb_count_ = {0, 0, 0, 0}; sb_seen_ = stall_.episodes_;
     reloc_active_ = false;   // (the planner's drift prediction is reset by the shell at engage)
     shift_acc_ = 0.0; fwd_acc_ = 0.0; fwd_blocked_ = false; still_ticks_ = 0; centre_off_ = false; phase_ticks_ = 0; leg_ = -1; phase_ = Phase::Settle; engaged_at_ = int64_t(tick_id); crouch_ = 0.0; ret_h_ = 0.0;
     yaw_ref_ = (heading_ref_ == "engage" && in_.have_odom_in_) ? in_.odom_in_[2] : 0.0; yaw_err_ = 0.0;
@@ -34,6 +35,7 @@ void StepExecutor::engage_now(uint64_t tick_id) {
 void StepExecutor::return_now(const std::array<Vec3f, 4>& places, double h_m) {
     if (phase_ == Phase::Shift || phase_ == Phase::Settle) leg_ = -1;   // all four are planted (Shift's leg_ is only the next to lift)
     ret_place_ = places; ret_h_goal_m_ = h_m; plan_active_ = false; plan_pending_ = false; relief_for_ = -1; free_pending_ = 0; reloc_active_ = false;
+    sb_backing_ = false; sb_after_ = false;
     touch_run_ = 0; phase_ = Phase::Return; phase_ticks_ = 0; ++returns_;
 }
 
@@ -121,6 +123,10 @@ void StepExecutor::step_machine() {
     ++phase_ticks_;
     if (phase_ != Phase::Lower) { lt_.stop(); lt_back_ = false; }   // the lift touch's record belongs to one lowering
     const double adv = shift_v_ * dt_;
+    if (stall_back_ > 0.0 && stall_.on() && stall_.episodes_ != sb_seen_) {   // a stall began (the sense ran after the last tick's machine)
+        sb_seen_ = stall_.episodes_;
+        if (!sb_backing_ && leg_ >= 0 && (phase_ == Phase::Shift || phase_ == Phase::Lift)) stall_back_begin(); else ++sb_other_;
+    }
     switch (phase_) {
     case Phase::Idle: break;
     case Phase::Settle: {   // the toes slide to their neutral places; then the crawl begins
@@ -130,7 +136,7 @@ void StepExecutor::step_machine() {
             if (dn <= step) { tg.x = neutral_[size_t(i)].x; tg.z = neutral_[size_t(i)].z; } else { tg.x += float(dx / dn * step); tg.z += float(dz / dn * step); all_there = false; }
         }
         ++settle_ticks_;
-        if (all_there && phase_ticks_ > 10) { decide_next(tick_now_); shift_acc_ = 0.0; fwd_acc_ = 0.0; fwd_blocked_ = false; still_ticks_ = 0; centre_off_ = false; phase_ = Phase::Shift; phase_ticks_ = 0; }
+        if (all_there && phase_ticks_ > 10) { sb_x_ = sb_z_ = 0.0; decide_next(tick_now_); shift_acc_ = 0.0; fwd_acc_ = 0.0; fwd_blocked_ = false; still_ticks_ = 0; centre_off_ = false; phase_ = Phase::Shift; phase_ticks_ = 0; }
         break; }
     case Phase::Return: {   // the hand-back: the stepping toe down, then the toes to their places and the body to its height; then Idle
         ++return_ticks_;
@@ -159,6 +165,22 @@ void StepExecutor::step_machine() {
         if ((all_there && phase_ticks_ > 10) || late) { if (late) ++return_timeouts_; phase_ = Phase::Idle; leg_ = -1; }
         break; }
     case Phase::Shift: {
+        if (sb_backing_) {   // THE STALL TAKES THE SHIFT BACK: the planted toes return the way they came, at the shift's own rate
+            const double ln = std::hypot(sb_left_x_, sb_left_z_); double bx = sb_left_x_, bz = sb_left_z_;
+            if (ln > adv) { bx *= adv / ln; bz *= adv / ln; }
+            for (int i = 0; i < 4; ++i) { toe_tgt_[size_t(i)].x += float(bx); toe_tgt_[size_t(i)].z += float(bz); }
+            sb_left_x_ -= bx; sb_left_z_ -= bz; sb_x_ -= bx; sb_z_ -= bz; sb_dist_ += std::hypot(bx, bz); ++sb_ticks_; shift_dx_ = -bx; shift_dz_ = -bz;
+            {   // the odometry goes back with the body
+                const double yaw = in_.have_odom_in_ ? in_.odom_in_[2] : 0.0, c = std::cos(yaw), sn = std::sin(yaw);
+                px_ -= shift_realised_ * (bz * c - bx * sn); py_ -= shift_realised_ * (bz * sn + bx * c);
+            }
+            if (ln <= adv) {   // back: the turn is tried again with the margin's shift alone (no advance, no pull to the centroid)
+                sb_backing_ = false; shift_acc_ = 0.0; still_ticks_ = 0; phase_ticks_ = 0;
+                if (unload_shift_only_) { unload_shift_only_ = false; decide_next(tick_now_); fwd_acc_ = 0.0; fwd_blocked_ = false; centre_off_ = false; }   // an unloading shift had no lift to retry: decide afresh
+                else { sb_after_ = true; fwd_acc_ = advance_m_; fwd_blocked_ = true; centre_off_ = true; }
+            }
+            break;
+        }
         // the body's move: into the triangle the other toes make, by the margin still missing, and toward the toes' centroid
         const double cx = in_.have_support_ ? double(in_.support_[3]) : 0.0, cz = in_.have_support_ ? double(in_.support_[2]) : 0.0;   // the model's centre of mass (lat = x, fwd = z)
         std::array<std::array<double, 2>, 3> tri{}; int k = 0; double mx = 0, mz = 0;
@@ -193,6 +215,7 @@ void StepExecutor::step_machine() {
         const double dn = std::hypot(dx, dz);
         if (dn > adv) { dx *= adv / dn; dz *= adv / dn; }
         shift_dx_ = dx; shift_dz_ = dz; fwd_acc_ += std::max(0.0, dz);
+        if (stall_back_ > 0.0) { sb_x_ += dx; sb_z_ += dz; }   // the body's move since the last landing (what a stall takes back)
         {   // the sequencer's odometry: the body moved (dx, dz) in its own frame; forward along the dead-reckoning frame's heading
             const double yaw = in_.have_odom_in_ ? in_.odom_in_[2] : 0.0, c = std::cos(yaw), sn = std::sin(yaw);
             px_ += shift_realised_ * (dz * c - dx * sn); py_ += shift_realised_ * (dz * sn + dx * c);
@@ -259,6 +282,7 @@ void StepExecutor::step_machine() {
             else ++deadlock_ticks_;
         }
         if (go) {
+            if (sb_after_) { ++sb_went_; sb_after_ = false; }
             const Vec3f cur = toe_tgt_[size_t(leg_)];
             // the landing point: the neutral place plus half a stride ahead, kept within reach of the hip
             const bool was_planned = plan_pending_ && !relief_pending_;   // (the tag's: read before the landing consumes it)
@@ -438,6 +462,7 @@ void StepExecutor::step_machine() {
             ground_h_[size_t(leg_)] = h_toe;
             elev_landed_[size_t(leg_)] = double(cmd.y) + stand_h_m_;   // the body-frame height the command had at the touch: the toe stands here
             if (touched) hang_count_[size_t(leg_)] = 0;
+            sb_x_ = sb_z_ = 0.0; sb_after_ = false; if (touched) sb_count_[size_t(leg_)] = 0;   // the stall's back-off: the body's move is counted from this landing
             free_pending_ = 0; free_retract_left_ = 0.0; free_out_dx_ = free_out_dy_ = 0.0;
             const bool null_step = miss_reacquire_ > 0.0 && std::hypot(double(cmd.x) - lift_from_.x, double(cmd.z) - lift_from_.z) < null_step_m_;
             if (touched) { land_err_last_ = h_toe - land_h_; land_err_ms_ += 0.1 * (land_err_last_ * land_err_last_ - land_err_ms_); ++landings_; if (!null_step) miss_count_[size_t(leg_)] = 0; else { ++null_steps_; ++miss_count_[size_t(leg_)]; } }
@@ -455,6 +480,24 @@ void StepExecutor::step_machine() {
         }
         break; }
     }
+}
+
+// THE STALL TAKES THE SHIFT BACK (see the header): called on the tick after a stall began in a shift or a lift
+void StepExecutor::stall_back_begin() {
+    const size_t l = size_t(leg_);
+    if (sb_count_[l] >= 2) { ++sb_stood_down_; return; }   // the third stall of this leg before it lands: the ordinary rules run
+    ++sb_count_[l]; ++sb_backs_;
+    if (phase_ == Phase::Lift) {   // the toe asked up is set down where it stood; its landing is kept for the retry
+        ++sb_from_lift_;
+        toe_tgt_[l] = lift_from_; plan_pending_ = true; plan_land_ = land_; free_retract_left_ = 0.0;
+        hold_[l] = touch_hold_ > 0.5;   // it had landed there: the touch hold takes it again
+        phase_ = Phase::Shift; phase_ticks_ = 0; hang_run_ = 0;
+    } else ++sb_from_shift_;
+    plan_active_ = false; sb_after_ = false;
+    sb_left_x_ = sb_x_; sb_left_z_ = sb_z_;
+    const double n = std::hypot(sb_left_x_, sb_left_z_);
+    if (n > shift_max_m_) { sb_left_x_ *= shift_max_m_ / n; sb_left_z_ *= shift_max_m_ / n; }   // never more than one shift's bound
+    sb_backing_ = true;
 }
 
 // the tick's sensing: the tick, and the leaky bearing estimate of each toe with hysteresis (moved from PoseSequencer::tick)
