@@ -102,9 +102,15 @@ contact count; the count itself, 200, hid 55 light touches of the front-left foo
   episode of the servo current at 5 times its own running median, by leg and phase (`stall`, `stall_by`, `stall_shift` in
   `brain_diag`); replayed on the logs it gives the blocks run's 6 stalls (5 on the rear-left) and none on the flat floor. The sag
   books how far each planted corner falls while another leg lifts and swings, by that toe's pad (`sag_*`, with histograms); the
-  robot's own rocking is 5–10 mm, so it shows a gross loss only. Read a run with
+  robot's own rocking was put at 5–10 mm from the replay (a third of that when run live, see below). Read a run with
   `~/xaq_robot_runs/analysis_20261123/run_read.py` (it prints both). **Open, in the operator's order:** a run over blocks on
   each config; then the levers the counts are for (stop driving a stalled toe and re-lift; release a hold whose corner falls).
+  **First runs over blocks (2026-11-23 afternoon, ledger):** the sag separates on the robot (a reading pad's corner falls 10 mm
+  or more in about 1 % of steps, a silent pad's in 5.5 % without the hold and 16 % with it); the stall count at ratio 5 marks the
+  strain that needs a hand (the body's forward shift pressing the rear legs into a block's face: 2 in the hold run, none in the
+  other) and misses catches that draw under 1.6 A; the hold is not promoted beyond the flat floor. Next, none built: take the
+  body's shift back at a stall before the lift is retried; release the hold when its corner falls 10 mm; start a reach for a
+  lower floor under the hip.
 - **Archived for later (operator, 2026-11-22):** a piezo disc on the leg as a third touch channel, beside the pads
   and the chassis lift. The concept, its risks and the first bench step are register item O74.
 
