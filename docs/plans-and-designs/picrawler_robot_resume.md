@@ -33,7 +33,7 @@ On the shelf, not deployed: `_sgkc` (ProxMemory corroboration, below), `_sg0` (t
 ## The two walkers on the robot (2026-11-21) — built, not yet run
 
 The stepper, the footfall terrain memory and the walker selection are on the robot as one config,
-`…_cs_pf_sl0__2w.json` ("ROBOT · TWO WALKERS" on the dash). Plan and gates: [`learned_stepper_plan.md`](learned_stepper_plan.md)
+`…_cs_pf_sl0__2w.json` ("TWO WALKERS BASE" on the dash; the three after it lead with "PADS AT 20", "LIFT TOUCH SHADOW", "TOUCH HOLD · FLAT FLOOR ONLY"). Plan and gates: [`learned_stepper_plan.md`](learned_stepper_plan.md)
 §9.11–9.12; evidence: ledger 2026-11-21 (afternoon).
 
 - **It opens as the deployed walker.** Every walker module and param is `_cs_pf_sl0`'s; the stepper side rides in shadow
