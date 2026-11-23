@@ -1,4 +1,5 @@
 // PoseSequencer: the shared FK on a published leg model, the IK, and the crawl's state machine on flat ground.
+#include <functional>
 #include <gtest/gtest.h>
 #include <cmath>
 #include "ogma/InProcessBus.hpp"
@@ -553,8 +554,8 @@ TEST(PoseSequencer, Tempo_OneIsTheRatesAsGiven_AndTwoStepsMoreInTheSameTime) {
 namespace {
 // A floor at -0.09 m in the body frame.  The pads of the legs in `blind` never read.  A toe commanded below the floor
 // raises the body point above it by the depth (a rigid leg on a rigid floor): the up vector tilts by exactly that.
-struct LiftRun { double sunk = 0, missed = 0, landings = 0, lift = 0, creep_lift = 0, pad_first = 0, shadow = 0, shadow_creep = 0, deepest = 0; std::vector<float> last_out; std::vector<float> touch; int steps = 0; int cycles = 0; int front_steps = 0, hind_steps = 0; };
-LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000, std::vector<int> flicker = {}) {
+struct LiftRun { double sunk = 0, missed = 0, landings = 0, lift = 0, creep_lift = 0, pad_first = 0, shadow = 0, shadow_creep = 0, deepest = 0; std::vector<float> last_out; std::vector<float> touch; int steps = 0; int cycles = 0; int front_steps = 0, hind_steps = 0; nlohmann::json diag; };
+LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000, std::vector<int> flicker = {}, std::function<float(uint64_t, int, PoseSequencer::Phase)> current = nullptr) {
     p.emplace("engage", ogma::ParamValue{1.0}); p.emplace("engage_ramp_ticks", ogma::ParamValue{int64_t{10}}); p.emplace("engage_min_tick", ogma::ParamValue{int64_t{0}});
     p.emplace("belly_topic", ogma::ParamValue{std::string("")}); p.emplace("engage_min_contacts", ogma::ParamValue{int64_t{2}});
     Fix f(p); LiftRun r;
@@ -577,6 +578,7 @@ LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000, std
             if (depth > 0.0 && (x * x + z * z) > 1e-6) { ux += depth * x / (x * x + z * z); uz += depth * z / (x * x + z * z); r.deepest = std::max(r.deepest, depth); }
         }
         up = {float(ux), 1.0f, float(uz)};
+        if (current) { auto c = std::make_shared<ogma::ProprioToken>(); c->tick_id = t; c->producer_id = "host"; c->sensor = "servo_current"; c->values = Eigen::VectorXf(1); c->values[0] = current(t, leg, f.m.phase()); f.bus.publish("sense.servo_current", c); }
         f.run(t, contact, 0.03f, up);
     }
     auto d = f.m.diag_snapshot();
@@ -587,7 +589,7 @@ LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000, std
     }
     for (int i = 0; i < 4; ++i) { r.steps += f.m.steps(i); (i < 2 ? r.front_steps : r.hind_steps) += f.m.steps(i); }
     r.cycles = d["cycles"].get<int>();
-    r.last_out = f.out;
+    r.last_out = f.out; r.diag = d;
     return r;
 }
 }
@@ -630,6 +632,30 @@ TEST(PoseSequencer, TouchHold_APadThatGoesSilentUnderAPlantedToeIsNotPressedDown
     const LiftRun same = lift_run({{"touch_hold", ogma::ParamValue{1.0}}}, {}, 2500);   // every pad reads all the time
     const LiftRun base = lift_run({}, {}, 2500);
     EXPECT_EQ(same.steps, base.steps) << "with pads that never go silent the hold has nothing to override";
+}
+
+TEST(PoseSequencer, ShadowSenses_TheStallIsCountedOncePerEpisodeByLegAndPhase_AndNothingMoves) {
+    // the free-move current is 0.3 A; every swing of leg 3 after tick 1500 draws 2.5 A (a toe driven against a ledge)
+    auto cur = [](uint64_t t, int leg, PoseSequencer::Phase ph) { return (t > 1500 && leg == 3 && ph == PoseSequencer::Phase::Swing) ? 2.5f : 0.3f + 0.05f * float((t * 7) % 5) / 5.0f; };
+    const ogma::ParamMap on_p{{"current_topic", ogma::ParamValue{std::string("sense.servo_current")}}, {"stall_ratio", ogma::ParamValue{5.0}}, {"stall_ticks", ogma::ParamValue{int64_t{5}}}, {"stall_tau_ticks", ogma::ParamValue{3.0}}, {"sag_m", ogma::ParamValue{0.004}}};
+    const LiftRun off = lift_run({}, {}, 4000, {}, cur);
+    const LiftRun on = lift_run(on_p, {}, 4000, {}, cur);
+    EXPECT_FALSE(off.diag.contains("stall")) << "off: the default diag is unchanged";
+    EXPECT_FALSE(off.diag.contains("sag_n_pad"));
+    ASSERT_TRUE(on.diag.contains("stall")); ASSERT_TRUE(on.diag.contains("sag_n_pad"));
+    ASSERT_EQ(on.last_out.size(), off.last_out.size());
+    for (size_t k = 0; k < off.last_out.size(); ++k) EXPECT_FLOAT_EQ(on.last_out[k], off.last_out[k]) << "in shadow the commanded pose is the same to the last tick";
+    EXPECT_EQ(on.steps, off.steps);
+    const double episodes = on.diag["stall"][0].get<double>();
+    EXPECT_GT(episodes, 2.0) << "the jammed swings are seen";
+    EXPECT_NEAR(on.diag["stall"][4].get<double>(), 0.32, 0.06) << "the free-move current is learned from the body's own";
+    EXPECT_EQ(on.diag["stall_by"][3 * 3 + 1].get<double>(), episodes) << "every episode is booked to leg 3's swing, once";
+    double n = 0; for (int i = 0; i < 4; ++i) n += on.diag["sag_n_pad"][i].get<double>() + on.diag["sag_n_sil"][i].get<double>();
+    EXPECT_GE(n, 3.0 * (on.steps - 1)) << "each step is one observation of each planted corner";
+    double fires = 0; for (int i = 0; i < 4; ++i) fires += on.diag["sag_fire_pad"][i].get<double>() + on.diag["sag_fire_sil"][i].get<double>();
+    EXPECT_EQ(fires, 0.0) << "a body that stays level has no sag";
+    const LiftRun quiet = lift_run(on_p, {}, 2500, {}, [](uint64_t, int, PoseSequencer::Phase) { return 0.3f; });
+    EXPECT_EQ(quiet.diag["stall"][0].get<double>(), 0.0) << "a steady current is no stall";
 }
 
 TEST(PoseSequencer, LiftTouch_InShadowItCountsAndMovesNothing) {

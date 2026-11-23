@@ -157,6 +157,7 @@ private:
     stepper::StepExecutor executor_;
     // the step-outcome stream (Phase 2): "" = not published (the default); the diag carries the latest record either way
     std::string outcome_topic_; int64_t outcome_published_ = 0;
+    std::string current_topic_;   // "" = none; else ProprioToken [1]: the servo-branch current (A), for the stall sense in shadow (2026-11-23)
     std::string touch_topic_;   // "" = not published; else [4]: the pad's flag OR the lift touch's latch, per leg (the memories' contact, 2026-11-22)
     stepper::ScaffoldPlanner planner_;
     // THE LANDING OFFSET (learned stepper plan Phase 4, 2026-11-16; lo_gain 0 and lo_learn 0 = off, byte-identical): the first

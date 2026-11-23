@@ -3,6 +3,7 @@
 // the split's gate; these pin each component's contract.
 #include <gtest/gtest.h>
 #include <cmath>
+#include "ogma/modules/stepper/ShadowSense.hpp"
 #include "ogma/modules/stepper/ScaffoldPlanner.hpp"
 #include "ogma/modules/stepper/StepExecutor.hpp"
 #include "ogma/modules/stepper/StepperCommon.hpp"
@@ -153,4 +154,70 @@ TEST(ScaffoldPlanner, WithPlanModelMarginTheSearchAllowsForTheModelsShortfall_An
     // on, the model hopelessly short for every leg: no leg is planned on a margin the gate will refuse
     auto e = rig(1.0, 0.2); const StepIntent ie = e->pl.decide();
     EXPECT_NE(ie.kind, StepIntent::Plan); EXPECT_GE(e->pl.plan_none_, 1);
+}
+
+TEST(ShadowSense, TheStallSenseLearnsTheFreeMoveCurrent_CountsADwellOnce_AndCannotStayOnForEver) {
+    ogma::stepper::StallSense q; q.ratio_ = 5.0;
+    q.sample(2.0); q.step(true, 2, 1);
+    EXPECT_EQ(q.episodes_, 0) << "nothing fires before the free-move current is known";
+    for (int t = 0; t < 2000; ++t) { q.sample(0.25 + 0.1 * ((t * 37) % 11) / 11.0); q.step(true, t % 4, t % 4); }
+    EXPECT_NEAR(q.med_, 0.30, 0.04);
+    EXPECT_EQ(q.episodes_, 0);
+    for (int t = 0; t < 4; ++t) { q.sample(3.0); q.step(true, 2, 3); }
+    for (int t = 0; t < 100; ++t) { q.sample(0.3); q.step(true, 2, 3); }
+    EXPECT_EQ(q.episodes_, 0) << "a spike of four ticks is not a stall";
+    const double med0 = q.med_;
+    for (int t = 0; t < 150; ++t) { q.sample(2.5); q.step(true, t < 60 ? 2 : 3, 3); }   // a jam that begins in leg 3's swing and lasts into its lowering
+    EXPECT_EQ(q.episodes_, 1) << "one dwell is one stall";
+    EXPECT_EQ(q.by_[3 * 3 + 1], 1) << "booked to the leg and the phase it began in";
+    EXPECT_TRUE(q.on_);
+    EXPECT_NEAR(q.med_, med0, 0.01 * med0) << "the median does not learn from the stall";
+    for (int t = 0; t < 100; ++t) { q.sample(0.3); q.step(true, 0, 0); }
+    EXPECT_FALSE(q.on_);
+    for (int t = 0; t < 60; ++t) { q.sample(2.5); q.step(true, 0, 2); }
+    EXPECT_EQ(q.shift_[2], 1) << "a stall that begins in a shift is booked to the leg whose turn it was";
+    for (int t = 0; t < 100; ++t) { q.sample(2.5); q.step(false, 0, -1); }
+    EXPECT_FALSE(q.on_) << "the episode ends when the stepper stops moving the legs";
+    for (int t = 0; t < 200; ++t) { q.sample(0.3); q.step(true, 0, 0); }
+    for (int t = 0; t < 1500 + 200 + 2000; ++t) { q.sample(2.5); q.step(true, 1, 0); }   // the body's free-move current has changed for good
+    EXPECT_EQ(q.relearns_, 1);
+    EXPECT_FALSE(q.on_) << "an episode past its bound is a changed body: the median is learned afresh";
+    EXPECT_NEAR(q.med_, 2.5, 0.2);
+}
+
+TEST(ShadowSense, ThePlantedCornersSagIsBookedByThePadsClass_AndTheCornerThatFallsIsTheOneThatFires) {
+    using ogma::stepper::Vec3f;
+    ogma::stepper::SagSense g; g.thr_m_ = 0.006; g.ticks_ = 3;
+    const std::array<Vec3f, 4> toes{Vec3f(-0.10f, -0.085f, 0.10f), Vec3f(0.10f, -0.085f, 0.10f), Vec3f(-0.10f, -0.085f, -0.10f), Vec3f(0.10f, -0.085f, -0.10f)};
+    const std::array<bool, 4> pad{true, true, true, false};   // leg 3's pad is silent
+    const std::array<double, 3> level{0.0, 1.0, 0.0};
+    for (int t = 0; t < 10; ++t) g.track(level);
+    g.start(0, toes, pad);
+    for (int t = 0; t < 20; ++t) { g.track(level); g.push(pad); }
+    g.finish();
+    EXPECT_EQ(g.n_pad_[1] + g.n_pad_[2], 2); EXPECT_EQ(g.n_sil_[3], 1); EXPECT_EQ(g.n_lift_[0], 1);
+    EXPECT_EQ(g.fire_pad_[1] + g.fire_pad_[2] + g.fire_sil_[3], 0) << "a level body: no corner fell";
+    EXPECT_EQ(g.hist_pad_[0], 2); EXPECT_EQ(g.hist_sil_[0], 1); EXPECT_EQ(g.hist_lift_[0], 1);
+    // leg 0 lifts and the body turns about the line through toes 1 and 2: corner 3 comes down 8 mm, corner 0 goes up
+    const double a = 0.008 * std::sqrt(2.0) / 0.2;   // corner 3 is at (0.1, -0.1): x ux + z uz = -0.2 a / sqrt(2) = -0.008
+    const std::array<double, 3> tipped{-a / std::sqrt(2.0), 1.0, a / std::sqrt(2.0)};
+    g.start(0, toes, pad);
+    std::array<bool, 4> now = pad;
+    for (int t = 0; t < 60; ++t) { if (t == 10) now[3] = true; g.track(tipped); g.push(now); }
+    EXPECT_NEAR(g.sag_[3], 0.008, 1e-6); EXPECT_NEAR(g.sag_[0], -0.008, 1e-6); EXPECT_NEAR(g.sag_[1], 0.0, 1e-9);
+    g.finish();
+    EXPECT_EQ(g.fire_sil_[3], 1) << "the silent toe's corner fell: the evidence a hold would release on";
+    EXPECT_EQ(g.woke_sil_[3], 1); EXPECT_EQ(g.fire_woke_[3], 1) << "... and its pad read when the body came down on it";
+    EXPECT_EQ(g.fire_pad_[1] + g.fire_pad_[2], 0) << "the corners on the line the body turned about did not move";
+    EXPECT_NEAR(g.max_sil_[3], 0.008, 1e-6); EXPECT_NEAR(g.sum_sil_[3], 0.008, 1e-6);
+    EXPECT_EQ(g.hist_sil_[2], 1) << "8 mm is booked between 5 and 10";
+    EXPECT_EQ(g.max_lift_[0], 0.0) << "the lifted corner rose: its fall is none";
+    // one tick of a wild attitude is filtered, not booked as a fall
+    for (int t = 0; t < 10; ++t) g.track(level);
+    g.start(1, toes, pad);
+    for (int t = 0; t < 20; ++t) { g.track(t == 5 ? std::array<double, 3>{-0.05, 1.0, 0.05} : level); g.push(pad); }   // 10 mm for one tick: 3.3 mm through the filter
+    g.finish();
+    EXPECT_EQ(g.fire_sil_[3], 1) << "no new fire";
+    g.start(2, toes, pad); g.track(tipped); g.push(pad); g.drop(); g.finish();
+    EXPECT_EQ(g.n_lift_[2], 0) << "a step cut off by the stepper going idle is not booked";
 }

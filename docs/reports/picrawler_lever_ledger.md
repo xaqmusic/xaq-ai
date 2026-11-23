@@ -11482,3 +11482,49 @@ One run of 293 s with the stepper against the previous run without the hold (583
 - *Not measured:* a toe that truly leaves the ground while held. Nothing in this run shows one (no miss, less tilt); the simulator's cost with reading pads on tall risers stands, and the hold stays a flat-floor setting.
 
 **Verdict.** `touch_hold` on the robot, flat floor: `WORKING` (one run against one run of different length: a signal; the odometry is the stepper's own). The front pads' silence: confirmed as a property of the pads and not of the press. *Next forms:* the lift touch active on lowerings (`lift_touch_act 1`, `lift_touch_creep 0`), 111 of 111 in shadow; a hold released on evidence of loss, which is what blocks and stairs need; the stall count from the servo current (previous entry).
+
+### 2026-11-23 — TWO SHADOW INSTRUMENTS IN THE STEPPER: A STALL COUNT FROM THE SERVO CURRENT, AND THE FALL OF A PLANTED CORNER WHILE ANOTHER LEG IS IN THE AIR (operator: "build 1 and 2 as shadow instruments and deploy")
+
+Both count and move nothing, both are off by default, and both were replayed through the compiled code on the robot's three stepper runs before they were sent to it. Code: `cpp_core/include/ogma/modules/stepper/ShadowSense.hpp` (header-only, so a log can be replayed through the same code), called from `StepExecutor::shadow_sense`; parameters on `PoseSequencer` (`current_topic`, `stall_ratio`, `stall_ticks`, `stall_tau_ticks`, `stall_eta`, `sag_m`, `sag_ticks`). Robot configs: `…__2w__fc20__lts__ss` (no hold, any ground) and `…__2w__fc20__lts__ths` (the touch hold with the shadows; `__th__ss` would pass the 255-byte limit of a file name).
+
+**1. The stall sense.** The prediction: a leg moved through free air draws the free-move current. That current is the body's own: the running median of the filtered servo current (10 ticks) over the ticks the stepper moves the legs, kept by a sign estimator that steps by a fraction of itself, so it has no scale of its own; it does not learn from a sample above the threshold or during an episode. The error: the filtered current at `stall_ratio` (5) times that median for `stall_ticks` (10) in a row. One episode is one stall, booked to the leg and the phase its run began in, and it ends under half the threshold. An episode longer than 30 s is taken as a changed body and the median is learned afresh, so the sense cannot stay on.
+
+Two earlier forms were tried on the logs and dropped: a mean and mean deviation (the threshold wandered between 0.55 and 1.36 A within one run), and a median stepping 1 % a tick (it followed the stalls). The form kept steps 0.05 % a tick.
+
+| robot run, replayed through the compiled code | stalls | booked to |
+|---|---|---|
+| 35 mm blocks, `dashrun_20261123_021120` (558 s) | 6, 27.7 s in total | rear-left: 4 in its swing, 1 in its lowering; 1 in a shift |
+| flat floor, no hold, `dashrun_20261122_224045` (583 s) | 0 | |
+| flat floor, hold, `dashrun_20261123_031132` (293 s) | 0 | |
+
+The six are the seven stalls of the previous day's reading (the first two there were one event, 18.1 s here). The free-move median it learned was 0.27–0.30 A in all three runs. The replay takes the stepper's phase from the 5 Hz diag, so a booking can be one phase late; on the robot the phase is exact.
+
+In the simulator (the power model's current; `~/xaq_runs/stepper/ss1`, two runs a bench, touch hold on): 10 episodes on the 38 mm riser, 0 on the 64 mm, 7 on the graded stairs, and none on the corridor or the arena; with front pads that go silent, 19, 16 and 10, and none on the flat. Inside an episode the modelled current averages 1.7–1.9 A against 0.3 A outside. Most of the simulator's episodes begin in a shift, where the robot's began in the rear-left leg's swing: the two are not the same event, and the simulator's are not yet read against what the legs were doing.
+
+**2. The planted corner's sag.** The touch hold counts a landed toe as bearing while its pad is silent. On blocks a held toe can really be off the ground. The prediction: a planted toe holds its corner up while another leg lifts and swings. The error: the body point above that toe falls, read from the up vector alone against the attitude on the first tick of the lift (the lift touch's measure with the sign turned). Each planted toe is classed by its own pad when the lift began. The toes whose pads read are in contact for certain, so their falls are the measure's noise floor on this body, carried in the same record as the silent toes'.
+
+*The first form was wrong and the replay showed it.* It took the largest single-tick fall over lift, swing and lowering and fired at 4 mm. On the robot's logs it fired on a third of the corners whose pads were reading. The lowering toe presses the ground and moves the body itself, and the peak of a rocking signal is positive whatever its mean. The form kept reads the up vector through a 5-tick filter, takes the lift and the swing only, and books a histogram of the falls for each class, so a threshold is read from a run and not guessed before it.
+
+| falls of a planted corner, robot runs replayed | pad reading: n, at 15 mm or more | pad silent: n, at 15 mm or more |
+|---|---|---|
+| flat floor, hold | 261, 3.1 % | 162, 0.6 % |
+| flat floor, no hold | 489, 3.7 % | 258, 8.5 % |
+| 35 mm blocks, no hold | 503, 7.6 % | 262, 5.0 % |
+
+On the robot a corner in certain contact rocks by 5–10 mm at the 95th percentile, so only a loss well above that can show. With the hold on the flat floor the silent toes fall no more than the reading ones (1 of 162 at 15 mm or more): a second reading, by a different channel, that a silent pad there is not lost contact.
+
+In the simulator the pads are truthful, so with the hold on a silent pad is a toe that is off the ground:
+
+| simulator, hold on, stairs and risers (6 runs) | n | 5 mm or more | 10 mm or more |
+|---|---|---|---|
+| pad reading (toe on the ground) | 1623 | 1.7 % | 0.3 % |
+| pad silent (toe off the ground) | 171 | 43 % | 19 % |
+| flat (corridor and arena, 4 runs): reading / silent | 935 / 7 | 0 / 0 | 0 / 0 |
+
+With front pads that go silent under a standing toe (the robot's case), the flat floor gives 86 silent observations and none above 2.5 mm; the stairs give 18 % at 10 mm or more against 1.1 % for the reading class. The measure separates a toe that carries nothing in the simulator. Four in ten of the toes off the ground show no fall at all: three other toes were enough, and that loss has no consequence to see.
+
+**Gates.** Tests: `test_stepper_components` (the two instruments alone) and `test_pose_sequencer` (in shadow the commanded pose is the same to the last tick). The stepper's golden battery with both off: 15 of 15 byte-identical. With both on, against the runs of 2026-11-22 with the same seeds (20 runs): three logged fields differ, `enc_events`, `epm_tle` and `epm_win`, and no field of the body or the stepper. Those three are the encounter instrument reading the simulator's current, which the check switched on (`OGMA_PICRAWLER_PUBLISH_CURRENT`); with the instruments on and the current not published, no field differs, and the stall sense reports that it saw no sample (the tenth number of `stall`).
+
+**The principle.** An instrument should carry its null class in the same record: the observations where the answer is known by another channel, booked beside the ones in question. The sag's reading-pad class is what showed, before any deploy, that 4 mm was inside this body's own rocking.
+
+**Verdicts.** The stall sense: `IN_FLIGHT`, an instrument in shadow; it reproduces the blocks run's stalls and is silent on 876 s of flat floor (replayed, one run of blocks: a signal). The corner's sag: `IN_FLIGHT`, an instrument in shadow; it separates in the simulator (n = 2 a bench: a signal), and on the robot its noise floor is 5–10 mm, so it can show a gross loss only. *What a robot run over blocks will add:* the stalls by leg and phase at the tick they begin; and, on the config with the hold, whether the silent class's falls leave the reading class's. *Next, each one lever:* at a stall, stop advancing the toe, write the place to the terrain memory and lift again from where the leg last moved freely; a hold released when its corner falls past the reading class's own range. Terrain runs of the simulator check (three a arm) were still running when this was written.

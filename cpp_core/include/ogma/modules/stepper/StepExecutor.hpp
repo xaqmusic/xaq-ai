@@ -13,6 +13,7 @@
 #include <string>
 #include <vector>
 #include "ogma/body/LegSolver.hpp"
+#include "ogma/modules/stepper/ShadowSense.hpp"
 #include "ogma/modules/stepper/StepperCommon.hpp"
 #include "ogma/modules/stepper/SupportFloor.hpp"
 
@@ -35,6 +36,7 @@ public:
     void step_machine();                 // one tick of the phase machine
     void hold_stance();                  // the planted toes' heights
     void solve_ik();                     // the commanded toes to joint angles (and the IK error's EMA)
+    void shadow_sense();                 // the shadow instruments' tick: the stall sense and the planted corner's sag (they read only)
     void decide_next(uint64_t tick_id);  // the plan's state cleared, the tag's abandoned step counted, then the next intent applied
     void apply(const StepIntent& in);
     bool bearing(int i) const { return bearing_[size_t(i)]; }
@@ -317,6 +319,10 @@ public:
         reloc_vec_[size_t(r)][0] += double(after.x) - double(before.x); reloc_vec_[size_t(r)][1] += double(after.z) - double(before.z);
     }
     void reloc_finish(const Vec3f& landed);
+
+    // THE SHADOW INSTRUMENTS (2026-11-23; ShadowSense.hpp): the servo current against the free-move current, and the fall of a
+    // planted corner while another leg is in the air.  Both off by default; neither moves a toe.
+    StallSense stall_; SagSense sag_;
 
     // THE STEP OUTCOME (Phase 2, 2026-11-15; an instrument, deciding nothing): each step's record, written at its touch
     StepOutcome outcome_; int64_t outcome_seq_ = 0; uint64_t go_tick_ = 0;

@@ -471,6 +471,21 @@ void StepExecutor::sense(uint64_t tick_id) {
     }
 }
 
+// the shadow instruments' tick (2026-11-23): they read the phase, the leg, the pads and the attitude, and move nothing
+void StepExecutor::shadow_sense() {
+    const bool moving = phase_ == Phase::Shift || phase_ == Phase::Lift || phase_ == Phase::Swing || phase_ == Phase::Lower;
+    if (stall_.on()) stall_.step(moving, phase_ == Phase::Lift ? 1 : phase_ == Phase::Swing ? 2 : phase_ == Phase::Lower ? 3 : 0, leg_);
+    if (sag_.on()) {
+        if (in_.have_up_) sag_.track(in_.up_);
+        if (phase_ == Phase::Idle || !in_.have_up_) { sag_.drop(); return; }
+        const bool air = (phase_ == Phase::Lift || phase_ == Phase::Swing) && leg_ >= 0;   // the lowering toe presses the ground: not its window
+        std::array<bool, 4> pad{}; for (int i = 0; i < 4; ++i) pad[size_t(i)] = bear_[size_t(i)] >= bear_off_;   // the pad's own estimate, before any hold
+        if (sag_.active_ && (!air || sag_.leg_ != leg_)) sag_.finish();
+        if (air && !sag_.active_) sag_.start(leg_, toe_tgt_, pad);
+        if (sag_.active_) sag_.push(pad);
+    }
+}
+
 // the commanded toes to joint angles: one IK solve per leg per tick (moved from PoseSequencer::tick)
 void StepExecutor::solve_ik() {
     double err = 0.0;

@@ -33,7 +33,7 @@ On the shelf, not deployed: `_sgkc` (ProxMemory corroboration, below), `_sg0` (t
 ## The two walkers on the robot (2026-11-21) — built, not yet run
 
 The stepper, the footfall terrain memory and the walker selection are on the robot as one config,
-`…_cs_pf_sl0__2w.json` ("TWO WALKERS BASE" on the dash; the three after it lead with "PADS AT 20", "LIFT TOUCH SHADOW", "TOUCH HOLD · FLAT FLOOR ONLY"). Plan and gates: [`learned_stepper_plan.md`](learned_stepper_plan.md)
+`…_cs_pf_sl0__2w.json` ("TWO WALKERS BASE" on the dash; the five after it lead with "PADS AT 20", "LIFT TOUCH SHADOW", "TOUCH HOLD · FLAT FLOOR ONLY", "STALL + SAG SHADOW" and "TOUCH HOLD + STALL/SAG SHADOW"). Plan and gates: [`learned_stepper_plan.md`](learned_stepper_plan.md)
 §9.11–9.12; evidence: ledger 2026-11-21 (afternoon).
 
 - **It opens as the deployed walker.** Every walker module and param is `_cs_pf_sl0`'s; the stepper side rides in shadow
@@ -96,6 +96,15 @@ contact count; the count itself, 200, hid 55 light touches of the front-left foo
   config of record for the stepper on the robot.** Open, in the operator's order: the lift touch active on lowerings;
   a hold released on evidence of loss (for blocks and stairs); the stall count from the servo current.
   One reader for every run: `~/xaq_robot_runs/analysis_20261123/run_read.py <run dir> <host log> <ina csv>`.
+- **The stall and sag shadows (2026-11-23, ledger):** two instruments in the stepper that count and move nothing, on the robot
+  in two configs: `…__lts__ss` ("STALL + SAG SHADOW", no hold, any ground) and `…__lts__ths` ("TOUCH HOLD + STALL/SAG SHADOW":
+  the hold is proven on the flat floor only, and on blocks this config is the test of it). The stall sense books one stall per
+  episode of the servo current at 5 times its own running median, by leg and phase (`stall`, `stall_by`, `stall_shift` in
+  `brain_diag`); replayed on the logs it gives the blocks run's 6 stalls (5 on the rear-left) and none on the flat floor. The sag
+  books how far each planted corner falls while another leg lifts and swings, by that toe's pad (`sag_*`, with histograms); the
+  robot's own rocking is 5–10 mm, so it shows a gross loss only. Read a run with
+  `~/xaq_robot_runs/analysis_20261123/run_read.py` (it prints both). **Open, in the operator's order:** a run over blocks on
+  each config; then the levers the counts are for (stop driving a stalled toe and re-lift; release a hold whose corner falls).
 - **Archived for later (operator, 2026-11-22):** a piezo disc on the leg as a third touch channel, beside the pads
   and the chassis lift. The concept, its risks and the first bench step are register item O74.
 

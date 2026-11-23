@@ -13441,6 +13441,26 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 			var thd: Array = ps.get("touch_hold", []); var ths: Array = ps.get("touch_hold_silent", [])
 			if thd.size() >= 4: line["ps_th"] = [int(thd[0]), int(thd[1]), int(thd[2]), int(thd[3])]
 			if ths.size() >= 4: line["ps_ths"] = [int(ths[0]), int(ths[1]), int(ths[2]), int(ths[3])]
+		if ps.has("stall"):   # the stall sense in shadow (2026-11-23), only when it is on: [episodes, ticks in them, in one now, filtered A, median A, last peak A, its leg, its phase, medians relearned, samples seen]; episodes by leg x (lift, swing, lower); episodes that began in a shift, by leg
+			var stl: Array = ps.get("stall", []); var stb: Array = ps.get("stall_by", []); var sts: Array = ps.get("stall_shift", [])
+			if stl.size() >= 10: line["ps_stall"] = [int(stl[0]), int(stl[1]), int(stl[2]), snappedf(float(stl[3]), 0.001), snappedf(float(stl[4]), 0.001), snappedf(float(stl[5]), 0.001), int(stl[6]), int(stl[7]), int(stl[8]), int(stl[9])]
+			if stb.size() >= 12:
+				var sb: Array = []
+				for v in stb:
+					sb.append(int(v))
+				line["ps_stall_by"] = sb
+			if sts.size() >= 4: line["ps_stall_sh"] = [int(sts[0]), int(sts[1]), int(sts[2]), int(sts[3])]
+		if ps.has("sag_n_pad"):   # the planted corner's sag in shadow (2026-11-23), only when it is on: counts per leg (np/ns observations by pad class, fp/fs at the threshold, ws woke, fw both, nl lifted), sums and maxima in m (sp/ss/mp/ms/sl/ml), the fall now, and the histograms hp/hs/hl
+			for kk in [["sag_n_pad", "ps_sag_np"], ["sag_n_sil", "ps_sag_ns"], ["sag_fire_pad", "ps_sag_fp"], ["sag_fire_sil", "ps_sag_fs"], ["sag_woke_sil", "ps_sag_ws"], ["sag_fire_woke", "ps_sag_fw"], ["sag_n_lift", "ps_sag_nl"], ["sag_hist_pad", "ps_sag_hp"], ["sag_hist_sil", "ps_sag_hs"], ["sag_hist_lift", "ps_sag_hl"]]:
+				var si: Array = []
+				for v in ps.get(kk[0], []):
+					si.append(int(v))
+				line[kk[1]] = si
+			for kk in [["sag_sum_pad", "ps_sag_sp"], ["sag_sum_sil", "ps_sag_ss"], ["sag_max_pad", "ps_sag_mp"], ["sag_max_sil", "ps_sag_ms"], ["sag_sum_lift", "ps_sag_sl"], ["sag_max_lift", "ps_sag_ml"], ["sag_now", "ps_sag_now"]]:
+				var sf: Array = []
+				for v in ps.get(kk[0], []):
+					sf.append(snappedf(float(v), 0.0001))
+				line[kk[1]] = sf
 		if ps.has("follow"):     # the selection's authority (2026-11-20), only with engage_topic: [engage_follow, the want heard, sets, engage]
 			var fo: Array = ps.get("follow", [])
 			if fo.size() >= 4: line["ps_fol"] = [int(fo[0]), int(fo[1]), int(fo[2]), int(fo[3])]
