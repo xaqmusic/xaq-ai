@@ -89,6 +89,13 @@ contact count; the count itself, 200, hid 55 light touches of the front-left foo
   six of the seven and the IMU is as quiet as at an ordinary swing. **Proposed next, awaiting the operator:** the
   stepper reads `sense.servo_current` in shadow (ticks above a level while one leg moves, per leg and phase), then one
   lever that stops driving the toe and writes the place to the terrain memory. Readers: `~/xaq_robot_runs/analysis_20261123/`.
+- **The touch-hold run (2026-11-22 late night, `dashrun_20261123_031132`, flat floor, ledger):** front creep 0 mm
+  (16.6 / 12.9 mm before), steps even (35 / 38 / 33 / 35), 6.8 crawl cycles a minute against 5.2, no landing missed, one
+  timeout against twenty, less tilt. The front pads still read on only 21 % and 27 % of their planted time: the silence
+  is the pads' own. Lift touch in shadow 28 of 28 (111 of 111 with the second run). **`…__lts__th` is the flat-floor
+  config of record for the stepper on the robot.** Open, in the operator's order: the lift touch active on lowerings;
+  a hold released on evidence of loss (for blocks and stairs); the stall count from the servo current.
+  One reader for every run: `~/xaq_robot_runs/analysis_20261123/run_read.py <run dir> <host log> <ina csv>`.
 - **Archived for later (operator, 2026-11-22):** a piezo disc on the leg as a third touch channel, beside the pads
   and the chassis lift. The concept, its risks and the first bench step are register item O74.
 

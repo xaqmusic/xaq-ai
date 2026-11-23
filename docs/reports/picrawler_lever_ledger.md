@@ -11454,3 +11454,31 @@ The body is at least as still at a stall as at an ordinary swing. The forward ve
 - The pad-based hang rule on the robot: 14 of its 18 detections were not stalls and it missed 6 of 7 stalls: `PARTIAL` as a detector of a caught toe on blocks; not changed.
 
 **Next (proposed, not built).** One instrument in shadow: the stepper reads `sense.servo_current`, and counts, per leg and phase, the ticks its 200 ms mean stands above a level while that leg is the one moving. Then one lever on that error: the toe's target stops advancing, the place is written to the terrain memory as something met at that height, and the leg re-lifts from where it last moved freely. The learned side is the memory raising the next lift there, so the reflex goes quiet. Readers and extracts: `~/xaq_robot_runs/analysis_20261123/` (`extract.py`, `steps.py`, `episodes.py`, `onsets.py`, `tl.py`).
+
+### 2026-11-22 (late night) — THE TOUCH HOLD ON THE ROBOT, FLAT FLOOR: THE FRONT PRESS IS GONE, THE STEPS ARE EVEN, THE CRAWL IS A THIRD QUICKER; THE FRONT PADS STAY SILENT ALL THE SAME (operator: "the touch hold run is complete")
+
+One run of 293 s with the stepper against the previous run without the hold (583 s, `dashrun_20261122_224045`, `…__2w__fc20__lts`): a signal. The lever is `touch_hold 1`, one change against that config. Run `dashrun_20261123_031132`, config `…__2w__fc20__lts__th`, no HAT reset. Both runs are read by the same reader (`~/xaq_robot_runs/analysis_20261123/run_read.py`).
+
+| | no hold | hold |
+|---|---|---|
+| front creep, mean (FL / FR) | 16.6 / 12.9 mm | 0.0 / 0.0 mm |
+| planted time at the 20 mm bound (FL / FR) | 67 % / 48 % | 0 % / 0 % |
+| steps per leg (FL / FR / RL / RR) | 71 / 73 / 51 / 59 | 35 / 38 / 33 / 35 |
+| steps per crawl cycle | 4.98 | 4.27 |
+| crawl cycles per minute | 5.2 | 6.8 |
+| the stepper's own odometry | 23 cm/min | 31 cm/min |
+| landings missed | 2 of 252 | 0 of 141 |
+| phase timeouts / retreats / hangs | 20 / 44 / 9 | 1 / 3 / 1 |
+| pitch, median (5th to 95th) | +3.1° (+0.3 to +8.6) | +1.8° (−1.7 to +5.5) |
+| roll, 5th to 95th | −6.8° to +3.4° | −2.4° to +5.4° |
+| current, mean | 0.306 A | 0.295 A |
+| charge per crawl cycle | 3.40 A·s | 2.64 A·s |
+| front pads at 20 counts or more, share of planted time (FL / FR) | 22 % / 36 % | 21 % / 27 % |
+
+- *The press is gone and nothing was lost with it:* no front creep, no landing missed, one timeout against twenty. The front legs are no longer re-stepped, so a crawl cycle is 4.3 steps where it was 5.0.
+- *A prediction that failed:* the front pads were expected to read for more of their planted time once the toes were no longer pressed. They do not (21 % and 27 %). The press was a consequence of the silence and not a cause of it; the pads are silent under a standing front toe on their own account, which is the operator's bench reading of a pad that reports only along the leg's axis. A held front toe's pad said "not bearing" for 57–58 % of the run, a rear toe's for 3–7 %.
+- *The lift touch in shadow:* it would have ended 28 lowerings before the pad (front-right 20) and the pad then confirmed 28 of 28. With the second run that is 111 of 111 on the robot.
+- *No stall:* the 200 ms mean current never stood above 1.5 A in either flat run (99th percentile 0.53 A and 0.70 A), against seven stalls in 558 s on the blocks. The current sign of the previous entry has no false alarm in 876 s of flat walking.
+- *Not measured:* a toe that truly leaves the ground while held. Nothing in this run shows one (no miss, less tilt); the simulator's cost with reading pads on tall risers stands, and the hold stays a flat-floor setting.
+
+**Verdict.** `touch_hold` on the robot, flat floor: `WORKING` (one run against one run of different length: a signal; the odometry is the stepper's own). The front pads' silence: confirmed as a property of the pads and not of the press. *Next forms:* the lift touch active on lowerings (`lift_touch_act 1`, `lift_touch_creep 0`), 111 of 111 in shadow; a hold released on evidence of loss, which is what blocks and stairs need; the stall count from the servo current (previous entry).
