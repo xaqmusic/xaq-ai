@@ -772,3 +772,9 @@ the lead's neutrality check and the two example specs, the operator confirming e
   crosses in the minute; one (e03) ended on benchd's low-battery stop from a stall under the old lead. The stepper keeps
   working at the face (no `cmd_frozen` in any). A signal at n=4, as §3 scales it: the stepper as built does not cross
   block 2 in 60 s from this start.
+- floor4 c1 (60 s, **continuation from r3's end**: both front toes on block 2's top after the stand recall, the body
+  ~15° clockwise to the block): **the body climbed onto block 2** — over the face by ~42 s, on top by the end with the
+  front toes reaching toward block 3 (webcam sheet). 24 landings, 8 obstacle hits, 6 phase timeouts, 4 hangs,
+  2 shift_blocked, sag to 24 mm, current max 1.92 A, no reset; deadline, stand. So the stepper as built *does* cross
+  block 2 from this start given about two minutes (r3 + c1): the front toes find the top in the first minute, the body
+  follows in the second. n = 1 for the crossing — a signal, to be repeated as a 120 s run from the start mark.
