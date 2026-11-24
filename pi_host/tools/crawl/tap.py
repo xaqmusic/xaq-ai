@@ -64,7 +64,7 @@ while true; do
     tail -n 0 -F "$d/brain_diag.jsonl" 2>/dev/null & pid=$!
   fi
   echo "#HB" || exit 0
-  sleep 5
+  sleep 1
 done
 """
 

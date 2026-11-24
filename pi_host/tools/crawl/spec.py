@@ -1,0 +1,102 @@
+"""The experiment spec (plan §10.1): what the experimenter asks for, checked the same way on the laptop and the robot.
+
+Pure Python, no numpy or zmq: the robot's exp_session imports it with the system python3.
+
+    {
+      "config":     "<file in the launcher's allowlist>",         required
+      "walker":     "stepper" | "rhythm",                         default stepper: the stepper owns the legs from tick 0
+      "duration_s": 30,                                           1 .. the robot's cap (60 unless pi_host/calib/mission.json says less)
+      "pose":       "stand",                                      the start pose and the pose the run returns to
+      "params":     [["pose_sequencer", "tempo", 1.0], ...],      set while STOPPED, before the brain gets the legs
+      "schedule":   [[20.0, "pose_sequencer", "tempo", 2.0], ...],sent at t seconds after the brain got the legs
+      "end":        "stand" | "frozen",                           default stand
+      "tilt_deg":   45,                                           freeze past this tilt (the dash's own guard is 80)
+      "i_stop_a":   3.0,  "i_stop_s": 0.5,                        freeze on a bus current held this high this long
+      "abort":      ["cmd_frozen", ...],                          laptop-side watcher events that end the run
+      "scene":      "block 35 mm at 20 cm, robot square to it",   free text, for the record
+      "note":       "..."                                         free text
+    }
+
+The hypothesis is NOT part of the spec: `crawl exp run --hypothesis FILE` keeps it beside the record, where the
+digesters do not read it (plan §2).
+"""
+from __future__ import annotations
+
+ROBOT_MAX_S = 60.0           # the robot's own cap; pi_host/calib/mission.json {"max_run_s": N} may only lower it
+DEFAULT_ABORT = ["cmd_frozen", "stall_on", "at_limit", "hat_reset", "vbat_dip", "gap"]
+STEPPER_ID = "pose_sequencer"
+KEYS = {"id", "config", "walker", "duration_s", "pose", "params", "schedule", "end", "tilt_deg", "i_stop_a",
+        "i_stop_s", "abort", "scene", "note"}
+
+
+class SpecError(ValueError):
+    pass
+
+
+def _num(v, name, lo, hi) -> float:
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        raise SpecError(f"{name} must be a number, got {v!r}")
+    if not lo <= f <= hi:
+        raise SpecError(f"{name} {f} outside {lo} .. {hi}")
+    return f
+
+
+def normalise(spec: dict, max_s: float = ROBOT_MAX_S) -> dict:
+    """-> a complete spec with every default filled in, or SpecError naming the first problem."""
+    if not isinstance(spec, dict):
+        raise SpecError("the spec must be a JSON object")
+    unknown = set(spec) - KEYS
+    if unknown:
+        raise SpecError(f"unknown field(s) {sorted(unknown)} (a hypothesis goes in its own file)")
+    cfg = spec.get("config")
+    if not isinstance(cfg, str) or not cfg.endswith(".json"):
+        raise SpecError("config: a config file name (*.json) from the launcher's allowlist")
+    walker = spec.get("walker", "stepper")
+    if walker not in ("stepper", "rhythm"):
+        raise SpecError("walker: 'stepper' or 'rhythm'")
+    out = {
+        "id": str(spec.get("id", "")),
+        "config": cfg,
+        "walker": walker,
+        "duration_s": _num(spec.get("duration_s", 30), "duration_s", 1.0, max_s),
+        "pose": str(spec.get("pose", "stand")),
+        "end": spec.get("end", "stand"),
+        "tilt_deg": _num(spec.get("tilt_deg", 45), "tilt_deg", 10.0, 80.0),
+        "i_stop_a": _num(spec.get("i_stop_a", 3.0), "i_stop_a", 0.5, 6.0),
+        "i_stop_s": _num(spec.get("i_stop_s", 0.5), "i_stop_s", 0.1, 5.0),
+        "abort": list(spec.get("abort", DEFAULT_ABORT)),
+        "scene": str(spec.get("scene", "")),
+        "note": str(spec.get("note", "")),
+    }
+    if out["end"] not in ("stand", "frozen"):
+        raise SpecError("end: 'stand' or 'frozen'")
+    params = []
+    for p in spec.get("params", []) or []:
+        if not (isinstance(p, (list, tuple)) and len(p) == 3 and isinstance(p[0], str) and isinstance(p[1], str)):
+            raise SpecError(f"params entries are [module, key, value], got {p!r}")
+        params.append([p[0], p[1], _num(p[2], f"params {p[0]}.{p[1]}", -1e6, 1e6)])
+    if walker == "stepper":
+        # The stepper owns the legs from the first tick and nothing hands them back to the rhythm: engage 1, and
+        # engage_follow 0 so the walker selection (if the config carries one) stays in shadow.
+        have = {(m, k) for m, k, _ in params}
+        for k, v in (("engage", 1.0), ("engage_follow", 0.0)):
+            if (STEPPER_ID, k) not in have:
+                params.append([STEPPER_ID, k, v])
+        if any(m == STEPPER_ID and k == "engage" and v < 0.99 for m, k, v in params):
+            raise SpecError("walker 'stepper' with pose_sequencer.engage below 1: say walker 'rhythm' instead")
+    out["params"] = params
+    sched = []
+    for s in spec.get("schedule", []) or []:
+        if not (isinstance(s, (list, tuple)) and len(s) == 4 and isinstance(s[1], str) and isinstance(s[2], str)):
+            raise SpecError(f"schedule entries are [t_s, module, key, value], got {s!r}")
+        t = _num(s[0], "schedule t_s", 0.0, out["duration_s"])
+        if walker == "stepper" and s[1] == STEPPER_ID and s[2] in ("engage", "engage_follow"):
+            raise SpecError("the schedule may not hand the legs over in a stepper experiment")
+        sched.append([t, s[1], s[2], _num(s[3], f"schedule {s[1]}.{s[2]}", -1e6, 1e6)])
+    out["schedule"] = sorted(sched, key=lambda s: s[0])
+    for a in out["abort"]:
+        if not isinstance(a, str):
+            raise SpecError("abort: a list of event names")
+    return out

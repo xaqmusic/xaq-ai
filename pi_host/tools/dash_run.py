@@ -540,9 +540,16 @@ class RobotIo:
                 return count[0]
         return H()
 
-    def spawn_host(self, cfg: Path, log_path: Path, extra: tuple = ()):
+    def spawn_host(self, cfg: Path, log_path: Path, extra: tuple = (), die_with_parent: bool = False):
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         lf = open(log_path, "w")
+        pre = None
+        if die_with_parent:
+            # exp_session (2026-11-23): the brain gets SIGTERM if the process that started it dies, however it dies,
+            # and benchd in `dev` freezes the robot 200 ms after the brain goes quiet.  The dash keeps the default.
+            def pre():
+                import ctypes
+                ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)     # PR_SET_PDEATHSIG
         # Own session: Ctrl-C in the dashboard must not reach the brain mid-run; the end
         # sequence stops it deliberately.
         return subprocess.Popen(
@@ -550,7 +557,7 @@ class RobotIo:
              "--actuate", f"tcp://127.0.0.1:{CMD_PORT}", "--listen", "0.0.0.0", "--rt",
              "--dump-inputs", "50", "--dump-actions", *extra],
             cwd=str(REPO), stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            start_new_session=True)
+            start_new_session=True, preexec_fn=pre)
 
     def now(self) -> float:
         return time.monotonic()

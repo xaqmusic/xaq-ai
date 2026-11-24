@@ -413,3 +413,50 @@ def test_follow_filters_digests_itself_and_streams_without_a_pipe(tmp_path, monk
     assert cli.follow(backlog=10, digests=False) == 3
     out = capsys.readouterr().out
     assert "sag" in out and "tap dir" in out and "digest" not in out
+
+
+# ---- cmd_frozen and the heartbeat (2026-11-23, after blocks1) ----------------------------------------------------
+def _frozen_run(w, n, t0=0, ticking=True, engaged=True, stopped=False, still_from=0):
+    """n feed rows at 50 Hz whose commands stop changing at row still_from, with a 5 Hz diag beside them."""
+    ev = []
+    for k in range(n):
+        t = t0 + 20 * k
+        if k % 10 == 0:
+            ev += w.on_diag({"t": t / 1000.0, "ticks": (k if ticking else 0),
+                             "mods": {"pose_sequencer": _ps(engage=1.0 if engaged else 0.0, phase="shift",
+                                                            shift_blocked=[k, 0, 0, 0])}})
+        us = [1500 + (k if k < still_from else still_from)] + [1500] * 11
+        ev += w.on_state({"t": t, "seq": k, "i_a": 0.3, "us": us, "mode": "autonomous", "stopped": stopped,
+                          "hat_resets": 0})
+    return ev
+
+
+def test_cmd_frozen_fires_once_after_three_seconds_and_thaws():
+    w = Watchers()
+    ev = _frozen_run(w, 400, still_from=50)            # still from 1.0 s; 4.0 s is three seconds later
+    fr = [e for e in ev if e.name == "cmd_frozen"]
+    assert len(fr) == 1 and 3990 <= fr[0].t_ms <= 4100 and fr[0].level == "alert"
+    assert fr[0].values["brain_ticks_d"] > 0 and fr[0].values["shift_blocked_d"] > 0
+    us = [1600] + [1500] * 11
+    th = w.on_state({"t": 9000, "seq": 400, "i_a": 0.3, "us": us, "mode": "autonomous", "stopped": False})
+    assert [e.name for e in th] == ["cmd_thawed"] and th[0].values["frozen_s"] >= 7.9
+
+
+def test_cmd_frozen_not_when_stopped_walker_or_brain_dead():
+    for kw in ({"stopped": True}, {"engaged": False}, {"ticking": False}):
+        w = Watchers()
+        assert not [e for e in _frozen_run(w, 400, still_from=50, **kw) if e.name == "cmd_frozen"], kw
+
+
+def test_heartbeat_every_period_with_rates():
+    w = Watchers(heartbeat_ms=5000.0)
+    out = []
+    for k in range(600):                                # 12 s of feed, the clock called once a second
+        t = 20 * k
+        out += w.on_state({"t": t, "seq": k, "i_a": 0.5, "us": [1500 + k % 2] + [1500] * 11, "mode": "dev",
+                           "stopped": False})
+        if k % 50 == 0:
+            out += w.clock(t)
+    hb = [e for e in out if e.name == "heartbeat"]
+    assert len(hb) == 2 and hb[0].level == "context"
+    assert hb[0].values["hz_state"] == pytest.approx(50, abs=1) and hb[0].values["i_mean"] == 0.5

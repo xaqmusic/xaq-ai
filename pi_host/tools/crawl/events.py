@@ -31,11 +31,17 @@ DEFAULT_POLICY = {
 # those buries the jam.  Alerts and context stream line by line; counts go to events.jsonl and a digest line every
 # 10 s.  Everything is in events.jsonl whatever its level.
 ALERT = {"stall_on", "stall_shadow", "at_limit", "sag", "no_landing", "hat_reset", "vbat_dip", "gap", "cam_dead",
-         "clamped"}
-CONTEXT = {"stall_off", "stopped", "resumed", "mode", "walker", "engage", "cam_back", "mark", "tap"}
+         "clamped", "cmd_frozen"}
+CONTEXT = {"stall_off", "stopped", "resumed", "mode", "walker", "engage", "cam_back", "mark", "tap", "heartbeat",
+           "cmd_thawed", "exp"}
 # The alerts around which the tap keeps every video frame (3 s either side).  Not `gap`, `vbat_dip` or `clamped`: in the
 # first live run (2026-11-23, blocks1) a phantom bench gap every 0.2 s kept the burst open for the whole run (276 MB).
-BURST = {"stall_on", "stall_shadow", "sag", "no_landing", "at_limit", "hat_reset", "cam_dead"}
+BURST = {"stall_on", "stall_shadow", "sag", "no_landing", "at_limit", "hat_reset", "cam_dead", "cmd_frozen"}
+# A brain that ticks while its commands stay exactly constant this long, the stepper holding the legs and nobody having
+# stopped it, is frozen (blocks1, 2026-11-23: 42 s from 1146 s, plan_none / shift_blocked every tick, taken for a HAT
+# fault by the operator).  Three seconds is several of the stepper's slowest phases.
+FROZEN_MS = 3000.0
+HEARTBEAT_MS = 30000.0
 
 
 def level_of(name: str) -> str:
@@ -178,7 +184,8 @@ class Watchers:
     clock(t_ms) now and then (for the events that fire on silence).  Every method returns a list of Events."""
 
     def __init__(self, stepper_params: Optional[dict] = None, policy: Optional[dict] = None,
-                 camera_expected: bool = False, refractory_ms: float = 1000.0):
+                 camera_expected: bool = False, refractory_ms: float = 1000.0,
+                 heartbeat_ms: float = HEARTBEAT_MS, frozen_ms: float = FROZEN_MS):
         p = stepper_params or {}
         ratio = _num(p.get("stall_ratio"), 0.0) or 5.0
         self.stall = StallWatch(ratio=ratio, ticks=int(_num(p.get("stall_ticks"), 10)),
@@ -216,6 +223,21 @@ class Watchers:
         self._video_t = None
         self._cam_dead = False
         self.t_now = 0.0
+        # cmd_frozen: the commanded pulses, when they last changed, and the brain's tick count when they did
+        self.frozen_ms = frozen_ms
+        self._us = None
+        self._us_t = None
+        self._ticks = None
+        self._ticks_at_us = None
+        self._frozen = False
+        self._sb_at_us = None
+        # heartbeat: the latest of everything it reports, and the current since the last beat
+        self.heartbeat_ms = heartbeat_ms
+        self._beat_t = None
+        self._i_sum, self._i_n, self._i_max = 0.0, 0, 0.0
+        self._vbat = None
+        self._landings = None
+        self._seen = {"state": 0, "bench": 0, "diag": 0}
 
     # ---- plumbing ------------------------------------------------------------------------------------------------
     def _ev(self, ev: Event, refractory: bool = True) -> list:
@@ -253,12 +275,73 @@ class Watchers:
         if self._mode is not None and md != self._mode:
             out += self._ev(Event(t, "mode", "state", values={"from": self._mode, "to": md}), refractory=False)
         self._stopped, self._mode = st, md
+        self._seen["state"] += 1
+        i = row.get("i_a")
+        if isinstance(i, (int, float)):
+            self._i_sum += float(i)
+            self._i_n += 1
+            self._i_max = max(self._i_max, float(i))
+        out += self._frozen_step(row.get("us"), t, st, md)
         for ev in self.stall.step(row):
             if ev.name == "stall_on":
                 ev.leg = self.leg_now
                 ev.values["stepper_phase"] = self.phase_now
             out += self._ev(ev, refractory=False)
         return out
+
+    def _frozen_step(self, us, t, stopped, mode) -> list:
+        """cmd_frozen / cmd_thawed from the feed's commanded pulses.  Fires only while the brain is still ticking (its
+        diag tick count moved since the pulses last changed, when a diag is attached), the stepper holds the legs, the
+        mode is a brain mode and nobody has stopped the robot: a stopped robot and a dead brain are their own events."""
+        if us is None:
+            return []
+        out = []
+        if self._us is None or us != self._us:
+            if self._frozen:
+                out += self._ev(Event(t, "cmd_thawed", "state", values={
+                    "frozen_s": round((t - self._us_t) / 1000.0, 1)}), refractory=False)
+                self._frozen = False
+            self._us, self._us_t, self._ticks_at_us = us, t, self._ticks
+            self._sb_at_us = _total((self._ps_prev or {}).get("shift_blocked"))
+            return out
+        if self._frozen or stopped or mode not in BRAIN_MODES:
+            if stopped or mode not in BRAIN_MODES:
+                self._us_t = t                        # the clock restarts when the brain gets the legs back
+            return out
+        engaged = self._engage is not None and self._engage >= 0.99
+        ticking = self._ticks is None or self._ticks_at_us is None or self._ticks > self._ticks_at_us
+        if engaged and ticking and t - self._us_t >= self.frozen_ms:
+            self._frozen = True
+            ps = self._ps_prev or {}
+            out += self._ev(Event(t, "cmd_frozen", "state", leg=self.leg_now, values={
+                "s": round((t - self._us_t) / 1000.0, 1), "phase": self.phase_now,
+                "shift_blocked_d": round(_total(ps.get("shift_blocked")) - _num(self._sb_at_us), 0),
+                "landings": ps.get("landings"),
+                "brain_ticks_d": None if self._ticks is None or self._ticks_at_us is None
+                else int(self._ticks - self._ticks_at_us)}), refractory=False)
+        return out
+
+    def heartbeat(self, t_ms: float) -> list:
+        """One line every heartbeat_ms on the live stream, whatever happens: silence on the stream then means a broken
+        watch, never a quiet robot (blocks1: the watch was blind for 14 minutes and looked quiet)."""
+        if self._beat_t is None:
+            self._beat_t = t_ms
+            return []
+        if t_ms - self._beat_t < self.heartbeat_ms:
+            return []
+        dt_s = (t_ms - self._beat_t) / 1000.0
+        self._beat_t = t_ms
+        rows = dict(self._seen)
+        self._seen = {k: 0 for k in self._seen}
+        i_mean = self._i_sum / self._i_n if self._i_n else None
+        imax = self._i_max if self._i_n else None
+        self._i_sum, self._i_n, self._i_max = 0.0, 0, 0.0
+        return self._ev(Event(t_ms, "heartbeat", "tap", values={
+            "mode": self._mode, "stopped": self._stopped, "walker": self._walker, "engage": self._engage,
+            "landings": self._landings, "i_mean": None if i_mean is None else round(i_mean, 2),
+            "i_max": None if imax is None else round(imax, 2), "vbat": self._vbat,
+            "hz_state": round(rows["state"] / dt_s, 1), "hz_bench": round(rows["bench"] / dt_s, 1),
+            "hz_diag": round(rows["diag"] / dt_s, 1), "frozen": self._frozen}), refractory=False)
 
     # ---- the 10 Hz bench frame -----------------------------------------------------------------------------------
     def on_bench(self, f: dict) -> list:
@@ -272,6 +355,9 @@ class Watchers:
             out += self._ev(Event(t, "gap", "bench", values={"src": "bench", "silent_ms": round(t - self._bench_t)}),
                             refractory=False)
         self._bench_t = t
+        self._seen["bench"] += 1
+        if isinstance(f.get("vbat"), (int, float)) and f.get("vbat") > 0:
+            self._vbat = f.get("vbat")
         for s in f.get("servos") or []:
             ch, lim = s.get("ch"), _num(s.get("at_limit_s"))
             if lim > 1.0 and ch not in self._at_limit:
@@ -304,6 +390,9 @@ class Watchers:
         self.t_now = max(self.t_now, t)
         mods = row.get("mods") or {}
         out = []
+        self._seen["diag"] += 1
+        if isinstance(row.get("ticks"), (int, float)):
+            self._ticks = row.get("ticks")
         ws = mods.get("walker_select")
         if isinstance(ws, dict):
             inc = ws.get("incumbent")
@@ -375,6 +464,7 @@ class Watchers:
                         self._silent_on[k] = False
         # no landing for 5 s while the stepper holds the legs and nobody has stopped the robot
         n = ps.get("landings")
+        self._landings = n
         if n != self._land_n:
             self._land_n, self._land_t, self._no_land = n, t, False
         elif eng >= 0.5 and not self._stopped and not self._no_land and t - self._land_t >= 5000.0:
@@ -427,7 +517,7 @@ class Watchers:
 
     def clock(self, t_ms: float) -> list:
         """Silence-driven events.  Called by the tap about once a second with the Pi-clock estimate of now."""
-        out = []
+        out = self.heartbeat(t_ms)
         if (self.camera_expected and not self._cam_dead and self._video_t is not None
                 and t_ms - self._video_t > 2000.0):
             self._cam_dead = True

@@ -429,6 +429,8 @@ what they saw.
   tick time. Corrected: the camera item. Next: one more run over the blocks with the fixed tap, the live stream read
   unfiltered, and the camera on without the tap for the tick-time comparison.
 
+**Superseded 2026-11-23 by §10.7 (missions): the stages below are kept for their content, in the new order there.**
+
 **Stage 1: arming and run control** (§5.1, §5.2). The dash's `p`, `remote.arm`, `remote.recall` with the move guard,
 the hold limit in benchd, the remote telemetry block, and in `crawl`: `stop`, `resume`, `stand`, `mark`, `param`, and
 the automatic STOP with per-event policies.
@@ -463,14 +465,17 @@ Stage 0 alone reads that from live events and frames, sooner than another simula
    itself.
 3. **Resting actions:** freeze, or return to stand. Rescue is for stowing. The hold limit returns to stand (§5.2).
 4. **The camera's cost is small**; the camera is repaired in stage 0 (§4.1).
+5. **Missions (§10):** short (30–60 s) experiments set up by the harness from start to finish, in stepper-start configs, on a
+   bench supply with a slack suspension and a webcam over the zone; the agents get authority inside an envelope enforced on the
+   robot, widening on evidence.
 
 **Open:**
 
-5. **The hold limit's numbers**: 8 s by default, and the current that counts as "against a load" (the quiescent
+6. **The hold limit's numbers**: 8 s by default, and the current that counts as "against a load" (the quiescent
    stand current read from the first stage 1 run).
-6. **The default STOP policies** for a block session (§5.2 proposes them), to be revised after the first stage 0
+7. **The default STOP policies** for a block session (§5.2 proposes them), to be revised after the first stage 0
    recording shows each event's rate.
-7. **Which models.** Haiku for camera frames and event cards is the starting proposal; a local model is possible for
+8. **Which models.** Haiku for camera frames and event cards is the starting proposal; a local model is possible for
    the digester tier if the session must run without the network, and not otherwise needed.
 
 ## 9. Risks
@@ -485,3 +490,179 @@ Stage 0 alone reads that from live events and frames, sooner than another simula
 | tuning to one block | products are hypotheses; promotion needs the simulator A/B and repeated robot runs |
 | recovery moves drifting into behaviour | §0: probes are evidence; only an error or a sensor becomes a lever |
 | extra load on the robot | stage 0 gate measures tick time with the tap attached |
+
+## 10. Missions: short experiments under the harness's authority (operator, 2026-11-23)
+
+**The operator's frame: control the robot as if it were on Mars.** The robot does not roam until far more of its
+autonomy is built. Each test is short and set up by the harness from start to finish. The agents get control
+authority at the timescales they can work at, and enough confidence in the system to run experiments without the
+operator watching every moment. The operator helps with observations and resets.
+
+blocks1 showed why. The stack's configs start the run in LPG walker mode, which covers a lot of ground fast: it
+headed under a table before the stepper was engaged. Then the stepper ran for minutes with no turning reflex and
+walked into the wall. A model that reads a record in 1–3 minutes cannot supervise that.
+
+### 10.1 The unit is an experiment, a bounded command sequence
+
+An **experiment** is a spec the experimenter writes and the harness executes:
+
+| field | meaning |
+|---|---|
+| `config` | a **stepper-start** config (10.4): the stepper owns the legs from the first tick |
+| `start` | the start pose (`stand`) and the scene (`flat`, `block@20cm`, …, and the operator's placement note) |
+| `duration_s` | 30–60 s to start with; **benchd caps it** (10.2), whatever the spec says |
+| `schedule` | optional timed steps the harness sends during the run (`t=20 s: set_param pose_sequencer tempo 1`) |
+| `abort` | the watcher events that freeze this experiment (on top of the robot's own envelope) |
+| `end` | `stand` (default) or `frozen` |
+| `brain` | `fresh` (default: a new brain per experiment, so each run is a seed) or `continue` (resume the paused brain of the last experiment, for learning across runs) |
+| `hypothesis` | kept in a separate file; the digesters never see it (§2) |
+
+`crawl exp run SPEC` runs **preflight → start the brain paused → resume → T seconds → freeze → stand → report**,
+and exits when the robot is STOPPED in a known pose. The experimenter does not steer during a run: an LLM's
+latency is seconds, a footfall is a fraction of one. The live actions are aborts, and code makes them. Anything
+the experimenter wants to change mid-run goes into the `schedule` before the run, like a command sequence uplinked
+to a rover. The experimenter's loop runs at its own timescale between runs: read the report, decide, write the next
+spec. That is 2–4 minutes per experiment.
+
+### 10.2 The envelope lives on the robot
+
+Every limit that keeps the robot safe holds if the laptop, the wifi or the model stops. benchd enforces them; the
+harness only asks.
+
+- **Session grant.** The operator arms a session at the robot (the dash's `p`, §5.1; or a long press on the USR
+  button when the dash is closed) for a number of minutes and a set of grants (`exp`, later `probe`). Nothing on the
+  network can extend it.
+- **The run deadline.** `exp.begin {max_s}` is refused above the operator's cap (default 60 s). At the deadline
+  benchd freezes and recalls `stand` itself, whether or not the laptop is still there.
+- **The lease (dead man's switch).** During a run the harness sends `exp.alive` at 5 Hz. With no `exp.alive` for
+  1 s, benchd freezes. A rover that loses its link goes to a safe state; so does this robot.
+- **The walker never takes over in an experiment.** The stepper hands the legs back to the rhythm on a tilt
+  (`tilt_disengage`), and the walker selection may want them back. In a stepper experiment either would let the LPG
+  walk off. benchd (from the brain command stream) and the harness (from `engage` in the diag) freeze when the
+  stepper's `engage` drops below 0.99.
+- **Unchanged from §5.2:** the current guard on every pose move, the hold limit back to `stand`, benchd's own guards.
+- **The operator always wins.** The USR button becomes STOP/resume for every brain-mode run, not only for runs it
+  started (blocks1 had no SPACE key with the dash closed); the dash's SPACE as before. Neither is ever refused.
+- **The zone.** The webcam (10.5) tracks the robot in the test zone. Leaving it freezes the run. This is the
+  operator's eye moved into code: a safety stop for the experimenter, **never an input to the brain** (§5.2 of
+  CLAUDE.md, no oracle).
+
+### 10.3 Confidence: the harness proves itself before it gets authority
+
+Each session starts with a preflight the harness runs on itself, and it gets the grant only if every item passes:
+
+| proof | how |
+|---|---|
+| the watch delivers | a `crawl mark` comes back through the live event stream within 1 s, and a heartbeat line has arrived (blocks1: blind for 14 min) |
+| STOP lands | `stop` on a stood robot: `stopped` and constant `us` in the feed within 150 ms |
+| the lease bites | the harness stops sending `exp.alive` on a stood robot; benchd records `lease_lost` and freezes within 1.2 s |
+| both cameras live | the robot's frame and the webcam frame each younger than 1 s, and they differ from 1 s earlier |
+| supply in band | the rail and pack voltage within the bench supply's band |
+| the robot is where the spec says | in the zone, in `stand`, STOPPED |
+
+**Autonomy widens on evidence.** Three steps, each promoted by its own record:
+
+1. **Supervised**: the operator watches every experiment and confirms each start with a key.
+2. **Batched**: the operator approves a list of specs; the harness runs them back to back and calls the operator only
+   for resets and aborts it cannot recover from.
+3. **Unattended**: the harness runs within the session grant; the operator is called by notification.
+
+The step from 1 to 2 needs every abort path to have fired on the robot at least once and ended in `stand` with no
+help (deadline, lease, STOP, current guard, `engage` drop, zone), and 10 experiments in a row with no operator
+intervention.
+
+### 10.4 Stepper-start configs
+
+A stepper-start config is the stack of record with one change: `pose_sequencer.engage` 1 from tick 0
+(`engage_follow` 0, so the walker selection stays in shadow). The LPG still runs underneath, blended out. Before the
+robot: a 60 s simulator run from `stand` on flat ground and before a block, to show that the stepper starts walking
+from a stood body without the walker having run first, and what distance a minute covers. That distance sets the zone
+and how many experiments fit between resets.
+
+### 10.5 The test zone
+
+- **Power: the bench supply on a long lead, carried by the suspension.** It takes the battery out of every run: no
+  brownout at the end of a session, no voltage drift across experiments. Set it to the pack's working voltage (7.4–7.6
+  V; the pack was 7.7 V full, 6.4 V low) with a current limit above the walker's spikes. On the supply, the brownout
+  model and the walker selection see no outages, which stepper experiments do not need.
+- **The suspension must be slack.** It catches a fall and carries the lead's weight; it must never carry the robot. A
+  line that takes load unloads the legs, and the pads publish touch at 20 counts. **Neutrality check, once per setup:**
+  pad readings and stand current with the line attached against detached, on the floor in `stand`
+  ("contact reporting is not free": an instrument that changes the physics shows only in this kind of check).
+- **The webcam over the zone,** recorded by the tap on the laptop clock and mapped to the Pi's. It shows what the
+  robot's camera cannot: the legs, the body against the block, the line. A marker on the robot's back gives a
+  position track, so "did it cross the block" and "did it leave the zone" are numbers. The laptop has `/dev/video0`
+  and `/dev/video1` but neither OpenCV nor ffmpeg; capture and tracking need one of them installed in the venv.
+- **Resets.** The stepper is slow, so several experiments can run from where the last one ended. When a reset is
+  needed (out of the zone, fallen, the next spec needs the start mark), the harness asks the operator by
+  notification and waits STOPPED in `stand`.
+
+### 10.6 The report card, after every experiment
+
+`crawl exp` writes one card per run, in code, from the record: the spec, the preflight, the events, distance
+and heading from the webcam track, current and supply, the stepper's counters (plans, skips, `shift_blocked`, stalls,
+sags), and frames from both cameras at the start, at each alert and at the end. A digester (Haiku or Sonnet) is given
+the card's raw data and frames, **not the hypothesis**, and writes what it sees. The experimenter reads the card,
+then the digester's account, then decides.
+
+Two watchers come with it, both tested by replaying blocks1:
+
+- **`cmd_frozen`**: the brain ticking with its commands exactly constant for 3 s, the stepper engaged, not STOPPED.
+  It names the freeze of blocks1 (1146–1188 s) live; the operator took that freeze for the HAT.
+- **`heartbeat`**: one line every 30 s with walker, landings, current and supply, so silence on the stream means a
+  broken watch, never a quiet robot.
+
+### 10.7 Revised stages (replace §7's stages 1–3)
+
+- **Stage 1: missions.** benchd: the session grant, `exp.begin`/`exp.alive`/`exp.end`, the deadline, the lease, the
+  `engage` freeze, `remote.recall stand` with the move guard, the hold limit, the USR button as STOP for every run.
+  Laptop: `crawl exp`, the preflight proofs, `cmd_frozen` and `heartbeat`, the webcam in the tap, the report card,
+  the stepper-start config (simulator-checked first). **Gate:** every abort path fired on the robot held by the
+  slack suspension, each ending in `stand`; then five supervised floor experiments of 30–60 s.
+- **Stage 2: batched and then unattended missions** (10.3's steps 2 and 3).
+- **Stage 3: the probe window** (§5.3), inside an experiment: `freeze` at an alert, probe, return, resume.
+- **Stage 4: hand-back experiments** (§7's old stage 3).
+
+### 10.8 Status, 2026-11-23 (late night): the laptop side built, not yet run on the robot
+
+**Built and tested** (78 tests in `pi_host/tools/tests/`; `test_exp_session.py`, `test_mission.py` new):
+
+- **`crawl mission`** (`crawl/mission.py`): holds the ssh link to the robot and the lease (a line every 0.2 s); runs
+  the preflight on the laptop (a mark must come back on the tap's stream, the state feed younger than 1 s); turns the
+  tap's watcher events named in the spec's `abort` list into aborts; copies the robot's record back after each run and
+  builds the card. `crawl exp run SPEC [--hypothesis FILE]`, `crawl exp status|abort`, `crawl stand`, `crawl stow`.
+- **`exp_session.py`** on the robot (plain `python3`, no build): one process per session. Opens with the dash's
+  preflight, the start pose and benchd in `dev`; each experiment gets a fresh brain, the spec's parameters set while
+  STOPPED (a stepper run sets `pose_sequencer.engage` 1 and `engage_follow` 0, so no new config is needed), then
+  resume; ends with a freeze, the brain stopped, and `stand` recalled with a current guard. Between experiments the
+  robot stands in `dev`, STOPPED, with no brain (benchd has no calibration deadman in a brain mode). Stow: bench mode,
+  rescue pose, the senses-only service back.
+- **The envelope, held in `exp_session` until benchd carries it:** the robot's cap (60 s, `pi_host/calib/mission.json`
+  may lower it), the lease (1 s), the link (EOF or SIGHUP ends the run, then stows), `engage` below 0.99, tilt past the
+  spec's limit (default 45°), a bus current held past the spec's limit (default 3 A for 0.5 s), a HAT reset, the brain
+  exiting, and a STOP from anyone else (ends the run without moving the robot). `touch pi_host/log/crawl_end_run` ends a
+  run from the robot. **The brain dies with the session process** (`PR_SET_PDEATHSIG`, a `die_with_parent` option on
+  `dash_run.RobotIo.spawn_host`, off for the dash), and benchd in `dev` freezes 200 ms after the brain goes quiet, so a
+  killed session cannot leave a brain driving.
+- **Two watchers:** `cmd_frozen` (fires once on blocks1, at 1148.96 s, 3 s into the 42 s freeze, and nowhere else in
+  the run) and `heartbeat` (every 30 s, streams with `--no-digest`).
+- **The card** (`crawl/card.py`): the watchers replayed over the robot's own record (complete whatever the wifi did),
+  the live events only the tap has, the current, the pads, the stepper's counters and phases, its own odometry (named as
+  dead reckoning), the robot camera's frames at start, alerts, stop and end. Read on blocks1's freeze window it shows
+  84 % of the minute in `shift`, 2367 blocked shifts and 7 landings.
+- **Example specs** in `crawl/specs/`. The tap now notices a new run directory within 1 s (it was 5 s).
+
+**The simulator's answer for the stepper from stand** (the `__ths` robot config with `engage` 1 from tick 0, stack body,
+4 seeds each, 3600 ticks): walks in every run, first landing ~6 s, no resets; flat 0.51 ± 0.04 m a minute; a 35 mm block
+0.3 m ahead is reached within the minute and not crossed (0.37–0.43 m). A 60 s block experiment therefore starts with
+the block ~15 cm ahead.
+
+**Not built (robot side):** the benchd session grant, deadline and lease (the same rules, in benchd); the USR button as
+STOP for every run; the dash's `p`; the webcam in the tap (needs OpenCV or ffmpeg on the laptop; asked).
+
+**The first session (the stage 1 gate, supervised):** robot on the bench supply, held by the slack suspension, feet
+just off the floor. `crawl tap`, then `crawl mission`, then one experiment per abort path, each ending in `stand`:
+deadline, lease (stop the mission's alive loop), `crawl exp abort`, the end file, the operator's SPACE/button (expect a
+freeze and no move), `engage` (the spec refuses a hand-over, so `set_param pose_sequencer engage 0` straight to ogma_host's
+inspector port, 7400), a watcher (a spec whose `abort` list holds `mark`, then `crawl mark`), and the link (kill the mission: expect stand, then stow). Then on the floor: the suspension
+neutrality check (§10.5), and the two example specs, the operator confirming each start.

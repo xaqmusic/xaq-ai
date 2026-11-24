@@ -14,6 +14,13 @@
     crawl mark TEXT                      a label in benchd's record and the session's
     crawl replay DASHRUN_DIR [--events]  the watchers over a recorded dash run (no tap needed)
 
+  Missions (plan §10): short experiments the harness runs from start to finish, inside the robot's envelope.
+    crawl mission [--host H] [--label L] hold the session with the robot (runs until stowed; Ctrl-C stows)
+    crawl exp run SPEC.json [--hypothesis FILE] [--no-wait]
+                                         one experiment: preflight, run, freeze, stand, report card (crawl/spec.py)
+    crawl exp status | abort [WHY]       the session and the experiment in flight; end it now
+    crawl stand | crawl stow             between experiments: the start pose again; end the session (rescue pose)
+
 Times are the Pi's CLOCK_MONOTONIC in ms, the clock every event line shows (t=... s).
 """
 from __future__ import annotations
@@ -27,6 +34,7 @@ from pathlib import Path
 import zmq
 
 from .tap import QUERY_PORT
+from .mission import MISSION_PORT
 
 
 def ask(req: dict, port: int = QUERY_PORT, timeout_ms: int = 3000):
@@ -101,6 +109,70 @@ def follow(port: int = QUERY_PORT, backlog: int = 20, digests: bool = True) -> i
                     return 3
 
 
+def _mneed(rep):
+    if rep is None:
+        print("crawl: no mission answering on 127.0.0.1:%d -- start one with `crawl mission`" % MISSION_PORT,
+              file=sys.stderr)
+        sys.exit(2)
+    if not rep.get("ok", False):
+        print("crawl: " + str(rep.get("error")), file=sys.stderr)
+        sys.exit(1)
+    return rep
+
+
+def exp_cmd(cmd: str, rest: list) -> int:
+    import argparse
+    if cmd in ("stand", "stow"):
+        print(json.dumps(_mneed(ask({"verb": cmd}, MISSION_PORT))))
+        return 0
+    if not rest:
+        print("crawl exp run SPEC.json | status | abort [WHY]", file=sys.stderr)
+        return 2
+    sub, rest = rest[0], rest[1:]
+    if sub == "status":
+        print(json.dumps(_mneed(ask({"verb": "status"}, MISSION_PORT)), indent=1))
+        return 0
+    if sub == "abort":
+        print(json.dumps(_mneed(ask({"verb": "abort", "why": " ".join(rest) or "experimenter"}, MISSION_PORT))))
+        return 0
+    if sub != "run":
+        print(f"crawl exp: unknown {sub!r}", file=sys.stderr)
+        return 2
+    ap = argparse.ArgumentParser(prog="crawl exp run")
+    ap.add_argument("spec")
+    ap.add_argument("--hypothesis", help="a file kept beside the record, never shown to a digester")
+    ap.add_argument("--no-wait", action="store_true")
+    ap.add_argument("--timeout", type=float, default=240.0)
+    a = ap.parse_args(rest)
+    spec = json.loads(Path(a.spec).read_text())
+    hyp = Path(a.hypothesis).read_text() if a.hypothesis else None
+    rep = _mneed(ask({"verb": "run", "spec": spec, "hypothesis": hyp}, MISSION_PORT, timeout_ms=8000))
+    print(f"experiment {rep['id']} sent ({rep['preflight']}); record {rep['dir']}", flush=True)
+    if a.no_wait:
+        return 0
+    t_end, said = time.time() + a.timeout, None
+    while time.time() < t_end:
+        st = ask({"verb": "status"}, MISSION_PORT, timeout_ms=2000)
+        if st is None:
+            print("crawl: the mission stopped answering", file=sys.stderr)
+            return 3
+        cur = st.get("current")
+        line = f"robot {st.get('robot')}" + (f", running since t={cur['t_resume_ms'] / 1000:.2f} s" if cur and cur.get("t_resume_ms") else "")
+        if cur and cur.get("abort_sent"):
+            line += f", abort sent: {cur['abort_sent']}"
+        if line != said:
+            print(line, flush=True)
+            said = line
+        done = next((d for d in st.get("done", []) if d.get("id") == rep["id"]), None)
+        if done:
+            print(f"ended: {done.get('why')}; end pose {done.get('end')}")
+            print(f"card: {done.get('card') or done.get('card_error')}")
+            return 0
+        time.sleep(0.5)
+    print("crawl: timed out waiting for the card (the experiment may still be ending)", file=sys.stderr)
+    return 3
+
+
 def main(argv: list) -> int:
     if not argv or argv[0] in ("-h", "--help", "help"):
         print(__doc__)
@@ -112,6 +184,11 @@ def main(argv: list) -> int:
     if cmd == "replay":
         from .replay import main as replay_main
         return replay_main(rest)
+    if cmd == "mission":
+        from .mission import main as mission_main
+        return mission_main(rest)
+    if cmd in ("exp", "stand", "stow"):
+        return exp_cmd(cmd, rest)
     import argparse
     if cmd == "status":
         print(json.dumps(_need(ask({"verb": "status"})), indent=1))

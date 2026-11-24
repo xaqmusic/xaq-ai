@@ -1,0 +1,582 @@
+#!/usr/bin/env python3
+"""exp_session -- the robot side of the harness's missions (docs/plans-and-designs/picrawler_live_harness_plan.md §10).
+
+Runs ON THE PI, started by the laptop's `crawl mission` over ssh; speaks JSON lines: requests on stdin, events on
+stdout.  One process is one session: it opens (preflight, the start pose, benchd in `dev`, STOPPED), runs short
+experiments one at a time, each with a fresh brain, and stows (bench mode, rescue pose) at the end.
+
+    stdin   {"op": "alive"}                         the lease: any line renews it
+            {"op": "run", "spec": {...}}            one experiment (crawl/spec.py)
+            {"op": "abort", "why": "..."}           end the running experiment now (freeze, then its end action)
+            {"op": "stand"}                         between experiments: recall the start pose (guarded)
+            {"op": "stow"}                          end the session: bench mode, rescue pose, the service back; exits
+            {"op": "mark", "text": "..."}           a label in benchd's record
+            {"op": "status"}
+    stdout  {"ev": "hello" | "state" | "log" | "exp_begin" | "running" | "exp_end" | "status" | "error" | "bye", ...}
+
+THE ENVELOPE HELD HERE, whatever the laptop does (until benchd carries it, plan §10.2):
+
+- each run is capped at the robot's own limit (60 s, or less in pi_host/calib/mission.json), checked here again;
+- the lease: during a run, no stdin line for LEASE_S freezes the robot and ends the run;
+- the ssh link gone (stdin closed, SIGHUP/SIGTERM): the run ends, then the session stows;
+- a stepper run whose stepper lets go of the legs (engage below 0.99: a tilt hand-back, a selection) is frozen;
+- tilt past the spec's limit, a bus current held past the spec's limit, a HAT reset, the brain exiting: frozen;
+- a STOP from anyone else (the operator's SPACE or button, benchd itself) ends the run and does NOT move the robot;
+- `touch pi_host/log/crawl_end_run` on the robot ends the running experiment (the operator's file switch);
+- this process dying, however it dies, takes the brain with it (PR_SET_PDEATHSIG), and benchd in `dev` freezes the
+  robot 200 ms after the brain goes quiet (PROTOCOL.md).
+
+Between experiments the robot stands in `dev`, STOPPED, with no brain: benchd holds the pose and has no calibration
+deadman in a brain mode (PROTOCOL.md), so nothing has to keep pinging it.  Every time is CLOCK_MONOTONIC ms, the clock
+of the state feed and of the tap's event lines.
+"""
+from __future__ import annotations
+
+import json
+import math
+import os
+import queue
+import signal
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Callable, Optional
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dash_run  # noqa: E402
+from crawl.spec import ROBOT_MAX_S, SpecError, normalise  # noqa: E402
+
+LEASE_S = 1.0
+MOVE_I_GUARD_A = 1.0          # a stand recall is frozen when the bus current rises this much over its start ...
+MOVE_I_GUARD_N = 3            # ... for this many 0.1 s polls (PROTOCOL.md: a pose move can catch a leg on its cause)
+ENGAGE_GRACE_S = 1.0          # the stepper's engage is read back after the brain gets the legs; then it must hold
+MISSION_CFG = dash_run.REPO / "pi_host/calib/mission.json"
+END_FILE = dash_run.LOG_DIR / "crawl_end_run"
+# The loop modules the brain_diag recorder polls: the dash run's list (dash_run.RunController._prepare).
+DIAG_TYPES = ("ProxMemory", "TofAvoidLoop", "BearingToIntent", "StuckSense", "StuckEscape", "LoadPhaseGait",
+              "MotorEPMv2", "PoseSequencer", "TerrainMemory", "TouchMemory", "SupportModel", "WalkerOutage",
+              "WalkerSelect", "WalkerCompetence")
+
+
+def robot_max_s() -> float:
+    try:
+        return min(ROBOT_MAX_S, float(json.loads(MISSION_CFG.read_text()).get("max_run_s", ROBOT_MAX_S)))
+    except (OSError, ValueError, TypeError, AttributeError):
+        return ROBOT_MAX_S
+
+
+def mono_ms(io) -> float:
+    return round(io.now() * 1000.0, 1)
+
+
+class Session:
+    def __init__(self, io, emit: Callable[[dict], bool], find_config: Callable[[str], object],
+                 max_s: Optional[float] = None, ready_extra_s: float = 4.0, poll_s: float = 0.1):
+        self.io, self._emit, self.find_config = io, emit, find_config
+        self.max_s = robot_max_s() if max_s is None else max_s
+        self.ready_extra_s, self.poll_s = ready_extra_s, poll_s
+        self.state = "closed"          # closed opening open running ending stowing stowed
+        self.alive_t = io.now()
+        self.abort_why: Optional[str] = None
+        self.link_lost = False
+        self.worker: Optional[threading.Thread] = None
+        self.pose = "stand"
+        self.svc_was_active = False
+        self.slew_now: Optional[int] = None
+        self.slew_restore: Optional[int] = None
+        self.inacap = None
+        self.n = 0
+        self._we_stop = False
+        self.opened = False            # the start pose landed and benchd is in dev: the robot is ours until stowed
+        self.last_exp: Optional[dict] = None
+
+    # ---- output -------------------------------------------------------------------------------------------------
+    def emit(self, ev: str, **kw) -> None:
+        if not self._emit({"ev": ev, "t_ms": mono_ms(self.io), **kw}):
+            self.link_lost = True
+
+    def log(self, text: str) -> None:
+        self.emit("log", text=text, state=self.state)
+
+    def set_state(self, s: str) -> None:
+        self.state = s
+        self.emit("state", state=s)
+
+    # ---- requests (main thread) -----------------------------------------------------------------------------------
+    def busy(self) -> bool:
+        return self.worker is not None and self.worker.is_alive()
+
+    def handle(self, msg: dict) -> None:
+        self.alive_t = self.io.now()
+        op = msg.get("op")
+        if op == "alive":
+            return
+        if op == "status":
+            self.emit("status", state=self.state, busy=self.busy(), max_s=self.max_s, n=self.n,
+                      slew=self.slew_now, last=self.last_exp)
+            return
+        if op == "mark":
+            r = self.io.bench.call("mark", text=str(msg.get("text", ""))[:200])
+            self.emit("log", text=f"mark: {(r or {}).get('ok')}")
+            return
+        if op == "abort":
+            if self.state in ("opening", "running"):
+                self.abort_why = self.abort_why or str(msg.get("why") or "abort")
+            return
+        if self.busy():
+            self.emit("error", op=op, error=f"busy ({self.state})")
+            return
+        if op == "run":
+            try:
+                spec = normalise(msg.get("spec"), max_s=self.max_s)
+            except SpecError as e:
+                self.emit("error", op=op, error=f"spec: {e}")
+                return
+            if self.state not in ("closed", "open"):
+                self.emit("error", op=op, error=f"cannot run in state {self.state}")
+                return
+            cfg = self.find_config(spec["config"])
+            if cfg is None:
+                self.emit("error", op=op, error=f"config {spec['config']} is not in the launcher's allowlist here")
+                return
+            if self.state == "open" and spec["pose"] != self.pose:
+                self.emit("error", op=op, error=f"the session stands in '{self.pose}'; a new start pose needs a new session")
+                return
+            self.abort_why = None
+            self._start(self._experiment, spec, cfg)
+            return
+        if op == "stand":
+            if self.state != "open":
+                self.emit("error", op=op, error=f"stand only between experiments (state {self.state})")
+                return
+            self._start(self._stand_only)
+            return
+        if op == "stow":
+            if self.state in ("stowed",):
+                return
+            self._start(self._stow)
+            return
+        self.emit("error", op=op, error="unknown op")
+
+    def _start(self, fn, *args) -> None:
+        def run():
+            try:
+                fn(*args)
+            except Exception as e:             # never leave a brain driving on a crash
+                self.emit("error", error=f"{fn.__name__}: {e!r}")
+                self._freeze()
+                self._kill_brain(getattr(self, "_host", None))
+                if self.state in ("running", "ending", "opening"):
+                    self.set_state("open" if self.opened else "closed")
+        self.worker = threading.Thread(target=run, daemon=True)
+        self.worker.start()
+
+    def tick(self) -> None:
+        """The main loop's periodic checks: the lease, the operator's end file, the link."""
+        now = self.io.now()
+        if self.state == "running" and now - self.alive_t > LEASE_S and not self.abort_why:
+            self.abort_why = f"lease ({now - self.alive_t:.1f} s without a line from the laptop)"
+        if self.state == "running" and END_FILE.exists() and not self.abort_why:
+            self.abort_why = "operator end file"
+            try:
+                END_FILE.unlink()
+            except OSError:
+                pass
+        if self.link_lost:
+            if self.state in ("running", "opening") and not self.abort_why:
+                self.abort_why = "link lost"
+            if not self.busy() and self.state in ("open",):
+                self.log("the link is gone: stowing")
+                self._start(self._stow)
+
+    # ---- the robot ------------------------------------------------------------------------------------------------
+    def _status(self) -> dict:
+        return self.io.bench.call("status") or {}
+
+    def _freeze(self) -> None:
+        self._we_stop = True
+        self.io.ctl.call("stop")
+
+    def _wait(self, cond, timeout, ping=False, abortable=True) -> Optional[bool]:
+        t_end = self.io.now() + timeout
+        while self.io.now() < t_end:
+            if abortable and self.abort_why:
+                return None
+            if ping:
+                self.io.bench.call("ping")
+            if cond():
+                return True
+            self.io.sleep(self.poll_s)
+        return False
+
+    def _kill_brain(self, host) -> None:
+        if host is None or host.poll() is not None:
+            return
+        try:
+            host.send_signal(signal.SIGTERM)
+            host.wait(timeout=8)
+        except Exception:
+            try:
+                host.kill()
+            except Exception:
+                pass
+
+    def _recall(self, name: str) -> bool:
+        """The start pose from the control socket, in `dev` and STOPPED, with a current guard: a recall is a motion
+        and can catch a leg on whatever caused the stop."""
+        st = self._status()
+        i0 = ((st.get("ina") or {}).get("i_a")) or 0.0
+        r = self.io.ctl.call("pose.recall", name=name)
+        if not r or not r.get("ok"):
+            self.log(f"pose.recall {name} refused: {(r or {}).get('error', 'no reply')}")
+            return False
+        self._wait(lambda: bool(self._status().get("pose_move_active")), 1.0 + r.get("eta_ms", 0) / 1000.0,
+                   abortable=False)
+        over = 0
+        t_end = self.io.now() + 30.0
+        while self.io.now() < t_end:
+            st = self._status()
+            if not st.get("pose_move_active"):
+                return True
+            i = (st.get("ina") or {}).get("i_a")
+            over = over + 1 if isinstance(i, (int, float)) and i - i0 > MOVE_I_GUARD_A else 0
+            if over >= MOVE_I_GUARD_N:
+                self._freeze()
+                self.log(f"MOVE GUARD: the current rose {i - i0:.2f} A during the recall of '{name}' -- frozen where it is")
+                self.emit("move_guard", pose=name, i0=i0, i=i)
+                return False
+            self.io.sleep(self.poll_s)
+        self.log(f"the recall of '{name}' did not land in 30 s")
+        return False
+
+    def _open(self, cfg) -> bool:
+        self.set_state("opening")
+        bad = [c for c in dash_run.preflight(self.io, self.pose, camera="--camera" in cfg.host_flags)
+               if c.blocking and not c.ok]
+        if bad:
+            self.log("preflight failed: " + bad[0].text)
+            return False
+        self.svc_was_active = self.io.unit_active("ogma-host")
+        if self.svc_was_active and not self.io.systemctl("stop", "ogma-host"):
+            self.log("could not stop the senses-only ogma-host service")
+            return False
+        rc = self.io.bench.call("ina.capture", mode="sag", seconds=3600)
+        self.inacap = (rc or {}).get("file") if rc and rc.get("ok") else None
+        if cfg.slew_us and not self._set_slew_bench(cfg.slew_us):
+            return False
+        us = (self.io.bench.call("pose.get", name=self.pose) or {}).get("us")
+        r = self.io.bench.call("pose.set", us=us) if us else None
+        if not r or not r.get("ok"):
+            self.log(f"pose.set {self.pose} refused: {(r or {}).get('error', 'no reply')}")
+            return False
+        self._wait(lambda: bool(self._status().get("pose_move_active")), 1.0 + r.get("eta_ms", 0) / 1000.0, ping=True)
+        if not self._wait(lambda: not self._status().get("pose_move_active"), 30.0, ping=True):
+            self.log("the start pose did not land")
+            return False
+        m = self.io.ctl.call("mode.set", mode="dev")
+        if not m or not m.get("ok"):
+            self.log(f"mode dev refused: {(m or {}).get('error', 'no reply')}")
+            return False
+        self.io.ctl.call("recover.pose", name=self.pose)
+        self.log(f"session open: standing in '{self.pose}', benchd in dev, STOPPED"
+                 + (f", fast current capture {self.inacap}" if self.inacap else ""))
+        self.opened = True
+        self.set_state("open")
+        return True
+
+    def _set_slew_bench(self, slew: int) -> bool:
+        cur = self.io.bench.call("limits.set", confirm=True)
+        prev = (cur or {}).get("slew_us") if cur and cur.get("ok") else None
+        if prev is None:
+            self.log(f"could not read benchd's slew: {(cur or {}).get('error', 'no reply')}")
+            return False
+        if prev != slew:
+            r = self.io.bench.call("limits.set", slew_us=slew, confirm=True)
+            if not r or not r.get("ok"):
+                self.log(f"slew {slew} refused: {(r or {}).get('error', 'no reply')}")
+                return False
+            if self.slew_restore is None:
+                self.slew_restore = prev
+        self.slew_now = slew
+        return True
+
+    def _ensure_slew(self, slew: Optional[int]) -> bool:
+        """A config with another servo speed: benchd takes limits.set only in bench mode.  Leaving dev freezes the body
+        where it stands and starts the bench deadman, so this pings until it is back in dev (STOPPED again)."""
+        if not slew or slew == self.slew_now:
+            return True
+        self.io.ctl.call("mode.set", mode="bench")
+        self.io.bench.call("ping")
+        ok = self._set_slew_bench(slew)
+        self.io.bench.call("ping")
+        m = self.io.ctl.call("mode.set", mode="dev")
+        self.io.ctl.call("recover.pose", name=self.pose)
+        if not m or not m.get("ok"):
+            self.log("could not return to dev after the slew change")
+            return False
+        self.log(f"servo slew {slew} us/tick for this config")
+        return ok
+
+    # ---- one experiment (worker thread) ---------------------------------------------------------------------------
+    def _experiment(self, spec: dict, cfg) -> None:
+        self.n += 1
+        eid = spec["id"] or f"e{self.n:02d}"
+        stamp = time.strftime("%Y%m%d_%H%M%S")
+        rec = dash_run.LOG_DIR / f"dashrun_{stamp}_exp_{eid}"
+        exp = {"id": eid, "rec_dir": str(rec), "config": cfg.file, "spec": spec, "params": [], "schedule": [],
+               "t_begin_ms": mono_ms(self.io)}
+        self.emit("exp_begin", id=eid, rec_dir=str(rec), spec=spec)
+        if self.state == "closed":
+            self.pose = spec["pose"]
+            if not self._open(cfg):
+                self._finish(exp, "open failed: " + (self.abort_why or "see the log line before"), None, None, None,
+                             moved=False)
+                if self.svc_was_active:
+                    self.io.systemctl("start", "ogma-host")
+                if self.inacap:
+                    self.io.bench.call("ina.capture", mode="off")
+                return
+        if self.abort_why or not self._ensure_slew(cfg.slew_us):
+            self._finish(exp, self.abort_why or "slew", None, None, None, moved=False)
+            return
+        rec.mkdir(parents=True, exist_ok=True)
+        (rec / "spec.json").write_text(json.dumps(spec, indent=1))
+        feed = self.io.start_feed(rec / "feed.jsonl")
+        log_path = rec / "host.log"
+        # The brain dies with this process (PR_SET_PDEATHSIG), so the envelope held here cannot be outlived by it.
+        self._host = host = self.io.spawn_host(cfg.path, log_path, cfg.host_flags, die_with_parent=True)
+        try:
+            ids = [m["id"] for m in json.loads(Path(cfg.path).read_text()).get("modules", [])
+                   if m.get("type") in DIAG_TYPES]
+        except (OSError, ValueError, KeyError):
+            ids = []
+        bdiag = self.io.start_brain_diag(rec / "brain_diag.jsonl", ids)
+
+        def ready() -> bool:
+            if host.poll() is not None:
+                raise RuntimeError(f"ogma_host exited during start (see {log_path})")
+            try:
+                return "ACTUATION ON" in log_path.read_text(errors="replace")
+            except OSError:
+                return False
+        try:
+            up = self._wait(ready, 60.0)
+        except RuntimeError as e:
+            self.log(str(e))
+            up = False
+        if up and self._wait(lambda: False, self.ready_extra_s) is None:
+            up = None
+        if not up:
+            self._finish(exp, self.abort_why or "brain did not start", host, feed, bdiag, moved=False)
+            return
+        for mod, key, val in spec["params"]:
+            r = self.io.brain_call("set_param", id=mod, key=key, value=float(val))
+            ok = bool(r and r.get("status") == "ok")
+            exp["params"].append([mod, key, val, ok])
+            if not ok:
+                self.log(f"set_param {mod}.{key}={val} refused: {(r or {}).get('message', 'no reply')}")
+                self._finish(exp, f"param refused {mod}.{key}", host, feed, bdiag, moved=False)
+                return
+        st = self._status()
+        if st.get("mode") != "dev" or not st.get("stopped"):
+            self._finish(exp, f"not ready: mode {st.get('mode')} stopped {st.get('stopped')}", host, feed, bdiag,
+                         moved=False)
+            return
+        self._we_stop = False
+        r = self.io.ctl.call("resume")
+        if not r or not r.get("ok"):
+            self._finish(exp, f"resume refused: {(r or {}).get('error', 'no reply')}", host, feed, bdiag, moved=False)
+            return
+        t_res = self.io.now()
+        exp["t_resume_ms"] = round(t_res * 1000.0, 1)
+        self.set_state("running")
+        self.emit("running", id=eid, t_resume_ms=exp["t_resume_ms"], duration_s=spec["duration_s"])
+        why = self._watch(spec, exp, host, t_res)
+        self._finish(exp, why, host, feed, bdiag, moved=True)
+
+    def _watch(self, spec: dict, exp: dict, host, t_res: float) -> str:
+        sched = list(spec["schedule"])
+        hat0 = None
+        i_over_since = None
+        eng_checked = False
+        eng_low = 0
+        next_eng = t_res + ENGAGE_GRACE_S
+        cos_tilt = math.cos(math.radians(spec["tilt_deg"]))
+        while True:
+            now = self.io.now()
+            t = now - t_res
+            if self.abort_why:
+                return self.abort_why
+            if t >= spec["duration_s"]:
+                return "deadline"
+            while sched and sched[0][0] <= t:
+                ts, mod, key, val = sched.pop(0)
+                r = self.io.brain_call("set_param", id=mod, key=key, value=float(val))
+                ok = bool(r and r.get("status") == "ok")
+                exp["schedule"].append([round(t, 2), mod, key, val, ok])
+                self.log(f"t={t:.1f}s schedule {mod}.{key}={val} {'ok' if ok else 'REFUSED'}")
+            if host.poll() is not None:
+                return f"brain exited ({host.returncode})"
+            st = self._status()
+            if st:
+                hr = st.get("hat_resets")
+                if isinstance(hr, (int, float)):
+                    if hat0 is None:
+                        hat0 = hr
+                    elif hr > hat0:
+                        return "hat_reset"
+                if st.get("stopped") and not self._we_stop:
+                    return "stopped from outside: " + str(st.get("stop_why") or "?")
+                imu = st.get("imu") or {}
+                up = imu.get("up_fused")
+                if not imu.get("ok") or not up:
+                    return "attitude lost"
+                if up[1] < cos_tilt:
+                    return f"tilt {math.degrees(math.acos(max(-1.0, min(1.0, up[1])))):.0f} deg"
+                i = (st.get("ina") or {}).get("i_a")
+                if isinstance(i, (int, float)) and i > spec["i_stop_a"]:
+                    i_over_since = now if i_over_since is None else i_over_since
+                    if now - i_over_since >= spec["i_stop_s"]:
+                        return f"current {i:.2f} A held {spec['i_stop_s']} s"
+                else:
+                    i_over_since = None
+            if spec["walker"] == "stepper" and now >= next_eng:
+                next_eng = now + 0.2
+                d = self.io.brain_call("module_diag", id="pose_sequencer")
+                eng = ((d or {}).get("diag") or {}).get("engage") if (d or {}).get("status") == "ok" else None
+                if isinstance(eng, (int, float)):
+                    if not eng_checked:
+                        eng_checked = True
+                        exp["engage_readback"] = eng
+                    eng_low = eng_low + 1 if eng < 0.99 else 0
+                    if eng_low >= 2:
+                        return f"engage_drop ({eng:.2f}): the stepper let go of the legs"
+            self.io.sleep(self.poll_s)
+
+    def _finish(self, exp: dict, why: str, host, feed, bdiag, moved: bool) -> None:
+        external = why.startswith("stopped from outside")
+        self.set_state("ending")
+        if self.opened:
+            self._freeze()
+        exp["t_stop_ms"] = mono_ms(self.io)
+        self.io.sleep(0.5)                                   # the freeze itself, on the recording
+        self._kill_brain(host)
+        landed = None
+        if moved and exp["spec"]["end"] == "stand" and not external and self.opened:
+            landed = self._recall(self.pose)
+        if bdiag is not None:
+            exp["diag_rows"] = bdiag.stop()
+        if feed is not None:
+            exp["feed_frames"] = feed.stop()
+        exp.update({"why": why, "end": "frozen" if not landed else "stand", "stand_landed": landed,
+                    "t_end_ms": mono_ms(self.io), "external_stop": external})
+        rec = Path(exp["rec_dir"])
+        if rec.exists():
+            try:
+                (rec / "meta.json").write_text(json.dumps({**exp, "name": "experiment " + exp["id"],
+                                                           "ina_capture": self.inacap}, indent=1))
+            except OSError:
+                pass
+        try:
+            os.sync()
+        except Exception:
+            pass
+        self.last_exp = {k: exp.get(k) for k in ("id", "why", "end", "t_resume_ms", "t_stop_ms", "rec_dir")}
+        if external:
+            self.log("stopped from outside: the robot is left where it froze; `crawl stand` moves it to the start pose")
+        self.set_state("open" if self.opened else "closed")
+        self.emit("exp_end", **{k: v for k, v in exp.items() if k != "spec"})
+
+    def _stand_only(self) -> None:
+        self._freeze()
+        ok = self._recall(self.pose)
+        self.emit("stand", ok=ok)
+
+    def _stow(self) -> None:
+        if not self.opened:
+            self.set_state("stowed")
+            return
+        self.set_state("stowing")
+        self._freeze()
+        self.io.ctl.call("mode.set", mode="bench")
+        self.io.bench.call("ping")
+        if self.slew_restore is not None:
+            r = self.io.bench.call("limits.set", slew_us=self.slew_restore, confirm=True)
+            self.log(f"slew restored to {self.slew_restore}" if r and r.get("ok") else "could not restore the slew")
+        if self.inacap:
+            self.io.bench.call("ina.capture", mode="off")
+        self._wait(lambda: not (self._status().get("hat") or {}).get("outage"), 20.0, ping=True, abortable=False)
+        r = self.io.bench.call("limp")
+        self._wait(lambda: not self._status().get("rescue_active"), 20.0, ping=True, abortable=False)
+        self.log("rescue pose commanded" if r and r.get("ok") else "rescue pose: no reply")
+        if self.svc_was_active:
+            self.io.systemctl("start", "ogma-host")
+        try:
+            os.sync()
+        except Exception:
+            pass
+        self.set_state("stowed")
+
+
+def serve(s: Session, lines, out_ok: Callable[[], bool] = lambda: True) -> int:
+    """The session's main loop over an iterable of request lines (stdin on the robot; a pipe in the tests)."""
+    q: "queue.Queue" = queue.Queue()
+
+    def reader():
+        for line in lines:
+            try:
+                q.put(json.loads(line))
+            except ValueError:
+                q.put({"op": "alive"})
+        q.put(None)                                         # EOF: the link is gone
+    threading.Thread(target=reader, daemon=True).start()
+    s.emit("hello", max_s=s.max_s, pid=os.getpid())
+    s._q = q
+    while True:
+        try:
+            while True:
+                msg = q.get_nowait()
+                if msg is None:
+                    s.link_lost = True
+                else:
+                    s.handle(msg)
+        except queue.Empty:
+            pass
+        s.tick()
+        if s.state == "stowed" and not s.busy():
+            s.emit("bye")
+            return 0
+        if s.link_lost and s.state == "closed" and not s.busy():
+            return 0
+        time.sleep(0.05)
+
+
+def main() -> int:
+    out_lock = threading.Lock()
+
+    def emit(d: dict) -> bool:
+        try:
+            with out_lock:
+                sys.stdout.write(json.dumps(d, default=str) + "\n")
+                sys.stdout.flush()
+            return True
+        except (BrokenPipeError, OSError):
+            return False
+
+    configs = {c.file: c for c in dash_run.list_configs()}
+    s = Session(dash_run.RobotIo(), emit, configs.get)
+
+    def on_signal(*_):
+        s.link_lost = True
+    for sig in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
+        signal.signal(sig, on_signal)
+    try:
+        END_FILE.unlink()
+    except OSError:
+        pass
+    return serve(s, sys.stdin)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

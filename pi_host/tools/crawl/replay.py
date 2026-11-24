@@ -78,8 +78,12 @@ def replay(run_dir: Path, config: Optional[str] = None) -> tuple:
     events = []
     merged = heapq.merge(_rows(run_dir / "feed.jsonl", "state"), _rows(run_dir / "brain_diag.jsonl", "diag"),
                          key=lambda x: x[0])
+    next_clock = None
     for t, kind, r in merged:
         events += w.on_state(r) if kind == "state" else w.on_diag(r)
+        if next_clock is None or t >= next_clock:          # the tap calls clock() about once a second
+            events += w.clock(t)
+            next_clock = t + 1000.0
     return events, config
 
 

@@ -1,0 +1,7 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 30,
+ "scene": "flat floor, the zone clear 0.5 m ahead",
+ "note": "the baseline: the stepper from stand on flat ground (the simulator: first landing ~6 s, ~0.25 m in 30 s)"
+}
