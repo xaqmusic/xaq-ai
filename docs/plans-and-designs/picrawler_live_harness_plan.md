@@ -723,3 +723,23 @@ Open from the session: `exp_end` reaches the laptop up to ~10 s after the stand 
 the freeze itself is not delayed); the operator's own SPACE and the USR button are not yet fired by a person (the
 same verb was); e10's card was not built (its mission was the one killed; the record is on the Pi). Next: the floor —
 the lead's neutrality check and the two example specs, the operator confirming each start.
+
+**The floor, 2026-11-24 afternoon.** Missions `…_124017_floor1`, `…_125315_floor2`; taps `live_…_121424_gate1`,
+`live_…_125207_floor1`.
+- floor1 e01 (30 s, the stack's start): **the Pi browned out 2.5 s after resume.** The rhythm's first commands swing all
+  four hip1 servos together at the slew cap (460–690 µs in 300 ms, measured on the box run e03), and at engage the
+  stepper took its stance from the rhythm's command. Fixed (`95412655`): PoseSequencer `engage_stance` 1 (the stance
+  from the body's own toes, `feet_xz`; default 0, byte-identical; unit test; simulator 4/4 seeds engaged from the
+  first row, ~0.45 m a minute, no resets), and a stepper spec sets `engage_stance` 1, `engage_ramp_ticks` 1,
+  `engage_min_contacts` 0. Operator: the robot begins life as a stepper and goes to the walker only when confident.
+- floor2 e01 (30 s): **the stepper's start is clean** — commands within 87 µs of stand over the first 300 ms, the
+  stepper's legs at full level 0.17 s after resume; 12 landings, ~0.14 m toward the blocks (webcam and its own
+  odometry agree), current mean 0.32 A, max 0.79 A, deadline, stand.
+- floor2 e02 (60 s, block 2's face ~3 cm ahead): **the Pi browned out 44 s in**, at the block (a 19 mm sag on the front
+  left, `i_max` 1.78 A, the HAT at 5.54 V). The operator: the Pi rebooted, **the HAT never reset**. The Pi's own
+  regulator shares the ~1.6 Ω lead upstream of the shunt; fast current steps take its input below dropout while the HAT
+  holds its last PWM. Not a harness or brain fault; the power path is the blocker for block work.
+- Two tap bugs found and fixed: its SUB sockets stayed on a dead TCP connection after the Pi rebooted (now ZMTP
+  heartbeats + TCP keepalive), and a `mark` sent while the Pi was down blocked the query thread for good (a REQ send
+  with no peer; now SNDTIMEO + IMMEDIATE). The robot side: after a brownout the session dies with the Pi and the HAT
+  holds the pose it had; the next session must fold to `rescue` before standing (done by hand here, via 5590).

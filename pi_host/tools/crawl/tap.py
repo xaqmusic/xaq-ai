@@ -249,6 +249,16 @@ class Tap:
         s.setsockopt(zmq.SUBSCRIBE, topic)
         s.setsockopt(zmq.RCVTIMEO, 500)
         s.setsockopt(zmq.LINGER, 0)
+        # A SUB never sends, so a robot that reboots leaves it on a dead TCP connection for good (2026-11-24: the Pi
+        # browned out mid-run and the tap's state, bench and video feeds stayed 600 s stale after it was back).  ZMTP
+        # heartbeats drop a silent connection in 3 s and ZMQ redials; TCP keepalive is the second net.
+        s.setsockopt(zmq.HEARTBEAT_IVL, 1000)
+        s.setsockopt(zmq.HEARTBEAT_TIMEOUT, 3000)
+        s.setsockopt(zmq.RECONNECT_IVL, 500)
+        s.setsockopt(zmq.TCP_KEEPALIVE, 1)
+        s.setsockopt(zmq.TCP_KEEPALIVE_IDLE, 2)
+        s.setsockopt(zmq.TCP_KEEPALIVE_INTVL, 1)
+        s.setsockopt(zmq.TCP_KEEPALIVE_CNT, 3)
         s.connect(f"tcp://{self.host}:{port}")
         return s
 
@@ -602,6 +612,10 @@ class Tap:
         rep = None
         s = self.ctx.socket(zmq.REQ)
         s.setsockopt(zmq.RCVTIMEO, 1500)
+        # A REQ's send blocks for ever while its peer is unreachable: one mark sent while the Pi was down (a brownout,
+        # 2026-11-24) hung the tap's query thread, and every later query with it.
+        s.setsockopt(zmq.SNDTIMEO, 1500)
+        s.setsockopt(zmq.IMMEDIATE, 1)
         s.setsockopt(zmq.LINGER, 0)
         s.connect(f"tcp://{self.host}:{self.ports['verbs']}")
         try:
