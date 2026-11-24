@@ -90,6 +90,11 @@ public:
     double settle_v_ = 0.05;
     int64_t settle_ticks_ = 0;
     double settle_ = 1.0; double land_clamp_ = 1.0;
+    // THE STANCE AT ENGAGE (2026-11-24, the robot's floor run): 0 = from the gait's command (the default, byte-identical);
+    // 1 = from the body's own toes (feet_xz, the host's FK of the pose the servos hold), solved from the neutral standing
+    // seed.  On the robot the rhythm's first commands swing all four hips together at the slew cap, and a stance taken
+    // from them inherits that splay; the body's own toes are the stand it is actually in.
+    double engage_stance_ = 0.0;
     int obstacle_ticks_ = 5;   // the prune's off switches (2026-11-14): the settle, the go-time landing clamps, the obstacle reflex
     int64_t turns_passed_ = 0;   // the sequencer's own stance: each toe's neutral place is this far from its hip along the leg's heading (the gait stands at 12-13 cm, at the edge of the reach, and left the shift no room -- 2026-11-08)
     int64_t shift_blocked_ = 0; int64_t retreats_ = 0;

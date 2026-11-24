@@ -6,11 +6,19 @@
 namespace ogma::stepper {
 
 void StepExecutor::engage_now(uint64_t tick_id) {
+    const bool from_body = engage_stance_ >= 0.5 && in_.have_xz_;
     for (int i = 0; i < 4; ++i) {
-        std::array<double, 3> u{0.0, 0.0, 0.0};
-        if (in_.have_gait_) u = {in_.gait_u_[size_t(3 * i)], in_.gait_u_[size_t(3 * i + 1)], in_.gait_u_[size_t(3 * i + 2)]};
-        angles_[size_t(i)] = kin_.angles_of_u(i, u);
-        const Vec3f toe = kin_.toe_of(i, angles_[size_t(i)]);
+        Vec3f toe;
+        if (from_body) {   // the body's own toe, reached from the neutral standing seed (see engage_stance_)
+            toe = Vec3f(in_.xz_[size_t(2 * i)], float(-stand_h_m_), in_.xz_[size_t(2 * i + 1)]);
+            angles_[size_t(i)] = kin_.angles_of_u(i, {0.0, 0.0, 0.3});
+            for (int k = 0; k < 4; ++k) kin_.ik_solve(i, toe, angles_[size_t(i)], true);
+        } else {
+            std::array<double, 3> u{0.0, 0.0, 0.0};
+            if (in_.have_gait_) u = {in_.gait_u_[size_t(3 * i)], in_.gait_u_[size_t(3 * i + 1)], in_.gait_u_[size_t(3 * i + 2)]};
+            angles_[size_t(i)] = kin_.angles_of_u(i, u);
+            toe = kin_.toe_of(i, angles_[size_t(i)]);
+        }
         // the stance: this toe's place in the plane, kept within reach of its hip, at the standing height
         Vec3f t(toe.x, float(-stand_h_m_), toe.z);
         if (kin_.sector_clamp(i, t)) {   // a toe at the edge of its reach gets a centimetre of room, so the first shift is not blocked by it

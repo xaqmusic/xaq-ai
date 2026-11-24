@@ -82,8 +82,15 @@ def normalise(spec: dict, max_s: float = ROBOT_MAX_S) -> dict:
         # engage_follow 0 so the walker selection (if the config carries one) stays in shadow.  engage_min_tick 0: the
         # rhythm's 200-tick warm-up only feeds the hand-back pose, and the brain's ticks advance only while it actuates,
         # so the warm-up was 4 s of the rhythm walking after every resume (the robot, 2026-11-24, e02).
+        # engage_stance 1, engage_ramp_ticks 1, engage_min_contacts 0: the stepper takes the legs on its first tick, at
+        # full level, holding the stand the body is in (its own toes, feet_xz).  The rhythm's first commands swing all
+        # four hips together at the slew cap; on the floor they browned out the Pi 2.5 s after resume while the ramp was
+        # at 0.16 and the toe-load estimate was still counting up to three (floor1 e01, 2026-11-24).  The session has
+        # just put the body in stand; the stepper's upright and belly checks still apply.  Operator: the robot begins
+        # life as a stepper and goes to the walker only when confident.
         have = {(m, k) for m, k, _ in params}
-        for k, v in (("engage", 1.0), ("engage_follow", 0.0), ("engage_min_tick", 0.0)):
+        for k, v in (("engage", 1.0), ("engage_follow", 0.0), ("engage_min_tick", 0.0), ("engage_stance", 1.0),
+                     ("engage_ramp_ticks", 1.0), ("engage_min_contacts", 0.0)):
             if (STEPPER_ID, k) not in have:
                 params.append([STEPPER_ID, k, v])
         if any(m == STEPPER_ID and k == "engage" and v < 0.99 for m, k, v in params):

@@ -814,3 +814,39 @@ TEST(PoseSequencer, LiftTouch_WithEveryPadReadingItChangesNothing_AndTheTouchTop
     EXPECT_GT(pub.lift, 0);
     EXPECT_GE(pub.touch[0] + pub.touch[1], 1.0f) << "a front toe found by the rise is published as touching though its pad never read";
 }
+
+// THE STANCE AT ENGAGE (2026-11-24, the robot's floor run): engage_stance 1 takes the stance from the body's own toes
+// (feet_xz), not from the gait's command; 0 keeps the gait's (byte-identical default).
+TEST(PoseSequencer, EngageStanceFromTheBodyTakesTheBodysToesNotTheGaitsCommand) {
+    auto first_engaged_toes = [](double stance, std::vector<float>& xz_out) {
+        Fix f({{"engage", ogma::ParamValue{1.0}}, {"engage_ramp_ticks", ogma::ParamValue{int64_t{1}}}, {"engage_min_tick", ogma::ParamValue{int64_t{0}}},
+               {"belly_topic", ogma::ParamValue{std::string("")}}, {"engage_stance", ogma::ParamValue{stance}}, {"settle", ogma::ParamValue{0.0}}});
+        f.run(0, {0, 0, 0, 0});                                  // the model loads; no contact yet, so no engage
+        EXPECT_EQ(f.m.phase(), PoseSequencer::Phase::Idle);
+        std::vector<float> xz(8);                                // the body's toes: hip1 turned 0.15, not what the gait commands
+        for (int i = 0; i < 4; ++i) { const Vec3f toe = f.m.toe_of(i, f.m.angles_of_u(i, {0.15, 0.0, 0.3})); xz[size_t(2 * i)] = toe.x; xz[size_t(2 * i + 1)] = toe.z; }
+        xz_out = xz;
+        std::vector<Vec3f> toes;
+        for (uint64_t t = 1; t < 400 && toes.empty(); ++t) {
+            f.bus.publish("reality.proprio.feet_xz", pv(xz));
+            f.run(t, {1, 1, 1, 1});
+            if (f.m.phase() != PoseSequencer::Phase::Idle) {
+                EXPECT_FLOAT_EQ(f.out[0], 1.0f) << "full level on the engaging tick (ramp 1)";
+                for (int i = 0; i < 4; ++i) toes.push_back(f.m.toe_of(i, f.m.angles_of_u(i, {f.out[size_t(1 + 3 * i)], f.out[size_t(2 + 3 * i)], f.out[size_t(3 + 3 * i)]})));
+            }
+        }
+        return toes;
+    };
+    std::vector<float> xz;
+    const auto body = first_engaged_toes(1.0, xz);
+    ASSERT_EQ(body.size(), 4u);
+    for (int i = 0; i < 4; ++i) {   // within the centimetre of room the sector clamp may give, plus the IK's tolerance
+        EXPECT_NEAR(body[size_t(i)].x, xz[size_t(2 * i)], 0.013) << "leg " << i;
+        EXPECT_NEAR(body[size_t(i)].z, xz[size_t(2 * i + 1)], 0.013) << "leg " << i;
+    }
+    const auto gait = first_engaged_toes(0.0, xz);
+    ASSERT_EQ(gait.size(), 4u);
+    double far = 0.0;
+    for (int i = 0; i < 4; ++i) far = std::max(far, double(std::hypot(gait[size_t(i)].x - xz[size_t(2 * i)], gait[size_t(i)].z - xz[size_t(2 * i + 1)])));
+    EXPECT_GT(far, 0.02) << "with engage_stance 0 the stance is the gait's, not the body's toes";
+}

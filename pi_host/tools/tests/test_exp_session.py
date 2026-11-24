@@ -83,6 +83,8 @@ def test_spec_caps_and_defaults():
     assert sp["walker"] == "stepper" and sp["duration_s"] == 30 and sp["end"] == "stand"
     assert ["pose_sequencer", "engage", 1.0] in sp["params"] and ["pose_sequencer", "engage_follow", 0.0] in sp["params"]
     assert ["pose_sequencer", "engage_min_tick", 0.0] in sp["params"]
+    for k, v in (("engage_stance", 1.0), ("engage_ramp_ticks", 1.0), ("engage_min_contacts", 0.0)):
+        assert ["pose_sequencer", k, v] in sp["params"]
     for bad in ({"config": "x.json", "duration_s": 61}, {"config": "x.json", "hypothesis": "h"},
                 {"config": "x.json", "schedule": [[5, "pose_sequencer", "engage", 0]]},
                 {"config": "x.json", "params": [["pose_sequencer", "engage", 0.0]]}, {"config": "x"}):
