@@ -108,6 +108,7 @@ def test_a_run_opens_sets_the_stepper_before_resume_and_ends_at_the_deadline_in_
     i_eng = calls.index("brain set_param pose_sequencer.engage=1.0")
     i_res = calls.index("resume")
     assert calls.index("pose.set") < i_dev < i_spawn < i_eng < i_res
+    assert calls[:i_dev].count("pose.set") == 2       # the fold (rescue), then the start pose (operator, 2026-11-24)
     i_tempo = calls.index("brain set_param pose_sequencer.tempo=2.0")
     i_stop = calls.index("stop", i_res)
     assert i_res < i_tempo < i_stop < calls.index("pose.recall", i_stop)

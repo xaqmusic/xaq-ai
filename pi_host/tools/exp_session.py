@@ -55,6 +55,7 @@ MOVE_I_GUARD_A = 1.0          # a stand recall is frozen when the bus current ri
 MOVE_I_GUARD_N = 3            # ... for this many 0.1 s polls (PROTOCOL.md: a pose move can catch a leg on its cause)
 ENGAGE_TAKE_S = 4.0           # the stepper must reach full engage this soon after resume (model ~0.4 s + its 1 s ramp)
 MISSION_CFG = dash_run.REPO / "pi_host/calib/mission.json"
+FOLD_POSE = "rescue"               # the open passes through it: it loads no leg (operator, 2026-11-24)
 END_FILE = dash_run.LOG_DIR / "crawl_end_run"
 # The loop modules the brain_diag recorder polls: the dash run's list (dash_run.RunController._prepare).
 DIAG_TYPES = ("ProxMemory", "TofAvoidLoop", "BearingToIntent", "StuckSense", "StuckEscape", "LoadPhaseGait",
@@ -268,15 +269,12 @@ class Session:
         self.inacap = (rc or {}).get("file") if rc and rc.get("ok") else None
         if cfg.slew_us and not self._set_slew_bench(cfg.slew_us):
             return False
-        us = (self.io.bench.call("pose.get", name=self.pose) or {}).get("us")
-        r = self.io.bench.call("pose.set", us=us) if us else None
-        if not r or not r.get("ok"):
-            self.log(f"pose.set {self.pose} refused: {(r or {}).get('error', 'no reply')}")
-            return False
-        self._wait(lambda: bool(self._status().get("pose_move_active")), 1.0 + r.get("eta_ms", 0) / 1000.0, ping=True)
-        if not self._wait(lambda: not self._status().get("pose_move_active"), 30.0, ping=True):
-            self.log("the start pose did not land")
-            return False
+        # From wherever the robot is to the fold first, then to the start pose (operator, 2026-11-24): the fold loads no
+        # leg, so it is the safe way out of an unknown pose -- after a Pi brownout the HAT holds whatever it last had (once
+        # a full splay), and lifting the body straight out of that with every leg at once is the load that browns it out.
+        for name in ([FOLD_POSE] if self.pose != FOLD_POSE else []) + [self.pose]:
+            if not self._bench_pose(name):
+                return False
         m = self.io.ctl.call("mode.set", mode="dev")
         if not m or not m.get("ok"):
             self.log(f"mode dev refused: {(m or {}).get('error', 'no reply')}")
@@ -286,6 +284,18 @@ class Session:
                  + (f", fast current capture {self.inacap}" if self.inacap else ""))
         self.opened = True
         self.set_state("open")
+        return True
+
+    def _bench_pose(self, name: str) -> bool:
+        us = (self.io.bench.call("pose.get", name=name) or {}).get("us")
+        r = self.io.bench.call("pose.set", us=us) if us else None
+        if not r or not r.get("ok"):
+            self.log(f"pose.set {name} refused: {(r or {}).get('error', 'no reply')}")
+            return False
+        self._wait(lambda: bool(self._status().get("pose_move_active")), 1.0 + r.get("eta_ms", 0) / 1000.0, ping=True)
+        if not self._wait(lambda: not self._status().get("pose_move_active"), 30.0, ping=True):
+            self.log(f"the pose '{name}' did not land")
+            return False
         return True
 
     def _set_slew_bench(self, slew: int) -> bool:
