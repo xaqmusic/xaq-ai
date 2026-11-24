@@ -19,7 +19,10 @@ THE ENVELOPE HELD HERE, whatever the laptop does (until benchd carries it, plan 
 - each run is capped at the robot's own limit (60 s, or less in pi_host/calib/mission.json), checked here again;
 - the lease: during a run, no stdin line for LEASE_S freezes the robot and ends the run;
 - the ssh link gone (stdin closed, SIGHUP/SIGTERM): the run ends, then the session stows;
-- a stepper run whose stepper lets go of the legs (engage below 0.99: a tilt hand-back, a selection) is frozen;
+- a stepper run whose stepper does not take the legs within ENGAGE_TAKE_S of resume is frozen (engage_timeout: the
+  stepper engages only from a body it judges standing, its leg model arriving once actuation is on -- the first robot
+  run, 2026-11-24, on a 70 mm box with the toes in the air, never engaged and the rhythm swung the legs meanwhile);
+  once it has them, letting go (engage below 0.99: a tilt hand-back, a selection) is frozen too (engage_drop);
 - tilt past the spec's limit, a bus current held past the spec's limit, a HAT reset, the brain exiting: frozen;
 - a STOP from anyone else (the operator's SPACE or button, benchd itself) ends the run and does NOT move the robot;
 - `touch pi_host/log/crawl_end_run` on the robot ends the running experiment (the operator's file switch);
@@ -50,7 +53,7 @@ from crawl.spec import ROBOT_MAX_S, SpecError, normalise  # noqa: E402
 LEASE_S = 1.0
 MOVE_I_GUARD_A = 1.0          # a stand recall is frozen when the bus current rises this much over its start ...
 MOVE_I_GUARD_N = 3            # ... for this many 0.1 s polls (PROTOCOL.md: a pose move can catch a leg on its cause)
-ENGAGE_GRACE_S = 1.0          # the stepper's engage is read back after the brain gets the legs; then it must hold
+ENGAGE_TAKE_S = 4.0           # the stepper must reach full engage this soon after resume (model ~0.4 s + its 1 s ramp)
 MISSION_CFG = dash_run.REPO / "pi_host/calib/mission.json"
 END_FILE = dash_run.LOG_DIR / "crawl_end_run"
 # The loop modules the brain_diag recorder polls: the dash run's list (dash_run.RunController._prepare).
@@ -399,9 +402,9 @@ class Session:
         sched = list(spec["schedule"])
         hat0 = None
         i_over_since = None
-        eng_checked = False
+        eng_taken = False
         eng_low = 0
-        next_eng = t_res + ENGAGE_GRACE_S
+        next_eng = t_res
         cos_tilt = math.cos(math.radians(spec["tilt_deg"]))
         while True:
             now = self.io.now()
@@ -444,14 +447,24 @@ class Session:
             if spec["walker"] == "stepper" and now >= next_eng:
                 next_eng = now + 0.2
                 d = self.io.brain_call("module_diag", id="pose_sequencer")
-                eng = ((d or {}).get("diag") or {}).get("engage") if (d or {}).get("status") == "ok" else None
+                dg = ((d or {}).get("diag") or {}) if (d or {}).get("status") == "ok" else {}
+                eng = dg.get("engage")
                 if isinstance(eng, (int, float)):
-                    if not eng_checked:
-                        eng_checked = True
-                        exp["engage_readback"] = eng
-                    eng_low = eng_low + 1 if eng < 0.99 else 0
-                    if eng_low >= 2:
-                        return f"engage_drop ({eng:.2f}): the stepper let go of the legs"
+                    exp["engage_readback"] = eng
+                    if not eng_taken:
+                        if eng >= 0.99:
+                            eng_taken = True
+                            exp["engaged_after_s"] = round(t, 2)
+                            self.log(f"the stepper has the legs {t:.2f} s after resume")
+                        elif t >= ENGAGE_TAKE_S:
+                            bear = [b for b in (dg.get("bear") or []) if isinstance(b, (int, float))]
+                            return (f"engage_timeout: the stepper did not take the legs in {ENGAGE_TAKE_S:.0f} s (engage "
+                                    f"{eng:.2f}, phase {dg.get('phase')}, model {dg.get('model')}, toes bearing "
+                                    f"{sum(1 for b in bear if b >= 0.5)}/4); the rhythm had them meanwhile")
+                    else:
+                        eng_low = eng_low + 1 if eng < 0.99 else 0
+                        if eng_low >= 2:
+                            return f"engage_drop ({eng:.2f}): the stepper let go of the legs"
             self.io.sleep(self.poll_s)
 
     def _finish(self, exp: dict, why: str, host, feed, bdiag, moved: bool) -> None:

@@ -129,9 +129,36 @@ def test_the_stepper_letting_go_of_the_legs_ends_the_run(tmp_path, monkeypatch):
     robot, s, events, c = session(tmp_path, monkeypatch)
     s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 30.0}})
     assert drive(s, lambda: s.state == "running")
+    assert drive(s, lambda: any("has the legs" in (e.get("text") or "") for e in events), t=2.0)
     robot.engage = 0.4
     assert drive(s, lambda: ended(events) is not None, t=4.0)
     assert ended(events)["why"].startswith("engage_drop")
+
+
+def test_a_stepper_that_never_takes_the_legs_ends_the_run(tmp_path, monkeypatch):
+    """The first robot run (2026-11-24): on a box, toes in the air, the stepper stayed idle; it is given its take
+    window, not judged at once, and the run ends with the reason."""
+    monkeypatch.setattr(exp_session, "ENGAGE_TAKE_S", 0.6)
+    robot, s, events, c = session(tmp_path, monkeypatch)
+    robot.engage = 0.0
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 30.0}})
+    assert drive(s, lambda: s.state == "running")
+    t_run = time.time()
+    assert drive(s, lambda: ended(events) is not None, t=4.0)
+    assert time.time() - t_run >= 0.5
+    assert ended(events)["why"].startswith("engage_timeout")
+
+
+def test_a_slow_take_inside_the_window_is_not_a_drop(tmp_path, monkeypatch):
+    monkeypatch.setattr(exp_session, "ENGAGE_TAKE_S", 2.0)
+    robot, s, events, c = session(tmp_path, monkeypatch)
+    robot.engage = 0.0
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 1.5}})
+    assert drive(s, lambda: s.state == "running")
+    time.sleep(0.3)
+    robot.engage = 1.0                      # the ramp finishes inside the window
+    assert drive(s, lambda: ended(events) is not None, t=6.0)
+    assert ended(events)["why"] == "deadline"
 
 
 def test_a_stop_from_outside_ends_the_run_and_does_not_move_the_robot(tmp_path, monkeypatch):
