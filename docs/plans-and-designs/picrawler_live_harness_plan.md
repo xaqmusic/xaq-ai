@@ -684,3 +684,42 @@ inspector port, 7400), a watcher (a spec whose `abort` list holds `mark`, then `
 reaching for a floor 70 mm down is itself the first stepper experiment. Then on the floor: the lead's neutrality
 check (§10.5, pads and stand current with the lead lifted against resting), and the two example specs, the operator
 confirming each start.
+
+### 10.9 The gate session on the robot, 2026-11-24: every stop path fired
+
+Deployed `681ba3f7` → `aa0858cb`. The rig: bench supply on a lead from above, the chassis on a 70 mm box, the overhead
+webcam recording. Missions `~/xaq_robot_runs/mission_20261124_121524_gate1` (e01) and `…_121904_gate1b` (e01–e10).
+
+| path | run | how it was fired | ended | end pose |
+|---|---|---|---|---|
+| engage (never taken) | gate1 e01, gate1b e02 | the stepper idle on the box / still in its warm-up | `engage_drop`, then (after the fix) `engage_timeout` | stand |
+| watcher on a real event | gate1b e01 | the supply sagging to 6.30 V | `vbat_dip` | stand |
+| deadline | e03 | 10 s | `deadline` | stand |
+| abort op | e04 | `crawl exp abort` | the abort's text | stand |
+| end file | e05 | `touch pi_host/log/crawl_end_run` on the Pi | `operator end file` | stand |
+| watcher | e06 | `crawl mark` with `mark` in the spec's abort list | `watcher: … mark`; frozen 0.16 s after the mark | stand |
+| engage (let go) | e07 | `set_param pose_sequencer engage 0` on port 7400 | `engage_drop (0.70)` | stand |
+| outside STOP | e08 | benchd's `stop` on 5590 (what the Godot dash's SPACE sends) | `stopped from outside` | **frozen, no move** |
+| lease | e09 | the mission process SIGSTOPped 2.5 s | `lease (1.0 s without a line…)` | stand |
+| link | e10 | the mission `kill -9`ed mid-run | `link lost`, stand landed, then stow; ogma-host service back | stow |
+
+Three things the robot taught, fixed during the session:
+- **The stepper takes the legs only from a body it judges standing**, its leg model arriving ~0.2–0.4 s after resume
+  (`model` is false while STOPPED). The first check read its blend 1 s after resume and called that a drop. Now
+  (`e74fa369`) the stepper has ENGAGE_TAKE_S = 4 s to reach full engage (`engage_timeout` with phase, model and toes
+  bearing otherwise); after that, letting go is `engage_drop`.
+- **`engage_min_tick` 200 is counted in ticks that advance only while the brain actuates**: 4 s of the rhythm walking
+  after every resume. A stepper spec now sets it to 0 (`aa0858cb`); the stepper then has the legs 1.05 s after resume
+  (its own 1 s ramp).
+- **The supply lead has ~1.6 Ω** (fit of the 1 kHz INA capture, V ≈ 8.1 − 1.6·I; the Pi's current, the shunt and the Pi's
+  own supply share it). A 1.1 A burst took the HAT to 6.05 V. The operator: understood and healthy; box runs drop
+  `vbat_dip` from their abort list (a brownout still ends a run as `hat_reset` or a lost link).
+
+On the box the stepper engages only with `engage_min_contacts` 0 (a probe for the box, in the spec, not the config). Its
+toes barely find the floor 70 mm down: pads over 20 counts in 0–8 % of frames, FL never; one landing per 4–5 s run.
+Current on the box: mean 0.18–0.21 A, max ≤ 1.0 A.
+
+Open from the session: `exp_end` reaches the laptop up to ~10 s after the stand (probably `os.sync()` on the SD card;
+the freeze itself is not delayed); the operator's own SPACE and the USR button are not yet fired by a person (the
+same verb was); e10's card was not built (its mission was the one killed; the record is on the Pi). Next: the floor —
+the lead's neutrality check and the two example specs, the operator confirming each start.
