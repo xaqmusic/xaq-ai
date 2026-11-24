@@ -749,3 +749,15 @@ the lead's neutrality check and the two example specs, the operator confirming e
   4 shift_blocked, 3 edge_stuck, 4 hangs, 7 sags (rear right 15–21 mm, front left to 24 mm), one 5 s no_landing on the
   rear right; **no freeze** (cf. blocks1). Its odometry claims 0.28 m, the webcam ~0.1 m: legs against the block, not
   the body advancing. Deadline, stand. Mission `…_132907_floor3`.
+- floor3 e02 (repeat 1): the same pattern — the sheet's ledge crossed, block 2's face at ~35 s (placed ~5 cm further
+  back), worked without crossing; 27 landings, 6 obstacle hits, 4 shift_blocked, 3 retreats, sag to 34 mm, current
+  max 1.49 A; deadline, stand.
+- floor3 e03 (repeat 2): at 50 s a leg jammed at the face (2.3 A, then ~1.7 A held for a second); the lead's sag held
+  the HAT at ~6.0 V and **benchd's low-battery rule** stopped the run ("stopped from outside: low battery"). Then
+  benchd's `rescue()` — STOP latched, then **a fold to the rescue pose, even in a brain mode** — dragged the jammed leg
+  (2.27 A, at_limit ch 9); the session's stand recall overlapped it and its move guard froze. **Two design gaps**: (1)
+  the operator's design is stand as the in-run rescue and the fold only for storage and start-up, but benchd's rescue
+  folds in every mode; proposed: in a brain mode a benchd rescue only freezes and the session recalls stand under its
+  move guard (a benchd rebuild + service restart, the operator's). (2) A freeze from outside holds whatever the servos
+  were doing, a stall included; it eased on its own here, but an unload path that does not drag the leg across the
+  block is needed. Also: VBAT_LIMP_V/sustain are battery rules and trip on the bench lead's sag under a stall.
