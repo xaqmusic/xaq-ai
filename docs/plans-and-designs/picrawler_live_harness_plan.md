@@ -763,7 +763,9 @@ the lead's neutrality check and the two example specs, the operator confirming e
   block is needed. Also: VBAT_LIMP_V/sustain are battery rules and trip on the bench lead's sag under a stall.
 - floor4 r3 (repeat 3; 3 × 2200 µF on the HAT supply upstream of the shunt, supply ~8.2 V idle, the Pi on its own
   supply, webcam re-seated): the same pattern — the ledge crossed, block 2's face at ~24 s, worked for 35 s; the
-  front-right toe reaches onto the block's top, the body never follows; 26 landings, 7 obstacle hits, 6 retreats,
+  front-right toe reaches onto the block's top, the body never follows (**the operator, watching: once the front left
+  found the top of the block, the front right stepped onto it confidently** — two front toes up, the body not yet;
+  the stepper's own landing heights scatter −54…+32 mm even on the 4 mm sheet, too noisy to show it); 26 landings, 7 obstacle hits, 6 retreats,
   2 shift_blocked, sag to 22 mm, current max 1.40 A; deadline, stand. **The lead now fits at 0.56–0.62 Ω** (1 kHz INA
   capture, open and run agree; 1.6 Ω this morning with the Pi sharing it), the HAT's minimum 7.27 V in the run.
 - **The block runs so far (4, same spec):** every one reaches the face (20–35 s after resume, by placement) and none
