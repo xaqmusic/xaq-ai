@@ -85,7 +85,7 @@ def test_spec_caps_and_defaults():
     assert ["pose_sequencer", "engage_min_tick", 0.0] in sp["params"]
     for k, v in (("engage_stance", 1.0), ("engage_ramp_ticks", 1.0), ("engage_min_contacts", 0.0)):
         assert ["pose_sequencer", k, v] in sp["params"]
-    for bad in ({"config": "x.json", "duration_s": 61}, {"config": "x.json", "hypothesis": "h"},
+    for bad in ({"config": "x.json", "duration_s": 121}, {"config": "x.json", "hypothesis": "h"},
                 {"config": "x.json", "schedule": [[5, "pose_sequencer", "engage", 0]]},
                 {"config": "x.json", "params": [["pose_sequencer", "engage", 0.0]]}, {"config": "x"}):
         with pytest.raises(SpecError):
