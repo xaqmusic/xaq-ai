@@ -591,8 +591,13 @@ and how many experiments fit between resets.
   ("contact reporting is not free": an instrument that changes the physics shows only in this kind of check).
 - **The webcam over the zone,** recorded by the tap on the laptop clock and mapped to the Pi's. It shows what the
   robot's camera cannot: the legs, the body against the block, the line. A marker on the robot's back gives a
-  position track, so "did it cross the block" and "did it leave the zone" are numbers. The laptop has `/dev/video0`
-  and `/dev/video1` but neither OpenCV nor ffmpeg; capture and tracking need one of them installed in the venv.
+  position track, so "did it cross the block" and "did it leave the zone" are numbers. **Built 2026-11-24**
+  (`crawl/zone.py`, below §10.8): a Logitech (`/dev/v4l/by-id/usb-046d_0825_*`) looking straight down on the robot and
+  blocks 2 and 3; `/dev/video0` is the laptop's own camera and is never picked. The marker and the track are not built.
+- **The rig as set up on 2026-11-24:** the bench supply on a long lead hanging from above; **no suspension**. For the
+  first session the chassis rests on a 70 mm box, so the legs swing free of the box and the toes' reach to the floor
+  can be tested; the operator changes the box as needed. The box does the suspension's job for the abort-path tests
+  (a robot that cannot walk off cannot fall), and it is not neutral either: the robot is not carried by its legs.
 - **Resets.** The stepper is slow, so several experiments can run from where the last one ended. When a reset is
   needed (out of the zone, fallen, the next spec needs the start mark), the harness asks the operator by
   notification and waits STOPPED in `stand`.
@@ -658,11 +663,24 @@ Two watchers come with it, both tested by replaying blocks1:
 the block ~15 cm ahead.
 
 **Not built (robot side):** the benchd session grant, deadline and lease (the same rules, in benchd); the USR button as
-STOP for every run; the dash's `p`; the webcam in the tap (needs OpenCV or ffmpeg on the laptop; asked).
+STOP for every run; the dash's `p`. The webcam's position track (the marker).
 
-**The first session (the stage 1 gate, supervised):** robot on the bench supply, held by the slack suspension, feet
-just off the floor. `crawl tap`, then `crawl mission`, then one experiment per abort path, each ending in `stand`:
+**The webcam in the tap (built 2026-11-24, `crawl/zone.py`; OpenCV 5.1 headless in the venv).** `crawl tap` opens the
+zone camera by default (`--zone auto|off|DEVICE`, `$CRAWL_ZONE_CAM`): 1280x720 MJPG, a frame every 0.1 s into a 120 s
+ring (about 7.5 fps in room light, where the camera itself runs at 15), 1 frame a second to `zone/`, every frame inside
+a record window. A mission opens the window from 2 s before each experiment to 25 s past its duration; a burst alert
+opens one 3 s either side. The card gets `zone/sheet.jpg` (12 frames over the run, each stamped with its time from
+resume: one image a model reads), `zone/clip.mp4`, and the overhead frames at start, each alert, stop and end. `zone_dead`
+(an alert, in the default abort list) fires once the camera has been silent 2 s, `zone_back` when it returns; a
+mission refuses to start an experiment while a configured zone camera is more than 1 s old. `crawl zone` prints the
+latest frame's path (or reads one straight from the device when no tap is running). Checked on the real camera
+through the real tap: a 6 s window gave 44 frames, the sheet and the mp4 (no robot connected).
+
+**The first session (the stage 1 gate, supervised):** robot on the bench supply, the chassis on the 70 mm box (no
+suspension, §10.5), the webcam recording. `crawl tap`, then `crawl mission`, then one experiment per abort path, each ending in `stand`:
 deadline, lease (stop the mission's alive loop), `crawl exp abort`, the end file, the operator's SPACE/button (expect a
 freeze and no move), `engage` (the spec refuses a hand-over, so `set_param pose_sequencer engage 0` straight to ogma_host's
-inspector port, 7400), a watcher (a spec whose `abort` list holds `mark`, then `crawl mark`), and the link (kill the mission: expect stand, then stow). Then on the floor: the suspension
-neutrality check (§10.5), and the two example specs, the operator confirming each start.
+inspector port, 7400), a watcher (a spec whose `abort` list holds `mark`, then `crawl mark`), and the link (kill the mission: expect stand, then stow). On the box, the stepper's toes
+reaching for a floor 70 mm down is itself the first stepper experiment. Then on the floor: the lead's neutrality
+check (§10.5, pads and stand current with the lead lifted against resting), and the two example specs, the operator
+confirming each start.

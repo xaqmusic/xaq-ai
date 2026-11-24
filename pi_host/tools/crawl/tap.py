@@ -14,6 +14,10 @@ Sources, each on its own thread:
                                                                   control thread (plan §3).  Follows each new dash run.
   lite    ogma_host 7401, the EPMs' diag_lite at --lite-hz     -> lite.jsonl, the brain's own surprise
   host    ogma_host 7400 host_sensors, 1 Hz                    -> host.jsonl, cam_dead
+  zone    the laptop's overhead webcam (--zone, crawl/zone.py)  -> zone/*.jpg at 1 Hz, every frame (10 fps) inside a
+                                                                  record window (an experiment; 3 s either side of a
+                                                                  burst alert); zone_dead.  A harness instrument only:
+                                                                  nothing of it reaches the robot
 The session directory gets events.jsonl (every event), events.log (alerts and context line by line, a digest of the
 counts every 10 s; what `crawl events --follow` and the Monitor tool read) and meta.json.  The .jsonl files are
 gzipped when the tap exits.
@@ -45,6 +49,7 @@ import zmq
 
 from . import wire
 from .events import BURST, Event, Watchers
+from .zone import ZONE_DEAD_S, ZoneCam, find_device
 
 QUERY_PORT = 5650
 RING_S = 600.0            # rows kept in memory per source
@@ -127,7 +132,8 @@ class JsonLineClient:
 
 class Tap:
     def __init__(self, host: str, out_root: Path, diag: str = "ssh", lite_hz: float = 10.0,
-                 query_port: int = QUERY_PORT, ports: Optional[dict] = None, label: str = ""):
+                 query_port: int = QUERY_PORT, ports: Optional[dict] = None, label: str = "",
+                 zone: Optional[str] = None, zone_opener=None):
         self.host = host
         self.ports = dict(wire.PORTS, **(ports or {}))
         self.diag_mode, self.lite_hz, self.query_port = diag, lite_hz, query_port
@@ -162,8 +168,10 @@ class Tap:
         self.log = open(self.dir / "events.log", "w", buffering=1)
         self.vbin = open(self.dir / "video.bin", "wb")
         self.threads = []
+        self.zone = ZoneCam(zone, self.dir, to_pi=self.to_pi, opener=zone_opener) if zone else None
+        self.zone_dead = False
         self._meta({"started": time.strftime("%Y-%m-%d %H:%M:%S"), "host": host, "ports": self.ports,
-                    "diag": diag, "lite_hz": lite_hz, "commit": _git_commit()})
+                    "diag": diag, "lite_hz": lite_hz, "commit": _git_commit(), "zone": zone})
 
     # ---- bookkeeping --------------------------------------------------------------------------------------------
     def _meta(self, extra: dict):
@@ -200,6 +208,8 @@ class Tap:
             if e.name in BURST:
                 self.burst_until_rt = max(self.burst_until_rt, now_ms() + BURST_MS)
                 self._flush_video_window(e.t_ms)
+                if self.zone is not None:
+                    self.zone.record(BURST_MS / 1000.0, back_s=BURST_MS / 1000.0)
 
     def _digest(self):
         rt = now_ms()
@@ -431,10 +441,24 @@ class Tap:
                 pn = self.pi_now()
                 if pn is not None:
                     self.emit(self.watchers.clock(pn))
+                self._zone_watch(pn)
                 self._digest()
                 for f in self.files.values():
                     f.flush()
                 self.vbin.flush()
+
+    def _zone_watch(self, pn: Optional[float]):
+        """zone_dead once the overhead camera, having delivered, is silent ZONE_DEAD_S; zone_back when it returns."""
+        if self.zone is None or self.zone.last_rt is None:
+            return
+        age = (now_ms() - self.zone.last_rt) / 1000.0
+        if age > ZONE_DEAD_S and not self.zone_dead:
+            self.zone_dead = True
+            self.emit([Event(pn or 0.0, "zone_dead", "zone", values={"age_s": round(age, 2),
+                                                                    "error": self.zone.last_error})])
+        elif age <= ZONE_DEAD_S and self.zone_dead:
+            self.zone_dead = False
+            self.emit([Event(pn or 0.0, "zone_back", "zone", values={"age_s": round(age, 2)})])
 
     # ---- queries ------------------------------------------------------------------------------------------------
     def _query_loop(self):
@@ -467,7 +491,8 @@ class Tap:
                         "age_s": {k: round((rt - v) / 1000, 2) for k, v in self.last_rt.items()},
                         "pi_now_s": None if self.pi_now() is None else round(self.pi_now() / 1000, 2),
                         "offset_ms": self.offset, "diag_dir": self.diag_dir,
-                        "lite": sorted(self.lite_subs.values()), "events": len(self.events)}
+                        "lite": sorted(self.lite_subs.values()), "events": len(self.events),
+                        "zone": None if self.zone is None else self.zone.status()}
             if verb == "now":
                 return {"ok": True, **self._now()}
             if verb == "window":
@@ -482,6 +507,15 @@ class Tap:
                 return self._cam(req)
         if verb == "mark":
             return self._mark(str(req.get("text", ""))[:200])
+        if verb in ("zone", "zone_record", "zone_clip"):
+            if self.zone is None:
+                return {"ok": False, "error": "no zone camera (crawl tap --zone DEVICE)"}
+            if verb == "zone":
+                return self.zone.near(t_ms=req.get("t_ms"), rt=req.get("rt"))
+            if verb == "zone_record":
+                return self.zone.record(float(req.get("seconds", 60.0)), back_s=float(req.get("back_s", 2.0)))
+            return self.zone.clip(float(req["t0"]), float(req["t1"]), Path(req["out_dir"]),
+                                  clock=req.get("clock", "t_ms"), label=str(req.get("label", "")))
         return {"ok": False, "error": f"unknown verb {verb!r}"}
 
     def _latest(self, src: str):
@@ -515,6 +549,8 @@ class Tap:
         if h and isinstance(h.get("camera"), dict):
             out["camera"] = {k: h["camera"].get(k) for k in ("up", "fps", "dropped", "mean_level")}
         out["video_age_s"] = round((rt - self.last_rt["video"]) / 1000, 2) if "video" in self.last_rt else None
+        if self.zone is not None:
+            out["zone"] = self.zone.status()
         out["recent_alerts"] = [e.line() for e in list(self.events) if e.level == "alert"][-5:]
         return out
 
@@ -587,11 +623,16 @@ class Tap:
             th = threading.Thread(target=fn, name=fn.__name__, daemon=True)
             th.start()
             self.threads.append(th)
+        if self.zone is not None:
+            self.zone.start()
         with self.lk:
-            self.emit([Event(0.0, "tap", "tap", values={"dir": str(self.dir), "host": self.host})])
+            self.emit([Event(0.0, "tap", "tap", values={"dir": str(self.dir), "host": self.host,
+                                                        "zone": None if self.zone is None else self.zone.device})])
 
     def stop(self):
         self.run.clear()
+        if self.zone is not None:
+            self.zone.stop()
         p = getattr(self, "_diag_proc", None)
         if p is not None:
             p.kill()
@@ -628,14 +669,20 @@ def main(argv: list) -> int:
     ap.add_argument("--diag", choices=("ssh", "off"), default="ssh")
     ap.add_argument("--lite-hz", type=float, default=10.0)
     ap.add_argument("--query-port", type=int, default=QUERY_PORT)
+    ap.add_argument("--zone", default="auto",
+                    help="the overhead webcam: a device path or index, 'off', or 'auto' ($CRAWL_ZONE_CAM, else the "
+                         "first Logitech by id)")
     a = ap.parse_args(argv)
-    tap = Tap(a.host, Path(a.out), diag=a.diag, lite_hz=a.lite_hz, query_port=a.query_port, label=a.label)
+    zone = find_device(a.zone)
+    tap = Tap(a.host, Path(a.out), diag=a.diag, lite_hz=a.lite_hz, query_port=a.query_port, label=a.label,
+              zone=zone)
     done = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: done.set())
     signal.signal(signal.SIGTERM, lambda *_: done.set())
     tap.start()
     print(f"crawl tap: recording to {tap.dir}  (queries on 127.0.0.1:{a.query_port}; Ctrl-C to stop)", flush=True)
     print(f"crawl tap: live events in {tap.dir / 'events.log'}", flush=True)
+    print(f"crawl tap: zone camera {zone or 'off'}", flush=True)
     done.wait()
     tap.stop()
     print(f"crawl tap: stopped; record in {tap.dir}", flush=True)

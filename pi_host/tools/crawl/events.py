@@ -31,9 +31,9 @@ DEFAULT_POLICY = {
 # those buries the jam.  Alerts and context stream line by line; counts go to events.jsonl and a digest line every
 # 10 s.  Everything is in events.jsonl whatever its level.
 ALERT = {"stall_on", "stall_shadow", "at_limit", "sag", "no_landing", "hat_reset", "vbat_dip", "gap", "cam_dead",
-         "clamped", "cmd_frozen"}
+         "clamped", "cmd_frozen", "zone_dead"}
 CONTEXT = {"stall_off", "stopped", "resumed", "mode", "walker", "engage", "cam_back", "mark", "tap", "heartbeat",
-           "cmd_thawed", "exp"}
+           "cmd_thawed", "exp", "zone_back"}
 # The alerts around which the tap keeps every video frame (3 s either side).  Not `gap`, `vbat_dip` or `clamped`: in the
 # first live run (2026-11-23, blocks1) a phantom bench gap every 0.2 s kept the burst open for the whole run (276 MB).
 BURST = {"stall_on", "stall_shadow", "sag", "no_landing", "at_limit", "hat_reset", "cam_dead", "cmd_frozen"}

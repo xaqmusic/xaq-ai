@@ -23,7 +23,7 @@ digesters do not read it (plan §2).
 from __future__ import annotations
 
 ROBOT_MAX_S = 60.0           # the robot's own cap; pi_host/calib/mission.json {"max_run_s": N} may only lower it
-DEFAULT_ABORT = ["cmd_frozen", "stall_on", "at_limit", "hat_reset", "vbat_dip", "gap"]
+DEFAULT_ABORT = ["cmd_frozen", "stall_on", "at_limit", "hat_reset", "vbat_dip", "gap", "zone_dead"]
 STEPPER_ID = "pose_sequencer"
 KEYS = {"id", "config", "walker", "duration_s", "pose", "params", "schedule", "end", "tilt_deg", "i_stop_a",
         "i_stop_s", "abort", "scene", "note"}

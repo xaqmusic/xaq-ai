@@ -58,6 +58,10 @@ def watch_proof(ask=tap_ask, text: str = "preflight", timeout_s: float = 2.0) ->
     age = (st.get("age_s") or {}).get("state")
     if age is None or age > 1.0:
         return False, f"the tap's state feed is {age} s old"
+    zone = st.get("zone")
+    if zone is not None and (zone.get("age_s") is None or zone["age_s"] > 1.0):
+        return False, f"the tap has a zone camera and it is silent ({zone.get('age_s')} s; {zone.get('last_error')})"
+    zone_note = "no zone camera" if zone is None else f"zone camera {zone['age_s']} s old"
     tag = f"{text} {time.time():.3f}"
     m = ask({"verb": "mark", "text": tag})
     if not m or not m.get("ok"):
@@ -66,7 +70,7 @@ def watch_proof(ask=tap_ask, text: str = "preflight", timeout_s: float = 2.0) ->
     while time.time() < t_end:
         ev = ask({"verb": "events", "last": 20, "levels": ["context"]}) or {}
         if any(e.get("name") == "mark" and (e.get("values") or {}).get("text") == tag for e in ev.get("events", [])):
-            return True, f"mark echoed; state feed {age} s old"
+            return True, f"mark echoed; state feed {age} s old; {zone_note}"
         time.sleep(0.1)
     return False, "the mark did not come back on the tap's stream"
 
@@ -233,6 +237,8 @@ class Mission:
             (d / "hypothesis.md").write_text(hypothesis)
         st = tap_ask({"verb": "status"}, self.tap_port) or {}
         self.tap_dir = st.get("dir")
+        if st.get("zone") is not None:     # every overhead frame from 2 s before the run to well after the stand
+            tap_ask({"verb": "zone_record", "seconds": spec["duration_s"] + 25.0, "back_s": 2.0}, self.tap_port)
         self.cur = {"id": spec["id"], "spec": spec, "dir": str(d), "t_sent": time.time(), "preflight": why,
                     "tap_dir": self.tap_dir}
         if not self.send({"op": "run", "spec": spec}):

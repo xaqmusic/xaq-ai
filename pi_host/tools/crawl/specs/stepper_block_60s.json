@@ -3,6 +3,6 @@
  "walker": "stepper",
  "duration_s": 60,
  "scene": "the cardboard blocks, their near face 15 cm ahead of the front toes, robot square to them",
- "abort": ["cmd_frozen", "at_limit", "hat_reset", "vbat_dip", "gap"],
+ "abort": ["cmd_frozen", "at_limit", "hat_reset", "vbat_dip", "gap", "zone_dead"],
  "note": "the block in the window (the simulator reaches a 35 mm block 0.3 m ahead within the minute and does not cross it); stall_on is left to note so the jam is seen, the freeze still ends the run"
 }

@@ -125,6 +125,23 @@ def build_card(exp_dir: Path, spec: dict, end: dict, tap: Optional[Callable[[dic
         card["frames"] = frames
         if not frames:
             card["frames_note"] = "no camera frame near these times in the tap (camera off or the tap's 30 s video ring passed)"
+        zst = (tap({"verb": "status"}) or {}).get("zone")
+        if zst is not None:
+            zdir = exp_dir / "zone"
+            z = tap({"verb": "zone_clip", "t0": t_res - 1000.0, "t1": (t_end or t_stop or t_res) + 1000.0,
+                     "out_dir": str(zdir), "clock": "t_ms", "label": str(spec.get("id") or "")}) or {}
+            card["zone"] = {k: z.get(k) for k in ("ok", "error", "frames", "fps_eff", "sheet", "sheet_times_s", "mp4")}
+            zf = []
+            for label, t in want:
+                if t is None:
+                    continue
+                r = tap({"verb": "zone", "t_ms": t})
+                if r and r.get("ok") and abs((r.get("t_ms") or 0) - t) < 1500.0:
+                    dst = zdir / f"{label}_{int(t)}.jpg"
+                    zdir.mkdir(exist_ok=True)
+                    shutil.copyfile(r["path"], dst)
+                    zf.append({"label": label, "t_ms": t, "frame_t_ms": r.get("t_ms"), "path": str(dst)})
+            card["zone"]["frames_at"] = zf
     (exp_dir / "card.json").write_text(json.dumps(card, indent=1, default=str))
     (exp_dir / "card.md").write_text(render(card))
     return exp_dir / "card.md"
@@ -173,5 +190,15 @@ def render(c: dict) -> str:
         L += [f"- {f['label']} at t={f['t_ms'] / 1000.0:.2f} s: `{f['path']}`" for f in c["frames"]]
     elif c.get("frames_note"):
         L += ["", f"Frames: {c['frames_note']}"]
+    z = c.get("zone")
+    if z:
+        L += ["", "## The overhead webcam (the test zone; a harness instrument, not a brain input)", ""]
+        if z.get("ok"):
+            L.append(f"- contact sheet ({len(z.get('sheet_times_s') or [])} frames at +{z.get('sheet_times_s')} s from "
+                     f"resume): `{z.get('sheet')}`")
+            L.append(f"- {z.get('frames')} frames at {z.get('fps_eff')} fps" + (f"; video `{z['mp4']}`" if z.get("mp4") else ""))
+        else:
+            L.append(f"- ⚠ no overhead frames: {z.get('error')}")
+        L += [f"- {f['label']} at t={f['t_ms'] / 1000.0:.2f} s: `{f['path']}`" for f in z.get("frames_at") or []]
     L += ["", "Not measured yet: distance and heading over ground (needs the webcam track); the stepper's odometry above is its own estimate."]
     return "\n".join(L) + "\n"

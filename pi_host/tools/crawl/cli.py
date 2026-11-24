@@ -11,6 +11,8 @@
                                          Never filter it through a shell pipe (see follow())
     crawl cam [--at MS] [--brain] [--scale K]
                                          the camera frame nearest a Pi-clock time (default: the latest) as a PNG
+    crawl zone [--at MS] [--device D]    the overhead webcam's frame nearest a Pi-clock time (default: the latest) as a
+                                         JPEG path; with no tap running, one frame straight from the device
     crawl mark TEXT                      a label in benchd's record and the session's
     crawl replay DASHRUN_DIR [--events]  the watchers over a recorded dash run (no tap needed)
 
@@ -240,6 +242,23 @@ def main(argv: list) -> int:
         if a.at is not None:
             req["t_ms"] = a.at
         print(json.dumps(_need(ask(req)), indent=1))
+        return 0
+    if cmd == "zone":
+        ap = argparse.ArgumentParser(prog="crawl zone")
+        ap.add_argument("--at", type=float, help="Pi-clock ms (default: the latest frame)")
+        ap.add_argument("--device", default="auto", help="with no tap running: the device to read (default auto)")
+        a = ap.parse_args(rest)
+        rep = ask({"verb": "zone", **({"t_ms": a.at} if a.at is not None else {})}, timeout_ms=1500)
+        if rep is not None:
+            print(json.dumps(_need(rep), indent=1))
+            return 0
+        from .zone import find_device, snapshot
+        dev = find_device(a.device)
+        if dev is None:
+            print("crawl zone: no tap answering and no zone camera found (--device)", file=sys.stderr)
+            return 1
+        out = Path("~/xaq_robot_runs/zone_snaps").expanduser() / f"zone_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
+        print(json.dumps({"ok": True, "path": str(snapshot(dev, out)), "device": dev, "tap": False}, indent=1))
         return 0
     if cmd == "mark":
         if not rest:
