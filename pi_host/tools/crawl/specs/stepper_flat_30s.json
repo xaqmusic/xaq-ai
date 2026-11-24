@@ -3,5 +3,12 @@
  "walker": "stepper",
  "duration_s": 30,
  "scene": "flat floor, the zone clear 0.5 m ahead",
- "note": "the baseline: the stepper from stand on flat ground (the simulator: first landing ~6 s, ~0.25 m in 30 s)"
+ "note": "the baseline: the stepper from stand on flat ground (the simulator: first landing ~6 s, ~0.25 m in 30 s); vbat_dip is not an abort on the bench supply (the lead's sag under a stall is understood, operator 2026-11-24); a brownout still ends a run as hat_reset or a lost link.",
+ "abort": [
+  "cmd_frozen",
+  "at_limit",
+  "hat_reset",
+  "gap",
+  "zone_dead"
+ ]
 }
