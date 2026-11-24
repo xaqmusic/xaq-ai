@@ -5,7 +5,7 @@ Pure Python, no numpy or zmq: the robot's exp_session imports it with the system
     {
       "config":     "<file in the launcher's allowlist>",         required
       "walker":     "stepper" | "rhythm",                         default stepper: the stepper owns the legs from tick 0
-      "duration_s": 30,                                           1 .. the robot's cap (60 unless pi_host/calib/mission.json says less)
+      "duration_s": 30,                                           1 .. the robot's cap (120 unless pi_host/calib/mission.json says less)
       "pose":       "stand",                                      the start pose and the pose the run returns to
       "params":     [["pose_sequencer", "tempo", 1.0], ...],      set while STOPPED, before the brain gets the legs
       "schedule":   [[20.0, "pose_sequencer", "tempo", 2.0], ...],sent at t seconds after the brain got the legs
@@ -22,7 +22,7 @@ digesters do not read it (plan §2).
 """
 from __future__ import annotations
 
-ROBOT_MAX_S = 60.0           # the robot's own cap; pi_host/calib/mission.json {"max_run_s": N} may only lower it
+ROBOT_MAX_S = 120.0          # the robot's own cap; pi_host/calib/mission.json {"max_run_s": N} may only lower it.  60 -> 120 s by the operator, 2026-11-24 (the stepper crossed block 2 over two 60 s runs; one run tests it whole)
 DEFAULT_ABORT = ["cmd_frozen", "stall_on", "at_limit", "hat_reset", "vbat_dip", "gap", "zone_dead"]
 STEPPER_ID = "pose_sequencer"
 KEYS = {"id", "config", "walker", "duration_s", "pose", "params", "schedule", "end", "tilt_deg", "i_stop_a",
