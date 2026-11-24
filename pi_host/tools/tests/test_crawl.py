@@ -218,7 +218,7 @@ def test_at_limit_clamped_vbat():
     names = [e.name for e in ev]
     assert names.count("at_limit") == 1 and names.count("clamped") == 1
     assert next(e for e in ev if e.name == "clamped").values["channels"] == [0, 2]
-    ev = w.on_bench(dict(f, t_mono_ms=2000, seq=7, vbat=6.4))
+    ev = w.on_bench(dict(f, t_mono_ms=600, seq=7, vbat=6.4))
     assert [e.name for e in ev] == ["vbat_dip"]
 
 
@@ -357,3 +357,59 @@ def test_tap_records_what_it_is_sent(tmp_path):
     assert len(rows) == 100 and all("rt" in r and "t_ms" in r for r in rows)
     meta = json.loads((tap.dir / "meta.json").read_text())
     assert meta["counts"]["state"] == 100
+
+
+# ---- fixes from the first live run (blocks1, 2026-11-23) ----------------------------------------------------------
+def test_bench_loss_is_judged_by_time_not_seq():
+    w = Watchers()
+    ev = []
+    for k, (seq, t) in enumerate([(1, 0), (3, 100), (5, 200), (6, 300)]):     # status polls skip seqs: no loss
+        ev += w.on_bench({"t_mono_ms": t, "seq": seq, "vbat": 7.5, "servos": []})
+    assert ev == []
+    ev = w.on_bench({"t_mono_ms": 800, "seq": 7, "vbat": 7.5, "servos": []})  # 500 ms of silence: a loss
+    assert [e.name for e in ev] == ["gap"] and ev[0].values["silent_ms"] == 500
+
+
+def test_vbat_warns_near_the_limit_with_hysteresis():
+    w = Watchers()
+    vs = [7.5, 6.55, 6.44, 6.5, 6.43, 6.65, 6.75, 6.42]
+    names = [e.name for k, v in enumerate(vs) for e in w.on_bench({"t_mono_ms": 100 * k, "vbat": v, "servos": []})]
+    assert names == ["vbat_dip", "vbat_dip"]                                    # 6.44, then re-armed above 6.7 -> 6.42
+
+
+def test_stall_median_relearns_when_the_legs_change_hands():
+    w = Watchers(stepper_params={"stall_ratio": 5.0})
+    w.on_diag({"t": 0.0, "mods": {"pose_sequencer": _ps(engage=0.0)}})
+    for r in _feed(400, 1.0):                                                   # the walker's strained current
+        w.on_state(r)
+    assert w.stall.med > 0.9
+    w.on_diag({"t": 9.0, "mods": {"pose_sequencer": _ps(engage=1.0)}})          # the stepper takes the legs
+    assert w.stall.n == 0 and w.stall.med == 0.0
+    ev = []
+    for r in _feed(300, 0.25, t0=10000, seq0=400) + _feed(40, 2.0, t0=16000, seq0=700):
+        ev += w.on_state(r)
+    assert [e.name for e in ev if e.name == "stall_on"] == ["stall_on"]         # 2 A > 5 x ~0.26 A; 5 x 1 A before
+
+
+def test_bursts_skip_gaps_and_supply_events():
+    from crawl.events import BURST
+    assert "stall_on" in BURST and "sag" in BURST
+    assert not {"gap", "vbat_dip", "clamped"} & BURST
+
+
+def test_follow_filters_digests_itself_and_streams_without_a_pipe(tmp_path, monkeypatch, capsys):
+    from crawl import cli
+    log = tmp_path / "events.log"
+    log.write_text("t=1.00s tap dir=x\nt=2.00s digest 10s: surprise 1\nt=3.00s sag leg[sim fl = phys FR] mm=20\n")
+    calls = {"n": 0}
+
+    def fake_ask(req, port=0, timeout_ms=0):
+        calls["n"] += 1
+        return {"ok": True, "dir": str(tmp_path)} if calls["n"] == 1 else None   # the tap "stops" after the backlog
+    monkeypatch.setattr(cli, "ask", fake_ask)
+    monkeypatch.setattr(cli.time, "sleep", lambda s: None)
+    t = [0.0]
+    monkeypatch.setattr(cli.time, "time", lambda: t.__setitem__(0, t[0] + 1.0) or t[0])
+    assert cli.follow(backlog=10, digests=False) == 3
+    out = capsys.readouterr().out
+    assert "sag" in out and "tap dir" in out and "digest" not in out

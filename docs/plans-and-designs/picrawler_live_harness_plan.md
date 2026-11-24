@@ -375,10 +375,59 @@ what they saw.
   otherwise), `cam_up` in `host_cost`, `CameraCapture::frames()` read under its lock; the dash's preflight warns
   (not blocking) when the senses service's camera delivers no frames. Syntax-checked here; needs a build on the
   robot.
-- **Left for the gate:** one full dash run over blocks with the tap attached (no unexplained gap, the stall watcher
-  against the shadow count live, the frame at a `stall_on` showing the leg and block), the tick time with the tap
-  attached (`host_cost` against a run without it), and the operator's comparison of live annotations with what they
-  saw.
+- **First live run, `blocks1` (2026-11-23 night, `__ths`, 947 s, battery):** started from the harness through
+  `dash_run.RunController` on the Pi (the USR button's path: the last dash run, its preflight, countdown and guards);
+  rhythm walker 142 s (headed under a table, moved by hand), then the legs handed to the stepper by the harness
+  (`pose_sequencer.engage` 1 through the inspector's `set_param`, marked, read back), 788 s at a cardboard packing
+  segment fixed on a cardboard sheet; ended for a low battery. Records: `~/xaq_robot_runs/live_20261123_182613_blocks1`
+  and `pi_log_20261123c/dashrun_20261123_232928`.
+  - **Completeness: passes.** The live events equal the replay of the dash's own record for every type both see; the
+    diag tail lost 3 of 4 669 rows at the switch to the new run. The 4 584 "missing" bench frames were phantom:
+    benchd numbers its `status` replies with the frame counter and the run controller polls it (9.6 Hz received, no
+    interval over 150 ms). Bench loss is now judged by the frame's own clock.
+  - **Stall watcher against the shadow count: 1 of 3 live; 3 of 3 after a fix.** The watcher's median had learned over
+    the walker's strained minutes (1.05 A) and was 0.34 A fifty seconds after the hand-over, against the stepper's
+    0.24 A, so two stalls peaking near 1.5 A crossed the stepper's threshold (1.22 A) and not the watcher's (1.70 A).
+    The median now relearns when the legs change hands; the replay matches all three, the watcher 169–232 ms ahead of
+    the diag. Both earlier runs still match.
+  - **The camera at a stall cannot show the leg.** The camera looks forward and the legs are out of its view; the
+    gate item "the frame shows the leg and the block" was wrong for this mount. What the frame gives is where the
+    robot is (the wall, the cardboard sheet, a block edge), and the 32x32 the brain sees barely carries the block.
+  - **Tick time: confounded.** `host_cost` median 8.5 % of budget against 6.2–6.3 % in the two earlier `__2w__fc20__lts`
+    runs, no overruns, a lower worst case; but the camera delivered frames in this run and in neither earlier one, so
+    the tap's eight lite subscriptions and the camera are not separated. One run with the camera and without the tap
+    separates them.
+  - **Other fixes:** video bursts only around jam-type alerts (a phantom gap every 0.2 s had kept the burst open, 276 MB);
+    `vbat_dip` under 6.45 V with re-arming above 6.7 V (6.6 V fired 32 times: the pack sags there on every strained
+    stride). 21 tests now.
+  - **What the run showed (n = 1, hypotheses):** servo current under the rhythm walker median 0.99 A, over 2 A 15 %
+    of the time (one HAT reset 11 s in; the pack at 6.4–6.6 V), under the stepper median 0.31 A, over 2 A 0.1 % (the
+    pack back to 7.7 V); the stretches differ (rug and a table versus the blocks). `sag` fired 76 times and
+    `no_landing` 7 in 788 s of stepping, so their proposed STOP policies (§5.2) would have frozen the robot about every
+    10 s: the stage 1 defaults need revising.
+  - **The operator's account, and what it corrected.** The stepper cleared the blocks and, having no turning reflex,
+    walked straight into the wall; a front leg stepping into it is the likely cause of the 665 s stall (the body
+    pushing for 0.8 s at up to 2 A with one pad reading, released when the leg lifted). Read without that context, the
+    stall looked like the simulator's "support that is not there" pattern; with it, it is a wall contact. The frames
+    at 661 s and 665 s do show the wall close (a baseboard filling the frame); I read them as "at the blocks", having
+    been told the robot had been placed there. Then the operator placed it before the blocks again, and saw what looked
+    like a brownout leaving the servos in a bad state. **The record shows no second HAT reset** (the count stays 1, A4
+    never shows the reset reading, the outputs equal the commands): from 1146 s to 1188 s **the stepper froze**. All
+    twelve commands exactly constant while the brain ticked at 50 Hz, the stepper in its `shift` phase with no landing
+    after #350, a diagonal pair bearing (phys FR and RL, the two constant pads); on every tick the planner found no
+    plan (`plan_none` +2 131), every leg was skipped for no margin (`skip_nomargin` +2 120 each), and the shift was
+    refused (`shift_blocked` +2 131), the support model at 2 legs and a margin of −0.1 m. The stepper's own
+    `deadlock_ticks` stayed 0. (Operator, on reading this: the frozen stepper was taken for a HAT issue at the time.)
+    The careful stepper's "freeze" on stairs was traced in the simulator to Godot sleeping
+    the bodies (2026-11-17); this one is in the commands, on the robot.
+  - **The harness was blind for the last 14 minutes.** The live watch was narrowed at ~350 s through `| awk`, and mawk
+    buffers a pipe's input: no alert reached the experimenter after that, and "no stalls so far" at 661 s was answered
+    from `now` snapshots while two shadow stalls had already happened. `crawl events --follow --no-digest` now filters
+    itself; never put a shell filter after it.
+- **Gate verdict for stage 0: not yet passed.** Passed: completeness, the stall watcher against the stepper (after the
+  relearn fix, on replay). Failed in this run and fixed: the live stream reaching the experimenter. Not separated: the
+  tick time. Corrected: the camera item. Next: one more run over the blocks with the fixed tap, the live stream read
+  unfiltered, and the camera on without the tap for the tick-time comparison.
 
 **Stage 1: arming and run control** (§5.1, §5.2). The dash's `p`, `remote.arm`, `remote.recall` with the move guard,
 the hold limit in benchd, the remote telemetry block, and in `crawl`: `stop`, `resume`, `stand`, `mark`, `param`, and

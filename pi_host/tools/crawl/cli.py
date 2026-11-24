@@ -5,9 +5,10 @@
     crawl now                            one compact frame: feed, bench, stepper, camera, the last alerts
     crawl window SRC [--last S | --t0 MS --t1 MS] [--fields a.b,c] [--every N]
                                          raw rows from the tap's 10-minute ring (SRC: state bench diag lite host)
-    crawl events [--last N] [--all] [--follow]
+    crawl events [--last N] [--all] [--follow [--no-digest]]
                                          recent events; --follow prints the live stream (alerts, context, digests)
-                                         line by line until the tap stops -- what the Monitor tool watches
+                                         line by line until the tap stops -- what the Monitor tool watches.
+                                         Never filter it through a shell pipe (see follow())
     crawl cam [--at MS] [--brain] [--scale K]
                                          the camera frame nearest a Pi-clock time (default: the latest) as a PNG
     crawl mark TEXT                      a label in benchd's record and the session's
@@ -72,18 +73,23 @@ def _table(rows: list):
         print("  ".join(col[i].ljust(w) for col, w in zip(cols, widths)))
 
 
-def follow(port: int = QUERY_PORT, backlog: int = 20) -> int:
+def follow(port: int = QUERY_PORT, backlog: int = 20, digests: bool = True) -> int:
+    """Print events.log as it grows.  Filtering lives HERE, not in a shell pipe after it: in blocks1 (2026-11-23) a
+    `| awk ...` filter (mawk buffers a pipe's input unless run with -W interactive) held every alert for the last 14
+    minutes of the run, and the experimenter answered from snapshots believing the stream was quiet."""
     rep = _need(ask({"verb": "status"}, port))
     path = Path(rep["dir"]) / "events.log"
     with open(path) as f:
         lines = f.readlines()
-        for line in lines[-backlog:]:
-            print(line.rstrip(), flush=True)
+        for line in (lines[-backlog:] if backlog > 0 else []):
+            if digests or " digest " not in line:
+                print(line.rstrip(), flush=True)
         quiet_since = None
         while True:
             line = f.readline()
             if line:
-                print(line.rstrip(), flush=True)
+                if digests or " digest " not in line:
+                    print(line.rstrip(), flush=True)
                 continue
             time.sleep(0.25)
             if quiet_since is None:
@@ -139,9 +145,10 @@ def main(argv: list) -> int:
         ap.add_argument("--last", type=int, default=30)
         ap.add_argument("--all", action="store_true", help="include the count-level events")
         ap.add_argument("--follow", action="store_true")
+        ap.add_argument("--no-digest", action="store_true", help="with --follow: leave out the 10 s count digests")
         a = ap.parse_args(rest)
         if a.follow:
-            return follow(backlog=a.last)
+            return follow(backlog=a.last, digests=not a.no_digest)
         levels = ["alert", "context", "count"] if a.all else ["alert", "context"]
         for e in _need(ask({"verb": "events", "last": a.last, "levels": levels}))["events"]:
             print(e["line"])

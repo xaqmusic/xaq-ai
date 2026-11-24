@@ -33,6 +33,9 @@ DEFAULT_POLICY = {
 ALERT = {"stall_on", "stall_shadow", "at_limit", "sag", "no_landing", "hat_reset", "vbat_dip", "gap", "cam_dead",
          "clamped"}
 CONTEXT = {"stall_off", "stopped", "resumed", "mode", "walker", "engage", "cam_back", "mark", "tap"}
+# The alerts around which the tap keeps every video frame (3 s either side).  Not `gap`, `vbat_dip` or `clamped`: in the
+# first live run (2026-11-23, blocks1) a phantom bench gap every 0.2 s kept the burst open for the whole run (276 MB).
+BURST = {"stall_on", "stall_shadow", "sag", "no_landing", "at_limit", "hat_reset", "cam_dead"}
 
 
 def level_of(name: str) -> str:
@@ -158,6 +161,12 @@ class StallWatch:
             "i_f": round(self.i_f, 3), "median": round(self.med, 3), "thr": round(thr, 3), "n": self.episodes}))
         return out
 
+    def relearn(self):
+        """Forget the median: the legs changed hands.  In blocks1 the median learned over the rhythm walker's strained
+        minutes (1.05 A) was still 0.34 A fifty seconds after the hand-over, against the stepper's own 0.24 A, and the
+        watcher missed the two stalls the stepper counted there.  The stepper's median learns only while it moves."""
+        self.n, self.med, self.run, self.on = 0, 0.0, 0, False
+
     def _off(self, t, why) -> Event:
         self.on, self.run = False, 0
         return Event(t, "stall_off", "state", values={
@@ -188,6 +197,7 @@ class Watchers:
         self._at_limit = set()
         self._clamped_n = 0
         self._low_v = False
+        self._bench_t = None
         # diag edges
         self._ps_prev = None
         self._sag_on = False
@@ -254,7 +264,14 @@ class Watchers:
     def on_bench(self, f: dict) -> list:
         t = _num(f.get("t_mono_ms"))
         self.t_now = max(self.t_now, t)
-        out = self._gap("bench", f.get("seq"), t)
+        # Loss is judged by the frame's own clock, not its seq: benchd numbers its `status` replies with the same
+        # counter, so every status poll (the run controller polls) leaves a hole in the published seq (blocks1: 4584
+        # "missing" frames, 9.6 Hz received, no interval over 150 ms).
+        out = []
+        if self._bench_t is not None and t - self._bench_t > 300.0:
+            out += self._ev(Event(t, "gap", "bench", values={"src": "bench", "silent_ms": round(t - self._bench_t)}),
+                            refractory=False)
+        self._bench_t = t
         for s in f.get("servos") or []:
             ch, lim = s.get("ch"), _num(s.get("at_limit_s"))
             if lim > 1.0 and ch not in self._at_limit:
@@ -269,11 +286,16 @@ class Watchers:
         if self._clamped_n == 5:
             chans = [c for c in range(12) if cm >> c & 1]
             out += self._ev(Event(t, "clamped", "bench", values={"channels": chans}))
+        # Near benchd's own limit (it limps under 6.4 V held 1 s), re-armed above 6.7 V.  A 6.6 V threshold fired 32
+        # times in blocks1: the pack sags there under every strained stride.
         v, low = f.get("vbat"), bool(f.get("low_battery", False))
-        dip = low or (isinstance(v, (int, float)) and 0 < v < 6.6)
-        if dip and not self._low_v:
-            out += self._ev(Event(t, "vbat_dip", "bench", values={"vbat": v, "low_battery": low}))
-        self._low_v = dip
+        vv = v if isinstance(v, (int, float)) and v > 0 else None
+        if (low or (vv is not None and vv < 6.45)) and not self._low_v:
+            self._low_v = True
+            out += self._ev(Event(t, "vbat_dip", "bench", values={"vbat": v, "low_battery": low}),
+                            refractory=False)                   # the hysteresis already stops chatter
+        elif self._low_v and not low and vv is not None and vv > 6.7:
+            self._low_v = False
         return out
 
     # ---- the stepper's diag (brain_diag rows: {"t": s, "ticks", "mods": {...}}) ----------------------------------
@@ -297,6 +319,8 @@ class Watchers:
         eng = _num(ps.get("engage"))
         if self._engage is not None and eng != self._engage:
             out += self._ev(Event(t, "engage", "diag", values={"from": self._engage, "to": eng}), refractory=False)
+            if (eng >= 0.99) != (self._engage >= 0.99):      # the stepper took or gave back the legs
+                self.stall.relearn()
         self._engage = eng
         prev = self._ps_prev
         self._ps_prev = ps

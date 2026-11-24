@@ -44,7 +44,7 @@ from typing import Optional
 import zmq
 
 from . import wire
-from .events import Event, Watchers
+from .events import BURST, Event, Watchers
 
 QUERY_PORT = 5650
 RING_S = 600.0            # rows kept in memory per source
@@ -197,7 +197,7 @@ class Tap:
                 self.digest[e.name] += 1
             else:
                 self.log.write(e.line() + "\n")
-            if e.level == "alert":
+            if e.name in BURST:
                 self.burst_until_rt = max(self.burst_until_rt, now_ms() + BURST_MS)
                 self._flush_video_window(e.t_ms)
 
