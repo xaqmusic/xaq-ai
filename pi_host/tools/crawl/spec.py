@@ -79,9 +79,11 @@ def normalise(spec: dict, max_s: float = ROBOT_MAX_S) -> dict:
         params.append([p[0], p[1], _num(p[2], f"params {p[0]}.{p[1]}", -1e6, 1e6)])
     if walker == "stepper":
         # The stepper owns the legs from the first tick and nothing hands them back to the rhythm: engage 1, and
-        # engage_follow 0 so the walker selection (if the config carries one) stays in shadow.
+        # engage_follow 0 so the walker selection (if the config carries one) stays in shadow.  engage_min_tick 0: the
+        # rhythm's 200-tick warm-up only feeds the hand-back pose, and the brain's ticks advance only while it actuates,
+        # so the warm-up was 4 s of the rhythm walking after every resume (the robot, 2026-11-24, e02).
         have = {(m, k) for m, k, _ in params}
-        for k, v in (("engage", 1.0), ("engage_follow", 0.0)):
+        for k, v in (("engage", 1.0), ("engage_follow", 0.0), ("engage_min_tick", 0.0)):
             if (STEPPER_ID, k) not in have:
                 params.append([STEPPER_ID, k, v])
         if any(m == STEPPER_ID and k == "engage" and v < 0.99 for m, k, v in params):
