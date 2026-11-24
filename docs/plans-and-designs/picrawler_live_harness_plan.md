@@ -743,3 +743,9 @@ the lead's neutrality check and the two example specs, the operator confirming e
   heartbeats + TCP keepalive), and a `mark` sent while the Pi was down blocked the query thread for good (a REQ send
   with no peer; now SNDTIMEO + IMMEDIATE). The robot side: after a brownout the session dies with the Pi and the HAT
   holds the pose it had; the next session must fold to `rescue` before standing (done by hand here, via 5590).
+- floor3 e01 (60 s, block 2's face ~8–10 cm ahead; **the Pi on its own supply**, the open now through the fold,
+  `05b35ec2`): **no brownout** (HAT idles at 8.63 V, current max 1.36 A, mean 0.36 A); the stepper at full level 0.11 s
+  after resume, reached the face in ~20 s and worked at it for 40 s without crossing: 24 landings, 6 obstacle hits,
+  4 shift_blocked, 3 edge_stuck, 4 hangs, 7 sags (rear right 15–21 mm, front left to 24 mm), one 5 s no_landing on the
+  rear right; **no freeze** (cf. blocks1). Its odometry claims 0.28 m, the webcam ~0.1 m: legs against the block, not
+  the body advancing. Deadline, stand. Mission `…_132907_floor3`.
