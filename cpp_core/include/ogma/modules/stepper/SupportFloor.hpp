@@ -5,6 +5,7 @@
 // Split out of PoseSequencer byte-identical (learned stepper plan Phase 2, 2026-11-15): every function body is the
 // monolith's, moved, with its members qualified by owner; the golden traces (scripts_tools/stepper_battery.sh +
 // stepper_ident.py) are the gate.  The member comments are the monolith's, kept with the member they document.
+#include <array>
 #include <cstdint>
 #include <string>
 #include "ogma/modules/stepper/StepperCommon.hpp"
@@ -17,6 +18,11 @@ struct SupportFloor {
     double margin_extra_m_ = 0.005;
     double margin_min_m_ = 0.005;
     double tilt_disengage_ = 0.75;
+    // the learned per-leg margin (LiftMargin, 2026-11-24): each leg's extra over margin_min_m; exactly 0.0 unless it is on,
+    // so min_for(leg) is margin_min_m_ itself and every test that uses it is unchanged
+    std::array<double, 4> leg_extra_{};
+    double min_for(int leg) const { return margin_min_m_ + ((leg >= 0 && leg < 4) ? leg_extra_[size_t(leg)] : 0.0); }
+    double extra_of(int leg) const { return (leg >= 0 && leg < 4) ? leg_extra_[size_t(leg)] : 0.0; }
     // may the leg go?  By the local geometry; the model vetoes only when all four toes bear
     bool lift_safe(double m_local, double model_margin, int bearing) const { return m_local >= margin_min_m_ && (bearing < 4 || model_margin >= margin_min_m_); }
     // the body upright enough to keep the legs

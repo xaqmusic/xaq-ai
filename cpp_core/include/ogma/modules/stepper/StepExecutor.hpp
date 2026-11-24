@@ -47,6 +47,7 @@ public:
     const std::vector<double>* order_ref_ = nullptr;
 
     const StepperInputs& in_; const SupportFloor& floor_; LoadBook& book_; body::LegSolver& kin_; uint32_t& rng_;   // shared: the module owns them
+    int64_t lm_waived_ = 0;   // lifts the learned margin waited for and the base floor took (the shift spent, blocked, arrived or stalled): LiftMargin, 2026-11-24
 
     int phase_max_ticks_ = 60;   // a LIFT or SWING that has not arrived by then goes on (an unreachable target must not stop the walk; 150 looked like a freeze at a wall)
     // THE OBSTACLE REFLEX and THE RESET (operator, 2026-11-08: "when the robot collides with one of the walls it freezes;

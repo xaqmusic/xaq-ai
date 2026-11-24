@@ -48,6 +48,7 @@
 #include "ogma/body/LegSolver.hpp"
 #include "ogma/modules/stepper/AfterTouch.hpp"
 #include "ogma/modules/stepper/LandingOffset.hpp"
+#include "ogma/modules/stepper/LiftMargin.hpp"
 #include "ogma/modules/stepper/ScaffoldPlanner.hpp"
 #include "ogma/modules/stepper/StepExecutor.hpp"
 #include "ogma/modules/stepper/StepperCommon.hpp"
@@ -167,6 +168,9 @@ private:
     // past first contact -- does the landed toe bear, does the same leg lift next, the tilt -- and a model of it in shadow; it
     // reads the components and moves nothing -- see stepper/AfterTouch.hpp
     stepper::AfterTouch after_;
+    // THE LEARNED PER-LEG MARGIN (2026-11-24; lm_gain 0 = off, byte-identical): each leg's lift margin raised by the fall of
+    // its own corner while it is in the air -- see stepper/LiftMargin.hpp; it writes floor_.leg_extra_
+    stepper::LiftMargin lm_;
 };
 
 } // namespace ogma

@@ -3,6 +3,7 @@
 // the split's gate; these pin each component's contract.
 #include <gtest/gtest.h>
 #include <cmath>
+#include "ogma/modules/stepper/LiftMargin.hpp"
 #include "ogma/modules/stepper/ShadowSense.hpp"
 #include "ogma/modules/stepper/ScaffoldPlanner.hpp"
 #include "ogma/modules/stepper/StepExecutor.hpp"
@@ -220,4 +221,44 @@ TEST(ShadowSense, ThePlantedCornersSagIsBookedByThePadsClass_AndTheCornerThatFal
     EXPECT_EQ(g.fire_sil_[3], 1) << "no new fire";
     g.start(2, toes, pad); g.track(tipped); g.push(pad); g.drop(); g.finish();
     EXPECT_EQ(g.n_lift_[2], 0) << "a step cut off by the stepper going idle is not booked";
+}
+
+TEST(LiftMargin, ALegWhoseCornerFallsAsksForMore_ACleanLiftGivesItBack_AndOffTheFloorIsMarginMinItself) {
+    using ogma::stepper::Vec3f; using ogma::stepper::Phase;
+    ogma::stepper::LiftMargin lm; ogma::stepper::SupportFloor floor; ogma::stepper::StepperInputs in;
+    const std::array<Vec3f, 4> toes{Vec3f(-0.10f, -0.085f, 0.10f), Vec3f(0.10f, -0.085f, 0.10f), Vec3f(-0.10f, -0.085f, -0.10f), Vec3f(0.10f, -0.085f, -0.10f)};
+    in.have_up_ = true; in.up_ = {0.0, 1.0, 0.0};
+    // off: nothing moves, and min_for is margin_min_m bit for bit
+    for (int t = 0; t < 30; ++t) lm.observe(t < 10 ? Phase::Shift : Phase::Lift, 3, toes, in, floor.leg_extra_);
+    EXPECT_EQ(floor.leg_extra_[3], 0.0); EXPECT_EQ(lm.n_[3], 0);
+    for (int i = -1; i < 5; ++i) EXPECT_EQ(floor.min_for(i), floor.margin_min_m_);
+    lm.gain_ = 0.5; lm.fall_ok_m_ = 0.004; lm.max_m_ = 0.025; lm.ticks_ = 1;
+    // leg 3 (at x 0.1, z -0.1) lifts and the body tips toward it: its corner falls 10 mm through the lift, swing and lowering
+    const double a = 0.010 * std::sqrt(2.0) / 0.2;
+    const std::array<double, 3> toward3{-a / std::sqrt(2.0), 1.0, a / std::sqrt(2.0)};   // x ux + z uz = -0.010: the corner above (0.1, -0.1) falls 10 mm (SagSense's sign)
+    auto step = [&](int leg, const std::array<double, 3>& tilt) {
+        in.up_ = {0.0, 1.0, 0.0};
+        for (int t = 0; t < 5; ++t) lm.observe(Phase::Shift, leg, toes, in, floor.leg_extra_);
+        for (int t = 0; t < 30; ++t) { in.up_ = t < 3 ? std::array<double, 3>{0.0, 1.0, 0.0} : tilt; lm.observe(t < 10 ? Phase::Lift : t < 20 ? Phase::Swing : Phase::Lower, leg, toes, in, floor.leg_extra_); }
+        in.up_ = {0.0, 1.0, 0.0}; lm.observe(Phase::Shift, (leg + 1) % 4, toes, in, floor.leg_extra_);   // landed: the next leg's shift closes the step
+    };
+    step(3, toward3);
+    EXPECT_EQ(lm.n_[3], 1); EXPECT_EQ(lm.tipped_[3], 1); EXPECT_NEAR(lm.last_[3], 0.010, 1e-6);
+    EXPECT_NEAR(floor.leg_extra_[3], 0.5 * (0.010 - 0.004), 1e-6) << "the tipping leg asks for 3 mm more";
+    EXPECT_NEAR(floor.min_for(3), floor.margin_min_m_ + 0.003, 1e-6);
+    EXPECT_EQ(floor.leg_extra_[0], 0.0) << "only the leg that tipped";
+    // the same tilt for leg 0 (at x -0.1, z 0.1): its corner RISES -- a lift that tips away is clean, and the floor stays 0
+    step(0, toward3);
+    EXPECT_EQ(lm.n_[0], 1); EXPECT_EQ(lm.tipped_[0], 0); EXPECT_EQ(floor.leg_extra_[0], 0.0);
+    // clean lifts of leg 3 give its margin back, never below 0
+    for (int k = 0; k < 4; ++k) step(3, {0.0, 1.0, 0.0});
+    EXPECT_EQ(floor.leg_extra_[3], 0.0);
+    // repeated tips saturate at max_m
+    for (int k = 0; k < 20; ++k) step(3, toward3);
+    EXPECT_NEAR(floor.leg_extra_[3], 0.025, 1e-9);
+    // a step cut off by idle is not learned from
+    const int64_t n3 = lm.n_[3];
+    for (int t = 0; t < 10; ++t) lm.observe(Phase::Lift, 3, toes, in, floor.leg_extra_);
+    lm.observe(Phase::Idle, -1, toes, in, floor.leg_extra_);
+    EXPECT_EQ(lm.n_[3], n3);
 }

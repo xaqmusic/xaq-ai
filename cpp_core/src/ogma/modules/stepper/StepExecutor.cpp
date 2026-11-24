@@ -222,7 +222,7 @@ void StepExecutor::step_machine() {
         const double model_margin = in_.have_support_ ? double(in_.support_[size_t(10 + 5 * leg_)]) : 1.0;
         const int bearing = in_.have_support_ ? int(in_.support_[1] + 0.5f) : 4;
         // the margin still missing, by the local geometry and -- when all four toes bear and the model disagrees -- by the model
-        const double m_req = floor_.margin_min_m_ + floor_.margin_extra_m_ + (free_form_ == 3 && free_pending_ > 0 ? free_margin_m_ : 0.0);   // a freeing lift asks for more
+        const double m_req = floor_.min_for(leg_) + floor_.margin_extra_m_ + (free_form_ == 3 && free_pending_ > 0 ? free_margin_m_ : 0.0);   // a freeing lift asks for more
         double need = std::max(0.0, m_req - m_local);
         if (bearing >= 4) need = std::max(need, m_req - model_margin);
         double fwd_left = std::max(0.0, advance_m_ - fwd_acc_);
@@ -243,7 +243,7 @@ void StepExecutor::step_machine() {
             double dn0 = std::hypot(dx, dz); double sx = dx, sz = dz; if (dn0 > adv) { sx *= adv / dn0; sz *= adv / dn0; }
             std::array<std::array<double, 2>, 3> tri2 = tri; for (auto& q : tri2) { q[0] -= sx; q[1] -= sz; }
             double n2x, n2z; const double m_after = tri_margin(tri2, cx, cz, n2x, n2z);
-            if (fwd_left > 0.0 && m_after < m_local && m_after < floor_.margin_min_m_ + floor_.margin_extra_m_) { dz -= std::min(adv, fwd_left); fwd_blocked_ = true; }
+            if (fwd_left > 0.0 && m_after < m_local && m_after < floor_.min_for(leg_) + floor_.margin_extra_m_) { dz -= std::min(adv, fwd_left); fwd_blocked_ = true; }
         }
         const double dn = std::hypot(dx, dz);
         if (dn > adv) { dx *= adv / dn; dz *= adv / dn; }
@@ -272,7 +272,11 @@ void StepExecutor::step_machine() {
         if (blocked) ++shift_blocked_;
         // may the leg go?  By the geometry the shift is steering on; the model vetoes only when all four toes bear (with
         // fewer, a flickering flag makes every other leg's margin the floor, and the shift would run to its bound)
-        const bool safe_now = m_local >= floor_.margin_min_m_ && (bearing < 4 || model_margin >= floor_.margin_min_m_);
+        bool safe_now = m_local >= floor_.min_for(leg_) && (bearing < 4 || model_margin >= floor_.min_for(leg_));
+        if (!safe_now && floor_.extra_of(leg_) > 0.0) {   // the learned margin waits only while the body can still deliver it: spent, blocked, arrived or stalled, the base floor decides
+            const bool safe_base = m_local >= floor_.margin_min_m_ && (bearing < 4 || model_margin >= floor_.margin_min_m_);
+            if (safe_base && (blocked || shift_acc_ >= shift_max_m_ || (plan_active_ && plan_reached) || still_ticks_ >= 10)) { safe_now = true; ++lm_waived_; }
+        }
         if (unload_shift_only_ && plan_active_ && (plan_reached || blocked)) {   // the body has gone over the unloaded toe: decide afresh
             unload_shift_only_ = false; decide_next(tick_now_); shift_acc_ = 0.0; fwd_acc_ = 0.0; fwd_blocked_ = false; still_ticks_ = 0; centre_off_ = false; phase_ticks_ = 0;
             break;

@@ -78,7 +78,7 @@ StepIntent LandingOffset::decide(StepIntent in, const StepperInputs& inp, const 
     double h0 = 0.0; const bool k0 = inp.patch_h(toe.z, toe.x, h0);
     const double range = std::clamp(gain_, 0.0, 1.0) * max_m_;
     const int n = cell_m_ > 0.0 ? std::min(6, int(std::floor(range / cell_m_ + 1e-9))) : 0;
-    const double need = floor.margin_min_m_ + floor.margin_extra_m_;
+    const double need = floor.min_for(planner.pred_leg_) + floor.margin_extra_m_;   // the next leg's own requirement (margin_min_m while the learned margin is off)
     const bool have_pred = planner.pred_leg_ >= 0 && planner.pred_step_ == leg;
     std::vector<Candidate> cands; std::vector<double> margins;
     for (int i = 0; i <= 2 * n; ++i) {   // 0, +1, -1, +2, -2, ...: ties go to the smaller offset, forward first

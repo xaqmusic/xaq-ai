@@ -13465,6 +13465,18 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 				for v in ps.get(kk[0], []):
 					sf.append(snappedf(float(v), 0.0001))
 				line[kk[1]] = sf
+		if ps.has("lm_extra"):   # the learned per-leg margin (2026-11-24), only when it is on: per leg, the extra over margin_min_m (m), steps learned, of them tipped, summed and last fall (m)
+			for kk in [["lm_n", "ps_lm_n"], ["lm_tipped", "ps_lm_t"]]:
+				var li: Array = []
+				for v in ps.get(kk[0], []):
+					li.append(int(v))
+				line[kk[1]] = li
+			for kk in [["lm_extra", "ps_lm_x"], ["lm_sum", "ps_lm_s"], ["lm_last", "ps_lm_l"]]:
+				var lf: Array = []
+				for v in ps.get(kk[0], []):
+					lf.append(snappedf(float(v), 0.0001))
+				line[kk[1]] = lf
+			line["ps_lm_w"] = int(ps.get("lm_waived", 0))
 		if ps.has("follow"):     # the selection's authority (2026-11-20), only with engage_topic: [engage_follow, the want heard, sets, engage]
 			var fo: Array = ps.get("follow", [])
 			if fo.size() >= 4: line["ps_fol"] = [int(fo[0]), int(fo[1]), int(fo[2]), int(fo[3])]
