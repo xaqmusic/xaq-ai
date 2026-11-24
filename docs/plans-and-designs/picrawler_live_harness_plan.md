@@ -778,3 +778,9 @@ the lead's neutrality check and the two example specs, the operator confirming e
   2 shift_blocked, sag to 24 mm, current max 1.92 A, no reset; deadline, stand. So the stepper as built *does* cross
   block 2 from this start given about two minutes (r3 + c1): the front toes find the top in the first minute, the body
   follows in the second. n = 1 for the crossing — a signal, to be repeated as a 120 s run from the start mark.
+- **run120 b120a (one 120 s run from the start mark; the cap raised to 120 s by the operator, `b90efe9a`)**: **the body
+  crossed onto block 2 in one brain** — the face at ~25–35 s, the front toes up by ~45–57 s, the body over the face by
+  ~68 s; a yaw wander on top around 90 s, settled; the front toes reaching toward block 3 at the end. 51 landings,
+  18 obstacle hits, 9 shift_blocked, 7 hangs, 5 edge_stuck, 4 phase timeouts, 2 missed, sag to 45 mm (the day's
+  deepest), current max 1.97 A, no reset; deadline, stand. With c1 that is two crossings: given ~70–120 s from this
+  start the stepper as built climbs block 2. Still a signal (n = 2); repeats from the mark make it one.
