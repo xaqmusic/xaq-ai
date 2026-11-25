@@ -877,3 +877,17 @@ TEST(PoseSequencer, Release_ASoftLegsLiftGoesOnUntilItsPadLetsGo_AndTheClearance
     const LiftRun all = lift_run({{"release_lift", ogma::ParamValue{1.0}}}, {}, 2500);
     EXPECT_LT(blind.diag["release"][0].get<double>(), all.diag["release"][0].get<double>()) << "a leg whose pad is silent at the lift is not judged";
 }
+
+TEST(PoseSequencer, PadReleaseMargin_TheSoftLegsLearnMoreMargin_AndTheCrawlStillSteps) {
+    const std::vector<int> rear = {2, 3};   // the rear pads read for the first 20 mm of a lift: the toe follows the floor
+    ogma::ParamMap p{{"lm_gain", ogma::ParamValue{0.5}}, {"lm_source", ogma::ParamValue{int64_t{1}}}, {"lm_max_m", ogma::ParamValue{0.02}}};
+    const LiftRun on = lift_run(p, {}, 4000, {}, nullptr, rear, 0.020);
+    ASSERT_TRUE(on.diag.contains("lm_extra")); ASSERT_TRUE(on.diag.contains("lm_silent"));
+    const auto& x = on.diag["lm_extra"]; const auto& n = on.diag["lm_n"];
+    for (int i = 0; i < 4; ++i) EXPECT_GT(n[i].get<double>(), 2) << "every leg's lifts are judged (all pads read at the stand), leg " << i;
+    EXPECT_GT(x[2].get<double>(), x[0].get<double>() + 0.005) << "the soft rear legs ask for more margin than the front";
+    EXPECT_GT(x[3].get<double>(), x[1].get<double>() + 0.005);
+    EXPECT_LE(x[2].get<double>(), 0.02 + 1e-12) << "never more than lm_max_m";
+    const LiftRun off = lift_run({}, {}, 4000, {}, nullptr, rear, 0.020);
+    EXPECT_GE(on.steps, int(0.8 * off.steps)) << "the crawl still steps: the margin is waived where the body cannot deliver it";
+}

@@ -20,6 +20,15 @@
 // floor once the shift is spent, blocked, arrived or stalled.  A learned margin the body cannot deliver must not take a
 // leg out of the rotation: the first form did, and the simulator looped one leg in place 158-219 times while the
 // saturated leg lifted 2-4 times (3 runs, 2026-11-24) -- the unreachable target that winds a learner into a trap.
+//
+// THE PAD-RELEASE SOURCE (2026-11-25; source_ 1, default 0 = the fall above).  The robot's release run read the lifted toe's
+// own pad: it let go a median 17 mm into the lift in the pulses sent to the servos (phys FR 25, RL 26, RR 14, FL 4 mm) --
+// the toe follows the floor down while its corner sinks, until the body has tipped onto the other three.  So the prediction
+// becomes: a leg lifted with the margin its floor asks for leaves the floor within release_ok_m of its lift.  The error:
+// the stepper's own commanded rise at the tick the pad let go (release_ticks off-readings in a row), or the lift's whole
+// rise if it never let go before the swing; minus release_ok_m.  Read during the lift only, before any swing: a toe caught
+// on a ledge cannot drive it (the fall's confound, 2026-11-24).  A leg whose pad was silent as its lift began is not judged
+// (a directional pad's silence is not release); it is counted in silent_.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -33,6 +42,10 @@ struct LiftMargin {
     double fall_ok_m_ = 0.004;   // a lifted corner that falls less than this was a clean lift (the probe's stable corners: <= 1 deg, ~2.5 mm)
     double max_m_ = 0.025;       // the most a leg's requirement is raised over margin_min_m
     int ticks_ = 5;              // the up vector's filter
+    int source_ = 0;             // 0 = the fall of the lifted corner (IMU), 1 = the lifted toe's own pad release
+    double release_ok_m_ = 0.012; int release_ticks_ = 2;   // source 1: the clean release, in the stepper's commanded rise
+    bool pad_armed_ = false, pad_done_ = false; int off_run_ = 0; double y0_ = 0.0, rise_rel_ = 0.0, rise_max_ = 0.0;
+    std::array<int64_t, 4> silent_{};   // source 1: lifts not judged (the pad silent as the lift began)
     bool active_ = false; bool have_up_ = false; int leg_ = -1;
     std::array<double, 3> up_f_{0.0, 1.0, 0.0}; std::array<double, 3> up0_{};
     double x_ = 0.0, z_ = 0.0, peak_ = 0.0;
@@ -46,7 +59,7 @@ struct LiftMargin {
         if (!have_up_) { up_f_ = up; have_up_ = true; return; }
         for (int k = 0; k < 3; ++k) up_f_[size_t(k)] += (up[size_t(k)] - up_f_[size_t(k)]) / double(std::max(1, ticks_));
     }
-    void start(int leg, const Vec3f& toe) { active_ = true; leg_ = leg; up0_ = up_f_; x_ = toe.x; z_ = toe.z; peak_ = 0.0; }
+    void start(int leg, const Vec3f& toe) { active_ = true; leg_ = leg; up0_ = up_f_; x_ = toe.x; z_ = toe.z; peak_ = 0.0; y0_ = toe.y; pad_done_ = false; off_run_ = 0; rise_rel_ = rise_max_ = 0.0; }
     void push() {
         if (!active_) return;
         const double s = -(x_ * (up_f_[0] - up0_[0]) + z_ * (up_f_[2] - up0_[2]));
@@ -57,6 +70,13 @@ struct LiftMargin {
         active_ = false;
         if (leg_ < 0 || leg_ > 3) { leg_ = -1; return; }
         const size_t k = size_t(leg_);
+        if (source_ == 1) {
+            if (!pad_armed_) { ++silent_[k]; leg_ = -1; return; }
+            const double v = pad_done_ ? rise_rel_ : rise_max_;
+            ++n_[k]; sum_[k] += v; last_[k] = v; if (v > release_ok_m_) ++tipped_[k];
+            extra[k] = std::clamp(extra[k] + gain_ * (v - release_ok_m_), 0.0, max_m_);
+            leg_ = -1; return;
+        }
         ++n_[k]; sum_[k] += peak_; last_[k] = peak_; if (peak_ > fall_ok_m_) ++tipped_[k];
         extra[k] = std::clamp(extra[k] + gain_ * (peak_ - fall_ok_m_), 0.0, max_m_);
         leg_ = -1;
@@ -67,6 +87,20 @@ struct LiftMargin {
     void observe(Phase phase, int leg, const std::array<Vec3f, 4>& toes, const StepperInputs& in, std::array<double, 4>& extra) {
         if (!on()) return;
         if (in.have_up_) track(in.up_);
+        if (source_ == 1) {   // the pad release: the window is the lift alone
+            if (phase == Phase::Idle) { drop(); return; }
+            const bool lifting = phase == Phase::Lift && leg >= 0 && leg < 4;
+            if (active_ && (!lifting || leg_ != leg)) finish(extra);
+            if (lifting && !active_) { start(leg, toes[size_t(leg)]); pad_armed_ = in.have_contact_ && in.contact_[size_t(leg)] > 0.5f; }
+            if (active_) {
+                const double rise = double(toes[size_t(leg)].y) - y0_; rise_max_ = std::max(rise_max_, rise);
+                if (pad_armed_ && !pad_done_ && in.have_contact_) {
+                    off_run_ = in.contact_[size_t(leg)] > 0.5f ? 0 : off_run_ + 1;
+                    if (off_run_ >= release_ticks_) { pad_done_ = true; rise_rel_ = rise; }
+                }
+            }
+            return;
+        }
         if (phase == Phase::Idle || !in.have_up_) { drop(); return; }
         const bool air = (phase == Phase::Lift || phase == Phase::Swing || phase == Phase::Lower) && leg >= 0 && leg < 4;
         if (active_ && (!air || leg_ != leg)) finish(extra);

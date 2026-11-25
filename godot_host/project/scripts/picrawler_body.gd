@@ -13477,6 +13477,9 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 					lf.append(snappedf(float(v), 0.0001))
 				line[kk[1]] = lf
 			line["ps_lm_w"] = int(ps.get("lm_waived", 0))
+			if ps.has("lm_silent"):   # lm_source 1 (2026-11-25): per leg, lifts not judged (the pad silent as the lift began)
+				var sil: Array = ps.get("lm_silent", [])
+				if sil.size() >= 4: line["ps_lm_sil"] = [int(sil[0]), int(sil[1]), int(sil[2]), int(sil[3])]
 		if ps.has("yank"):   # the yank (2026-11-24), only when it is on: [yanks per leg x4, by the attitude, by the current, re-lifts spent, the free swings' median deg, threshold deg, swings learned]
 			var yk: Array = ps.get("yank", [])
 			if yk.size() >= 10: line["ps_yank"] = [int(yk[0]), int(yk[1]), int(yk[2]), int(yk[3]), int(yk[4]), int(yk[5]), int(yk[6]), snappedf(float(yk[7]), 0.01), snappedf(float(yk[8]), 0.01), int(yk[9])]

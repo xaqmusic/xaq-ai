@@ -283,3 +283,33 @@ TEST(YankSense, FreeSwingsTeachTheLevel_ABodyPulledDuringTheSwingFires_AndAFired
     // the other witness (the current) marks the swing: it does not teach either
     y.start(); y.mark_fired(); y.finish(); EXPECT_EQ(y.n_, 7);
 }
+
+TEST(LiftMargin, PadReleaseSource_ALateReleaseAsksForMore_ACleanOneGivesBack_ASilentPadIsNotJudged) {
+    using ogma::stepper::Vec3f; using ogma::stepper::Phase;
+    ogma::stepper::LiftMargin lm; ogma::stepper::SupportFloor floor; ogma::stepper::StepperInputs in;
+    lm.gain_ = 0.5; lm.max_m_ = 0.025; lm.source_ = 1; lm.release_ok_m_ = 0.012; lm.release_ticks_ = 2;
+    in.have_contact_ = true; in.have_up_ = true;
+    // one step of `leg`: a 30-tick lift rising 1 mm a tick from -0.085; the pad (read at the start if pad0) lets go at rise `rel`
+    auto step = [&](int leg, bool pad0, double rel) {
+        std::array<Vec3f, 4> toes{Vec3f(-0.10f, -0.085f, 0.10f), Vec3f(0.10f, -0.085f, 0.10f), Vec3f(-0.10f, -0.085f, -0.10f), Vec3f(0.10f, -0.085f, -0.10f)};
+        in.contact_ = {1, 1, 1, 1}; if (!pad0) in.contact_[size_t(leg)] = 0;
+        for (int t = 0; t < 3; ++t) lm.observe(Phase::Shift, leg, toes, in, floor.leg_extra_);
+        for (int t = 0; t < 30; ++t) {
+            toes[size_t(leg)].y = float(-0.085 + 0.001 * t);
+            if (pad0) in.contact_[size_t(leg)] = (0.001 * t < rel) ? 1.0f : 0.0f;
+            lm.observe(Phase::Lift, leg, toes, in, floor.leg_extra_);
+        }
+        for (int t = 0; t < 10; ++t) lm.observe(Phase::Swing, leg, toes, in, floor.leg_extra_);
+    };
+    step(3, true, 0.025);   // the toe followed the floor 25 mm: released at the tick 2 off-readings in
+    EXPECT_EQ(lm.n_[3], 1); EXPECT_EQ(lm.tipped_[3], 1);
+    EXPECT_NEAR(lm.last_[3], 0.026, 1e-6) << "the rise when the pad has read off for release_ticks";
+    EXPECT_NEAR(floor.leg_extra_[3], 0.5 * (0.026 - 0.012), 1e-6) << "a late release asks for 7 mm more";
+    step(3, true, 0.004);   // a clean release gives some back
+    EXPECT_NEAR(lm.last_[3], 0.005, 1e-6); EXPECT_NEAR(floor.leg_extra_[3], 0.007 + 0.5 * (0.005 - 0.012), 1e-6);
+    step(2, true, 1.0);     // never let go within the lift: the lift's whole rise is the error
+    EXPECT_NEAR(lm.last_[2], 0.029, 1e-6); EXPECT_NEAR(floor.leg_extra_[2], std::min(0.025, 0.5 * (0.029 - 0.012)), 1e-6);
+    const auto before = floor.leg_extra_[0];
+    step(0, false, 0.0);    // a silent pad at the lift's start is not judged
+    EXPECT_EQ(lm.n_[0], 0); EXPECT_EQ(lm.silent_[0], 1); EXPECT_EQ(floor.leg_extra_[0], before);
+}
