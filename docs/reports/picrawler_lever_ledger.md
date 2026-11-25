@@ -11742,3 +11742,20 @@ Yanks fired 4–29 a run, mostly by the attitude (free swings rock the simulated
 **The catch touch hurt.** Written through the contact channel, `TerrainMemory` stores it as GROUND at the commanded toe — past the face, often in the air — and the path and the landing heights then read a phantom floor. Without it the pair recovers (11/12). *Re-use context:* write the catch as what it is — an obstacle met at that height, a class the memory keeps apart from the ground it lands on — before the memory raises a lift from it.
 
 **Verdict.** `IN_FLIGHT`: path alone `PARTIAL` (sim, n = 12), yank alone `PARTIAL` (sim, n = 12, hangs 6.2 → 2.5), both with the catch written `NULL`, both without `PARTIAL`. The robot A/B is next with both, no catch written (`stepper_block_120s_yp`: `yank_ratio` 3, `lift_path` 1, on the stack config).
+
+### 2026-11-25 (morning) — THE YANK AND THE REMEMBERED PATH ON THE ROBOT: THE YANK `REGRESSION` (ITS ATTITUDE WITNESS FIRES ON THE BACKWARD TIP), THE PATH ALONE `NULL` AGAINST A CONTROL FROM ANOTHER DAY (operator: "run path only")
+
+**Runs** (`mission_20261125_075139_yp`, `b44971a1` deployed, stack config `…__2w__fc20__lts__ths`, 120 s from the start mark; control `mission_20261124_150444_run1125` e01–e03, which ended with the body over block 2 and the front toes reaching block 3 in all three):
+
+| run | arm | ended | where at the end | rear tilt > 4° | frames > 1 A / > 1.5 A | own odometry |
+|---|---|---|---|---|---|---|
+| control e01–e03 | — | deadline ×3 | over block 2, 3/3 | 51 % (n = 75) | 310/167, 23/0, 162/6 | 0.46 m (e01) |
+| e01 | yank 3 + path 1 | `at_limit` ch 9 (phys FR knee at 640 µs, 1.1 s) at 113 s, stall 1.83 A in lower | on block 2, front legs down the far side, rear not up; turned ~45° left | 67 % (n = 24) | 306/154 | 0.30 m |
+| e02 | path 1 | deadline | on top of block 2, turned ~45° left | 60 % (n = 25) | 103/6 | 0.45 m |
+| e03 | path 1 | deadline | at block 2's far end, partly off its left edge, turned left | 59 % (n = 22) | 0/0 (max 0.93 A) | 0.38 m |
+
+**The yank fired on the tip, not on catches.** e01: 13 yanks, all by the attitude, 0 by the current (free-swing median 0.9–1.5°, so the 3° floor was the threshold). The nine on rear legs each carry a 4–15° nose-up pitch with the roll toward the lifted corner at 0.4–1.1 A bus current — the backward tip of the 2026-11-24 entries carried into the swing, at a free swing's current. The robot's real catch (2026-11-24, 16.3° pitch, 14.8° roll at 1.69 A) has the same attitude signature; only the current tells them apart. Each false yank backed the toe off and re-lifted it, keeping the leg in the air longer: rear tips rose 51 → 67 % and progress fell. *Re-use context:* the attitude witness is usable only once the backward tip is fixed, or gated by the current (a yank needs the moving leg's current above its free-swing level); a current-only yank is the next form to try.
+
+**The path alone.** Raises fired 14–15 a run, growing to 9–10 mm as the patch filled at the face, mostly on rear legs. Catch current was low (e03 never passed 1 A), but both runs ended on block 2 where all three controls ended over it, and every run today turned ~45° left where the controls went straight. Rear tips 60 % (n = 47) against 51 %.
+
+**Verdict.** Yank (attitude witness) `REGRESSION` on the robot, n = 1, mechanism read directly (13/13 yanks at free-swing current with the tip's signature). Path alone `NULL`, n = 2, against a control from the previous day: the left turn and the shorter progress are shared by all three of today's runs, so a day effect (the body, the battery, the camera was moved between e02 and e03) is not separated from the lever. *Re-use context:* a same-day control run (no params) before judging the path; the simulator's 12/12 stands as a signal in its own context.
