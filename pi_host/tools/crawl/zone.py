@@ -26,7 +26,7 @@ from collections import deque
 from pathlib import Path
 from typing import Callable, Optional
 
-ZONE_FPS = 10.0
+ZONE_FPS = 15.0
 ZONE_KEEP_HZ = 1.0
 ZONE_RING_S = 120.0
 ZONE_DEAD_S = 2.0
@@ -64,6 +64,10 @@ def _cv2_opener(device: str):
     cap.set(cv2.CAP_PROP_FRAME_WIDTH, SIZE[0])
     cap.set(cv2.CAP_PROP_FRAME_HEIGHT, SIZE[1])
     cap.set(cv2.CAP_PROP_BUFFERSIZE, 1)
+    cap.set(cv2.CAP_PROP_FPS, 30)
+    # the camera's own JPEG, undecoded: a decode and re-encode per frame in this process held the record to 7.4 fps of the
+    # 10 asked (2026-11-25), while the camera itself delivers 30 at 1280x720 MJPG
+    cap.set(cv2.CAP_PROP_CONVERT_RGB, 0)
     return cap
 
 
@@ -105,6 +109,7 @@ class ZoneCam:
 
     def _loop(self):
         import cv2
+        import numpy as np
         cap = None
         while self.run.is_set():
             if cap is None:
@@ -129,9 +134,17 @@ class ZoneCam:
                 time.sleep(1.0)
                 continue
             rt = now_ms()
-            if rt - self.taken_rt < 1000.0 / self.fps - 5.0:
+            period = 1000.0 / self.fps
+            if rt < self.taken_rt + period - 0.5 * (1000.0 / 30.0):
                 continue                    # the read drains the driver's queue at its own rate; we keep ZONE_FPS
-            self.taken_rt = rt
+            # a fixed schedule, not "since the last take": the gap-based gate skipped two frames in three whenever the
+            # camera ran a little under 30 fps (11.6 fps of 15, 2026-11-25)
+            self.taken_rt = rt if rt - self.taken_rt > 2.0 * period else self.taken_rt + period
+            if frame.ndim <= 2 and (frame.ndim == 1 or 1 in frame.shape) and frame.dtype == np.uint8:
+                buf = frame.tobytes()            # the camera's MJPEG frame as it came (CONVERT_RGB 0)
+                if buf[:2] == b"\xff\xd8":
+                    self._take(rt, buf)
+                    continue
             ok, jpg = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, QUALITY])
             if not ok:
                 self.errors += 1

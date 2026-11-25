@@ -10,6 +10,7 @@
                                          line by line until the tap stops -- what the Monitor tool watches.
                                          Never filter it through a shell pipe (see follow())
     crawl cam [--at MS] [--brain] [--scale K]
+    crawl sheet EXP T0 T1 [--n 12] [--crop x0,y0,x1,y1]   the zone camera over a window of a finished run, each tile annotated
                                          the camera frame nearest a Pi-clock time (default: the latest) as a PNG
     crawl zone [--at MS] [--device D]    the overhead webcam's frame nearest a Pi-clock time (default: the latest) as a
                                          JPEG path; with no tap running, one frame straight from the device
@@ -186,6 +187,9 @@ def main(argv: list) -> int:
     if cmd == "replay":
         from .replay import main as replay_main
         return replay_main(rest)
+    if cmd == "sheet":
+        from .sheet import main as sheet_main
+        return sheet_main(rest)
     if cmd == "mission":
         from .mission import main as mission_main
         return mission_main(rest)
