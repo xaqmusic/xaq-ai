@@ -208,8 +208,10 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
     const int n_order = order_.empty() ? 4 : int(order_.size());
     double best_score = -1e9, best_mnext = -1e9; int best_nleg = -1; std::array<Vec3f, 4> best_landed{}; leg_out = -1;
     const int64_t skips0 = plan_skips_;
+    const int64_t escape_n0 = escape_n_;
     const int nland = int(std::floor(plan_land_m_ / plan_cell_m_ + 1e-9));
     protect_ = -1;
+    const int esc_pending = escape_pending_; escape_pending_ = -1;
     check_drift(cx, cz, pred_leg_ >= 0 ? floor_.min_for(pred_leg_) + floor_.margin_extra_m_ : need);
     const int wleg0 = order_.empty() ? 0 : std::clamp(int(order_[size_t((order_pos_ + 1) % n_order)]), 0, 3);
     int urgent = -1;   // the overdue leg's queue jump: the planted leg with the least slack below ext_urgent_m
@@ -227,6 +229,7 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
             if (k == 0 && overdue_ > 0.0 && protect_ < 0) protect_ = c;
         };
         double sx, sz; const double m_now = best_margin_over_shifts(c, ex_.toe_tgt_, cx, cz, sx, sz, true, model_bias(c, cx, cz));
+        if (m_now < need && c == esc_pending) ++escape_next_[2];   // the leg the escape freed is refused after all
         if (m_now < need) { ++skip_nomargin_[size_t(c)]; diagnose_block(c, cx, cz, need); skipped(); continue; }   // feasibility is the base floor's: a learned margin never takes a leg out of the rotation
         if (ex_.miss_reacquire_ > 0.0 && ex_.miss_count_[size_t(c)] >= 2 && k < n_order - 1) { ++miss_skips_; ++skip_miss_[size_t(c)]; continue; }   // let the others step first; the last candidate is never skipped
         // the leg the landing must leave liftable: the wave's own next leg (the one being skipped when c is a later leg --
@@ -247,6 +250,8 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
         double jx = 0.0, jz = 0.0;   // re-acquisition: a leg that missed searches a grid shifted by up to 2 cm, and is penalised by 1 cm of margin per miss
         if (ex_.miss_reacquire_ > 0.0 && ex_.miss_count_[size_t(c)] > 0) { auto nz = [&]{ rng_ = rng_ * 1664525u + 1013904223u; return (double(rng_ >> 8) / 16777216.0 - 0.5) * 0.04; }; jx = nz(); jz = nz(); }
         const double miss_pen = ex_.miss_reacquire_ > 0.0 ? 0.01 * ex_.miss_count_[size_t(c)] : 0.0;
+        const bool esc_on = escape_ > 0.0 && !jump && c != wleg;   // the escape: only a substitute's landing (the wave's own leg was refused)
+        double esc_best = -1e9, esc_m = -1e9; int esc_leg = -1; Vec3f esc_land{}; std::array<Vec3f, 4> esc_landed{};
         for (int ia = -nland; ia <= nland; ++ia) for (int il = -nland / 2; il <= nland / 2; ++il) {
             const double da = ia * plan_cell_m_ + jz, dl = il * plan_cell_m_ + jx;
             Vec3f L(float(ex_.neutral_[size_t(c)].x + hx * da + lx * dl), ex_.toe_tgt_[size_t(c)].y, float(ex_.neutral_[size_t(c)].z + hz * da + lz * dl));
@@ -268,15 +273,33 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
                 double h0, h1; if (in_.patch_h(L.z, L.x, h0) && in_.patch_h(L.z + face_gap_m_, L.x, h1) && h1 - h0 >= ex_.land_edge_m_) { score -= face_penalty_m_; ++face_penalties_; }
             }
             if (score > leg_best) { leg_best = score; leg_land = L; leg_mnext = m_next; leg_landed = landed; }
+            if (esc_on) {   // the best any OTHER refused leg's margin over its own need, if the substitute lands here
+                double m_any = -1e9; int r_any = -1;
+                for (int R = 0; R < 4; ++R) {
+                    if (R == c || R == nleg) continue;
+                    double esx, esz; const double mr = best_margin_over_shifts(R, landed, cx, cz, esx, esz, false) - (floor_.min_for(R) + floor_.margin_extra_m_);
+                    if (mr > m_any) { m_any = mr; r_any = R; }
+                }
+                const double esc = std::min(m_any, 0.03) + plan_adv_w_ * fwd - miss_pen;
+                if (esc > esc_best) { esc_best = esc; esc_m = m_any; esc_leg = r_any; esc_land = L; esc_landed = landed; }
+            }
         }
         if (leg_best <= -1e8) { ++skip_noland_[size_t(c)]; skipped(); continue; }
+        if (esc_on && leg_mnext < need_n && esc_leg >= 0 && esc_m >= 0.0) {   // no landing frees the wave's leg and one frees another: land there, and that leg is the one the plan expects next
+            leg_best = esc_best; leg_land = esc_land; leg_landed = esc_landed; leg_mnext = esc_m + floor_.min_for(esc_leg) + floor_.margin_extra_m_; nleg = esc_leg; ++escape_n_;
+        }
         if (jump) { best_score = leg_best; leg_out = c; land_out = leg_land; sx_out = sx; sz_out = sz; best_mnext = leg_mnext; best_nleg = nleg; best_landed = leg_landed; ++urgent_jumps_; jumped_ = true; break; }   // the urgent leg steps; the wave's turn is not consumed
+        if (esc_pending >= 0 && c == esc_pending && !jump && k > 0) {   // the escape's second half: the leg it freed steps before any other substitute
+            best_score = leg_best; leg_out = c; land_out = leg_land; sx_out = sx; sz_out = sz; best_mnext = leg_mnext; best_nleg = nleg; best_landed = leg_landed; break;
+        }
         if (leg_best > best_score) { best_score = leg_best; leg_out = c; land_out = leg_land; sx_out = sx; sz_out = sz; best_mnext = leg_mnext; best_nleg = nleg; best_landed = leg_landed; if (k == 0) { order_pos_ = pos; jumped_ = false; } }   // a later leg's step does not consume the wave's turn
         if (k == 0) break;   // the wave's own next leg is feasible: take it (the search ranks its landing and shift, not its turn)
     }
     if (protect_ >= 0) ++overdue_decisions_;
     if (leg_out >= 0 && inner_room_w_ > 0.0) { const double ro = inner_room(ex_.toe_tgt_, leg_out, sx_out, sz_out); ++inner_room_n_; inner_room_sum_ += ro; if (ro < inner_room_cap_m_) ++inner_room_tight_; }
     if (leg_out >= 0) ++next_lift_[best_mnext >= floor_.min_for(best_nleg) + floor_.margin_extra_m_ ? 0 : 1];
+    if (escape_ > 0.0 && esc_pending >= 0) { ++escape_next_[leg_out == esc_pending ? 0 : 1]; }
+    if (escape_ > 0.0 && leg_out >= 0 && best_nleg >= 0 && escape_n_ > escape_n0) escape_pending_ = best_nleg;
     if (leg_out >= 0) { pred_leg_ = best_nleg; pred_step_ = leg_out; pred_m_ = best_mnext; pred_toes_ = best_landed; pred_cx_ = cx; pred_cz_ = cz; } else pred_leg_ = -1;
     protect_ = -1;
     score_out = best_score; last_plan_skips_ = int(plan_skips_ - skips0);

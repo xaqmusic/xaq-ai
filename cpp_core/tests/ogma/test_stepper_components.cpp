@@ -342,3 +342,38 @@ TEST(ScaffoldPlanner, InnerRoom_TheMarginShiftKeepsTheOppositeToeOffItsInnerReac
     EXPECT_GE(margin_after(*on, ion), 0.005 + 0.005 - 1e-9) << "and still gives the leg its margin";
     EXPECT_EQ(on->pl.inner_room_n_, 1);
 }
+
+TEST(ScaffoldPlanner, Escape_InTheSupportDeadlockTheFreeLegLandsWhereAnotherRefusedLegCanLift_AndOffItIsUntouched) {
+    // the block bench's pad-release seed 6, inside its loop (the front-right landed 122 times): the front-right is the one leg the
+    // search steps; the wave's leg (the front-left) is refused and no front-right landing frees it, so off, it lands where it frees nothing
+    auto rig = [](double esc) {
+        auto r = std::make_unique<Rig>(); r->pl.plan_ = 1.0; r->pl.land_r_min_m_ = 0.07; r->pl.escape_ = esc;
+        const float T[4][3] = {{-0.072f, -0.089f, 0.095f}, {0.109f, -0.067f, 0.132f}, {-0.072f, -0.079f, -0.088f}, {0.102f, -0.099f, -0.028f}};
+        for (int i = 0; i < 4; ++i) r->ex.toe_tgt_[size_t(i)] = Vec3f(T[i][0], T[i][1], T[i][2]);
+        r->in.support_[3] = 0.004f; r->in.support_[2] = 0.003f;
+        r->pl.order_pos_ = 0;   // the wave's next leg is the front-left
+        return r;
+    };
+    auto liftable_after = [](Rig& r, const StepIntent& in, int R) {   // can R lift (some feasible shift gives it the margin) once the step has landed
+        auto t = r.ex.toe_tgt_; for (auto& q : t) { q.x -= float(in.sx); q.z -= float(in.sz); } t[size_t(in.leg)] = in.land;
+        double sx, sz; return r.pl.best_margin_over_shifts(R, t, double(r.in.support_[3]), double(r.in.support_[2]), sx, sz, false) >= 0.01;
+    };
+    auto off = rig(0.0); const StepIntent io = off->pl.decide();
+    ASSERT_EQ(io.kind, StepIntent::Plan); ASSERT_EQ(io.leg, 1) << "the case: only the front-right is stepped";
+    EXPECT_EQ(off->pl.escape_n_, 0);
+    ASSERT_FALSE(liftable_after(*off, io, 0) || liftable_after(*off, io, 2) || liftable_after(*off, io, 3)) << "the case: the step frees no other leg";
+    auto on = rig(1.0); const StepIntent ion = on->pl.decide();
+    ASSERT_EQ(ion.kind, StepIntent::Plan); EXPECT_EQ(ion.leg, 1);
+    EXPECT_EQ(on->pl.escape_n_, 1);
+    EXPECT_FALSE(liftable_after(*on, ion, 0)) << "the wave's leg is still refused (no landing frees it)";
+    EXPECT_TRUE(liftable_after(*on, ion, 2) || liftable_after(*on, ion, 3)) << "the escape landing leaves the rear-left or the rear-right liftable";
+    EXPECT_TRUE(on->pl.landing_ok(1, ion.land));
+    EXPECT_EQ(on->pl.escape_pending_, on->pl.pred_leg_) << "and that leg is the one the plan expects next";
+    // the step done (the shift walked, the toe landed; a substitute does not consume the wave's turn): the next decision steps the freed leg
+    const int freed = on->pl.escape_pending_;
+    for (auto& q : on->ex.toe_tgt_) { q.x -= float(ion.sx); q.z -= float(ion.sz); }
+    on->ex.toe_tgt_[size_t(ion.leg)] = ion.land;
+    const StepIntent nx = on->pl.decide();
+    ASSERT_EQ(nx.kind, StepIntent::Plan); EXPECT_EQ(nx.leg, freed);
+    EXPECT_EQ(on->pl.escape_next_[0], 1); EXPECT_EQ(on->pl.escape_next_[2], 0);
+}

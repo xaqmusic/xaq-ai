@@ -120,6 +120,16 @@ public:
     double inner_room_w_ = 0.0; double inner_room_cap_m_ = 0.02;
     double inner_room(const std::array<Vec3f, 4>& toes, int skip, double sx, double sz) const;
     int64_t inner_room_n_ = 0, inner_room_tight_ = 0; double inner_room_sum_ = 0.0;
+    // THE ESCAPE (2026-11-25; escape 0 = off, byte-identical): in the support deadlock the free leg keeps landing where it frees
+    // nothing -- a substitute's landing is scored only by the wave's own next leg, and in the loop no landing frees that one --
+    // while a landing within a centimetre of its neutral place would let ANOTHER refused leg lift in 13 of 14 loop stances (offline
+    // probe, block bench).  On: when a substitute steps (the wave's leg was refused) and none of its landings leaves the wave's
+    // leg liftable, it lands where it leaves the best other leg (not itself, not the wave's) liftable, if any does, ranked as the
+    // search ranks (that margin capped at 3 cm, plus the advance), and that leg becomes the one the plan expects next.
+    // At the next decision that leg steps before any other substitute when it has a feasible step (first bench without it: the
+    // free leg's own escape landing outscored the freed leg's step, 18 of 575 freed legs stepped, loops 1/12 -> 6/12).
+    // escape_n_: landings so chosen; escape_next_: the next decision stepped that leg / another / found it refused.
+    double escape_ = 0.0; int64_t escape_n_ = 0; std::array<int64_t, 3> escape_next_{}; int escape_pending_ = -1;
     std::array<int64_t, 2> next_lift_{};
     // THE PLAN DRIFT (2026-11-14, an instrument, always on, decides nothing): each decision's prediction for the next leg -- its lift
     // margin over the toes the plan expects (the others moved by the planned shift, the stepping toe at its planned landing) and the
