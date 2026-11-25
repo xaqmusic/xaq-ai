@@ -11767,3 +11767,23 @@ Yanks fired 4–29 a run, mostly by the attitude (free swings rock the simulated
 - *The difference is the last 40 s.* The stepper's odometry keeps pace with the controls to 100 s (path 0.41 / 0.33 m, controls 0.37–0.39 m), and the sheets match until ~80 s. The same-day control then gets its rear legs over the face by ~124 s, itself marginally (two hangs, a phase timeout and a 2.41 A forced swing in that window); the path runs do not.
 - *Raised rear steps take longer at the face.* In the window after 75 s, 4 of the 7 rear steps the path raised ran 2.4–6.2 s in the air with phase timeouts (the toe not reaching the higher target in time), against 0.6–1.6 s for the unraised rear steps. A raise that the leg cannot deliver costs the step.
 - *The tip and the hit.* Over the seven runs (175 rear swings), swings that hit an obstacle had sunk further — but measured over the lift phase alone, before the toe can reach the face, the link mostly goes (hit rate 40 % at < 10 mm, 68 % at 10–20 mm, n = 34; 43 % at 20–30 mm, n = 7): most of the sink comes with the hit. At 5 Hz this does not show the tip eating the lift's clearance; the 50 Hz feed and a toe-height truth would.
+
+### 2026-11-25 (late morning) — THE STANCE BALANCE ON FLAT FLOOR: NO TOE STANDS OFF THE FLOOR BY MORE THAN ~2 mm; THE STANCE IS SOFT, AND PHYS FR AND RL STAY IN CONTACT AFTER AN 8 mm RAISE (operator: "do the offline read first, then the balance measurement")
+
+**Why.** The stand pose and servo map were never measured to balance (operator, 2026-11-24), and the single-leg lift probe split the corners by diagonal (phys RR and FL stable after a 6 mm shift, RL and FR still tipping after 18 mm) — the signature of a table resting on its long diagonal.
+
+**What was measured** (`pi_host/tools/stance_balance_probe.py`, new; benchd calibration channel; flat floor at the start mark; record `~/xaq_robot_runs/stance_balance/stance_balance_20261125_092628_flat_stand.jsonl`, reader `analysis_20261125/balance.py`): from `stand`, one toe at a time moved straight down (pressing) and up in the body frame, 2 mm steps to ±8 mm, the other three held by IK; per point the fused tilt, bus current and the four pads. Two reps per leg. The rise of the moved leg's own corner (deg, against the preceding 0):
+
+| leg | press 2 / 4 / 6 / 8 mm | raise 2 / 4 / 6 / 8 mm | own pad at raise 2…8 mm |
+|---|---|---|---|
+| FL | +0.03…+0.32 / +0.33…+0.46 / +0.41…+0.44 / +0.50…+0.61 | −0.14…−0.18 / −0.35…−0.61 / −0.53…−0.77 / −0.79…−0.80 | silent (directional pad) |
+| FR | +0.07 / +0.44…+0.49 / +0.75…+0.86 / +0.74…+0.76 | −0.22…−0.25 / −0.53…−0.63 / −0.68…−0.89 / −1.18…−1.31 | **1300–2150, contact throughout** |
+| RL | +0.10 / +0.57…+0.59 / +0.87…+1.03 / +0.96…+1.09 | −0.26…−0.31 / −0.54…−0.58 / −0.52…−0.88 / −1.06…−1.27 | **970–1850, contact throughout** |
+| RR | +0.18…+0.22 / +0.51…+0.55 / +0.46…+0.73 / +0.95…+1.09 | −0.03…−0.22 / −0.34…−0.36 / −1.12…−1.17 / −1.53…−1.54 | silent |
+
+**Read.**
+- *No wobbly table beyond ~2 mm.* Every corner follows its toe from the first 2 mm of raising, and from 2–4 mm of pressing. A toe standing clear of the floor would show a flat stretch on the raise side; none does. The stand-pose geometry on flat floor is level to about 2 mm, so re-balancing the pose is not the lever.
+- *The stance is soft.* An 8 mm raise drops the corner only 0.8–1.5° (2–3 mm at the toe's lever), and the phys FR and RL pads still read contact at 8 mm: those legs stand compressed by more than ~5 mm (servo give under load). FL and RR pads are silent in the stand, so their share is not read from the pads; their corners respond as strongly.
+- *What it explains.* The first several millimetres of every FR or RL lift decompress the leg while its corner sinks — the 15–40 mm sag the stepper's own SagSense reports and the clearance a lift loses before the swing. It does not by itself explain why RL and FR tip more than RR and FL in the lift probe; the twist sweep (2026-11-24, unloading FR and RL) helped FR and RR and hurt RL.
+
+**Verdict.** Measurement, not a lever: stand-pose imbalance on flat floor `NULL` (≤ ~2 mm, n = 2 reps per leg). *Re-use context:* repeat on the block (a corner on the tread) and at the stepper's shifted poses, where the load moves; a per-leg compliance figure (corner sink per unit load) needs a known load, not available on this rig. *Next proposed:* a lift that predicts when the toe actually leaves — a reading pad releasing (FR, RL) or the lift touch on the others — and swings only after it, with the lift's clearance counted from the release, so the decompression stops eating the clearance.
