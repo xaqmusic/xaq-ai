@@ -56,6 +56,17 @@ public:
     YankSense yank_; double yank_up_m_ = 0.02, yank_back_m_ = 0.02; int yank_max_ = 2; int yank_step_n_ = 0; int64_t yank_stall_seen_ = 0;
     std::array<int64_t, 4> yanks_{}; int64_t yank_by_imu_ = 0, yank_by_cur_ = 0, yank_gave_up_ = 0; std::array<int, 4> catch_latch_{};
     double lift_path_ = 0.0; int64_t path_raises_ = 0; double path_raise_sum_ = 0.0;   // lifts the learned margin waited for and the base floor took (the shift spent, blocked, arrived or stalled): LiftMargin, 2026-11-24
+    // THE RELEASE (2026-11-25; release_lift 0 = off, byte-identical).  The stance is soft: on the robot phys FR and RL stand
+    // compressed by more than ~5 mm, and their pads still read contact after an 8 mm raise (stance_balance_probe), so the
+    // first millimetres of a lift only unload the leg while its corner sinks, and the swing starts lower than its clearance
+    // says.  The prediction: a toe asked up has left the floor.  The error: its own pad still reads.  For a leg whose pad
+    // read contact when the lift began, the lift goes on rising until the pad lets go (release_ticks in a row), and the top
+    // is counted from there: at least the release height + lift_clear_m.  Never more than release_max_m over the lift the
+    // step planned.  A leg whose pad was silent at the lift is not judged (a directional pad's silence is not release).
+    double release_lift_ = 0.0, release_max_m_ = 0.03; int release_ticks_ = 2;
+    bool rl_armed_ = false, rl_released_ = false; int rl_off_run_ = 0; double rl_cap_ = 0.0;
+    int64_t rl_armed_n_ = 0, rl_released_n_ = 0, rl_raised_n_ = 0, rl_rising_ticks_ = 0, rl_capped_n_ = 0;
+    double rl_rise_sum_ = 0.0, rl_raise_sum_ = 0.0;
 
     int phase_max_ticks_ = 60;   // a LIFT or SWING that has not arrived by then goes on (an unreachable target must not stop the walk; 150 looked like a freeze at a wall)
     // THE OBSTACLE REFLEX and THE RESET (operator, 2026-11-08: "when the robot collides with one of the walls it freezes;

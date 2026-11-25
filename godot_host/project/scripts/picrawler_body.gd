@@ -13480,6 +13480,9 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 		if ps.has("yank"):   # the yank (2026-11-24), only when it is on: [yanks per leg x4, by the attitude, by the current, re-lifts spent, the free swings' median deg, threshold deg, swings learned]
 			var yk: Array = ps.get("yank", [])
 			if yk.size() >= 10: line["ps_yank"] = [int(yk[0]), int(yk[1]), int(yk[2]), int(yk[3]), int(yk[4]), int(yk[5]), int(yk[6]), snappedf(float(yk[7]), 0.01), snappedf(float(yk[8]), 0.01), int(yk[9])]
+		if ps.has("release"):   # the release (2026-11-25), only when it is on: [lifts judged, released, raised, ticks risen past the plan, capped, mean rise at release m, mean raise m]
+			var rl: Array = ps.get("release", [])
+			if rl.size() >= 7: line["ps_rel"] = [int(rl[0]), int(rl[1]), int(rl[2]), int(rl[3]), int(rl[4]), snappedf(float(rl[5]), 0.0001), snappedf(float(rl[6]), 0.0001)]
 		if ps.has("lift_path"):   # the remembered path (2026-11-24): [lifts raised, mean raise m]
 			var lp: Array = ps.get("lift_path", [])
 			if lp.size() >= 2: line["ps_lpath"] = [int(lp[0]), snappedf(float(lp[1]), 0.0001)]

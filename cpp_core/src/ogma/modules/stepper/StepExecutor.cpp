@@ -374,6 +374,10 @@ void StepExecutor::step_machine() {
             lift_dy_ = lift_h_ - stance_h;                           // the lift as a BODY-frame rise over the stance (a gravity conversion on a rolling body ran a target up and the leg into its stops, 2026-11-08)
             if (miss_reacquire_ > 0.0 && miss_count_[size_t(leg_)] > 0) { const double drop = std::min(0.01 * miss_count_[size_t(leg_)], std::max(0.0, lift_clear_m_ - 0.015)); lift_h_ -= drop; lift_dy_ -= drop; }   // a re-attempt lifts lower
             phase_ = Phase::Lift; phase_ticks_ = 0; left_ground_ = false; obstacle_run_ = 0; hang_run_ = 0; swing_v_fwd_ = 0.0; swing_d_fwd_ = 0.0; clip_run_ = 0; lower_retreats_ = 0; lift_from_ = cur; lift_latch_[size_t(leg_)] = false; hold_[size_t(leg_)] = false;
+            if (release_lift_ > 0.0) {   // THE RELEASE: judged only for a toe whose own pad reads contact as the lift begins
+                rl_armed_ = in_.have_contact_ && in_.contact_[size_t(leg_)] > 0.5f; rl_released_ = false; rl_off_run_ = 0;
+                rl_cap_ = lift_dy_ + release_max_m_; if (rl_armed_) ++rl_armed_n_;
+            }
         }
         break; }
     case Phase::Lift:
@@ -447,6 +451,14 @@ void StepExecutor::step_machine() {
             break;
         }
         const bool freeing3 = free_form_ == 3 && free_pending_ > 0;
+        if (release_lift_ > 0.0 && rl_armed_ && !rl_released_ && in_.have_contact_) {   // THE RELEASE: the pad let go -- the clearance counts from here
+            rl_off_run_ = in_.contact_[size_t(leg_)] > 0.5f ? 0 : rl_off_run_ + 1;
+            if (rl_off_run_ >= release_ticks_) {
+                rl_released_ = true; ++rl_released_n_; rl_rise_sum_ += double(tg.y - lift_from_.y);
+                const double want = std::min(rl_cap_, double(tg.y) + stand_h_m_ + lift_clear_m_);
+                if (want > lift_dy_) { ++rl_raised_n_; rl_raise_sum_ += want - lift_dy_; lift_h_ += want - lift_dy_; lift_dy_ = want; }
+            }
+        }
         Vec3f top(float(tg.x + (freeing3 ? free_out_dx_ : 0.0)), float(-stand_h_m_ + lift_dy_), tg.z);
         if (freeing3) { Vec3f probe = top; if (kin_.sector_clamp(leg_, probe)) top.x = probe.x; }   // outward only as far as the leg's sector allows
         const double dy = double(top.y - tg.y), dx = double(top.x - tg.x), step = lift_v_ * dt_;
@@ -457,6 +469,10 @@ void StepExecutor::step_machine() {
             const Vec3f cmd_now = kin_.toe_of(leg_, angles_[size_t(leg_)]);
             if (len(sub(cmd_now, tg)) > unreach_tol_m_) ++clip_run_; else clip_run_ = 0;
             if (clip_run_ >= clip_ticks_) { tg = cmd_now; lift_dy_ = double(tg.y) + stand_h_m_; ++clips_; clip_run_ = 0; phase_ = Phase::Swing; phase_ticks_ = 0; break; }
+        }
+        if (arrived && release_lift_ > 0.0 && rl_armed_ && !rl_released_ && phase_ticks_ <= phase_max_ticks_) {   // THE RELEASE: at the top and the pad still reads -- go on up, to the cap
+            if (lift_dy_ < rl_cap_ - 1e-9) { const double up = std::min(step, rl_cap_ - lift_dy_); lift_dy_ += up; lift_h_ += up; ++rl_rising_ticks_; break; }
+            ++rl_capped_n_; rl_armed_ = false;   // the cap: the step goes on as it would have
         }
         if (arrived && len(sub(kin_.toe_of(leg_, angles_[size_t(leg_)]), tg)) < 2.0 * kin_.p.ik_tol_m) { phase_ = Phase::Swing; phase_ticks_ = 0; }
         else if (phase_ticks_ > phase_max_ticks_ * (freeing3 ? 2 : 1)) { ++phase_timeouts_; phase_ = Phase::Swing; phase_ticks_ = 0; }

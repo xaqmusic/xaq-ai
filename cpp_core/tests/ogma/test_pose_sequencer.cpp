@@ -555,13 +555,15 @@ namespace {
 // A floor at -0.09 m in the body frame.  The pads of the legs in `blind` never read.  A toe commanded below the floor
 // raises the body point above it by the depth (a rigid leg on a rigid floor): the up vector tilts by exactly that.
 struct LiftRun { double sunk = 0, missed = 0, landings = 0, lift = 0, creep_lift = 0, pad_first = 0, shadow = 0, shadow_creep = 0, deepest = 0; std::vector<float> last_out; std::vector<float> touch; int steps = 0; int cycles = 0; int front_steps = 0, hind_steps = 0; nlohmann::json diag; };
-LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000, std::vector<int> flicker = {}, std::function<float(uint64_t, int, PoseSequencer::Phase)> current = nullptr) {
+LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000, std::vector<int> flicker = {}, std::function<float(uint64_t, int, PoseSequencer::Phase)> current = nullptr,
+                 std::vector<int> soft = {}, double soft_m = 0.0) {
     p.emplace("engage", ogma::ParamValue{1.0}); p.emplace("engage_ramp_ticks", ogma::ParamValue{int64_t{10}}); p.emplace("engage_min_tick", ogma::ParamValue{int64_t{0}});
     p.emplace("belly_topic", ogma::ParamValue{std::string("")}); p.emplace("engage_min_contacts", ogma::ParamValue{int64_t{2}});
     Fix f(p); LiftRun r;
     f.bus.subscribe("reality.proprio.foot_touch", ogma::SubscriptionKind::Direct, [&r](std::string_view, ogma::MessagePtr msg){ auto t = std::dynamic_pointer_cast<const ogma::ProprioToken>(msg); r.touch.assign(t->values.data(), t->values.data() + t->values.size()); });
     std::vector<float> contact = {1, 1, 1, 1}, up = {0, 1, 0};
     std::array<int, 4> planted{1000, 1000, 1000, 1000};   // ticks since each toe came down (a flickering pad reads for its first 15 only; silent at the stand)
+    std::array<double, 4> lift_y0{}; std::array<bool, 4> was_air{};   // a SOFT leg (the robot's compressed stance) keeps its pad reading for the first soft_m of a lift
     for (uint64_t t = 0; t < uint64_t(ticks); ++t) {
         const int leg = f.m.active_leg(); auto d = f.m.diag_snapshot();
         double ux = 0.0, uz = 0.0;
@@ -574,6 +576,9 @@ LiftRun lift_run(ogma::ParamMap p, std::vector<int> blind, int ticks = 4000, std
             if (in_air) planted[size_t(i)] = -1; else if (down && planted[size_t(i)] < 1000) ++planted[size_t(i)]; else if (lowering && planted[size_t(i)] < 0) planted[size_t(i)] = -1;
             const bool flick = std::find(flicker.begin(), flicker.end(), i) != flicker.end();
             contact[size_t(i)] = (down && !is_blind && (!flick || (planted[size_t(i)] >= 0 && planted[size_t(i)] < 15))) ? 1.0f : 0.0f;
+            if (in_air && !was_air[size_t(i)]) lift_y0[size_t(i)] = y;
+            was_air[size_t(i)] = in_air;
+            if (in_air && !is_blind && std::find(soft.begin(), soft.end(), i) != soft.end() && y - lift_y0[size_t(i)] < soft_m) contact[size_t(i)] = 1.0f;
             const double depth = in_air ? 0.0 : std::max(0.0, -0.09 - y);
             if (depth > 0.0 && (x * x + z * z) > 1e-6) { ux += depth * x / (x * x + z * z); uz += depth * z / (x * x + z * z); r.deepest = std::max(r.deepest, depth); }
         }
@@ -849,4 +854,26 @@ TEST(PoseSequencer, EngageStanceFromTheBodyTakesTheBodysToesNotTheGaitsCommand) 
     double far = 0.0;
     for (int i = 0; i < 4; ++i) far = std::max(far, double(std::hypot(gait[size_t(i)].x - xz[size_t(2 * i)], gait[size_t(i)].z - xz[size_t(2 * i + 1)])));
     EXPECT_GT(far, 0.02) << "with engage_stance 0 the stance is the gait's, not the body's toes";
+}
+
+TEST(PoseSequencer, Release_ASoftLegsLiftGoesOnUntilItsPadLetsGo_AndTheClearanceCountsFromThere) {
+    const std::vector<int> rear = {2, 3};   // the robot's soft legs carry ~5+ mm of compression; here the rear pads read for the first 8 mm of a lift
+    const LiftRun off = lift_run({}, {}, 4000, {}, nullptr, rear, 0.008);
+    EXPECT_FALSE(off.diag.contains("release")) << "off: no diag, nothing judged";
+    const LiftRun on = lift_run({{"release_lift", ogma::ParamValue{1.0}}}, {}, 4000, {}, nullptr, rear, 0.008);
+    ASSERT_TRUE(on.diag.contains("release"));
+    const auto& rl = on.diag["release"];
+    EXPECT_GT(rl[0].get<double>(), 10) << "lifts judged: every leg's pad reads as its lift begins";
+    EXPECT_EQ(rl[1].get<double>(), rl[0].get<double>()) << "every judged toe let go before the cap";
+    EXPECT_EQ(rl[4].get<double>(), 0) << "none capped";
+    const LiftRun stiff = lift_run({{"release_lift", ogma::ParamValue{1.0}}}, {}, 4000);   // every pad lets go at once
+    const double rise_soft = on.diag["release"][5].get<double>(), rise_stiff = stiff.diag["release"][5].get<double>();
+    EXPECT_GT(rise_soft, rise_stiff + 0.002) << "the soft rear toes release higher: the mean rise at release carries their compression";
+    EXPECT_LT(rise_stiff, 0.004) << "a stiff toe lets go within a tick or two of travel";
+    EXPECT_GT(on.diag["release"][6].get<double>(), stiff.diag["release"][6].get<double>()) << "... so their tops are raised more";
+    EXPECT_LE(on.diag["release"][6].get<double>(), 0.03 + 1e-9) << "never more than release_max_m";
+    EXPECT_GE(on.steps, int(0.85 * off.steps)) << "the higher rear lifts cost time (the extra rise at the same lift speed: 39 v 44 steps when built), not the crawl";
+    const LiftRun blind = lift_run({{"release_lift", ogma::ParamValue{1.0}}}, {2, 3}, 2500);
+    const LiftRun all = lift_run({{"release_lift", ogma::ParamValue{1.0}}}, {}, 2500);
+    EXPECT_LT(blind.diag["release"][0].get<double>(), all.diag["release"][0].get<double>()) << "a leg whose pad is silent at the lift is not judged";
 }
