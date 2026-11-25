@@ -11693,3 +11693,28 @@ No fall and no reset in the 30 runs with the lever. Landings 76 → 91 a run on 
 **Verdict.** `IN_FLIGHT`: the robot A/B is next (`stepper_block_120s_lm`: `lm_gain` 0.5, `lm_max_m` 0.020, against the control and the fixed 10 mm arm of the entry above). What would refute it: rear tilt > 4° not below the control's 51 % with phys RL's share not falling, or a loop in place. Each mission starts a fresh brain, so the margins are learned within the run; persisting them across runs (`snapshot_state`) is not built.
 
 **The principle.** A learner may raise the bar on what it can reach; it must not raise it past what the body can deliver. Gate the learned requirement by the state that makes it attainable, and keep feasibility on the floor that is always attainable.
+
+### 2026-11-24 (late night) — THE LEARNED PER-LEG MARGIN ON THE ROBOT: `PARTIAL`; IT MATCHES THE FIXED 10 mm ARM ON REAR TIPS WITHOUT ITS LOOP OR ITS SLOW CROSSING, LEAVES PHYS RL, AND ITS ERROR CHANNEL IS CONFOUNDED BY A TOE CAUGHT ON THE LEDGE (operator, run 1: "the back legs fell off the block and became hung when the front legs kept moving forward"; run 3: "the left rear leg got caught on the ledge. you should see the IMU register the shift backward when it attempted the swing")
+
+**Runs.** Deployed `b46d165d` (ogma_host rebuilt on the Pi). Missions `~/xaq_robot_runs/mission_20261124_180710_lm` (e01, e02) and `…_181737_lm2` (e01), spec `stepper_block_120s_lm` (`lm_gain` 0.5, `lm_max_m` 0.020, read back). e02 ended at 87 s on the session's lease (a 1 s gap in the laptop's lines; the laptop's ssh to the Pi timed out 7 s later; the Pi did not reboot, the HAT did not reset, the deadman folded the robot ~2 min later); its brain log was copied from the Pi, no card.
+
+**Against the control (run1125) and the fixed 10 mm arm (m10), three runs each:**
+
+| | control | 10 mm fixed | learned |
+|---|---|---|---|
+| rear lifts tilting > 4° | 51 % | 42 % | 42 % (52 / 44 / 32 % by run) |
+| phys RL (sim rr) | 53 % | 58 % | 50 % |
+| phys RR (sim rl) | 49 % | 30 % | 36 % |
+| front lifts > 4° | 30 % | 14 % | 23 % |
+| flat landing spread (first 30 s) | 10.2 mm | 7.9 mm | 14.0 mm |
+| body over block 2's face | ~79 / 110 / 80 s | ~105 / ~110 / ~118 s | ~80–90 / ~80 / ~70 s |
+| longest same-leg run | 3 / 3 / 4 | 2 / **31** / 4 | 2 / 1 / 3 |
+| peak current | 2.3 / 1.4 / 2.0 A | 1.3 / 1.6 / 1.2 A | 2.7 / 2.4 / 2.3 A |
+
+Learned extras at the end (sim fl/FR, fr/FL, rl/RR, rr/RL): 7.7 / 3.1 / 20 / 20, 13.9 / 3.1 / 12.8 / 19.6, 1.5 / 7.9 / 13.3 / 20 mm; phys RL saturates in every run; waivers 15 / 9 / 7.
+
+**The confound.** Phys RL's large "tips" include toes caught on the block's ledge: lm2 e01 at 91.5 s a swing pitched the body 16.3° nose-up and 14.8° in roll at 1.69 A, at 104.5 s 8.7° at 2.10 A (free swings of that leg 0.35–0.49 A); lm e01 87 s, the stall sense on phys RL in a swing, 1.5 A. The learner books a catch as a support tip and raises the leg's margin (RL 12 → 20 mm at 91.5 s) — a margin cannot free a caught toe, and the larger forward shift may stretch the rear legs further behind (operator's run 1).
+
+**Verdict.** `PARTIAL` (n = 3, a signal): the rear-tip rate of the fixed 10 mm margin with the control's crossing speed and no loop in place; phys RL unchanged; landing spread and peak current worse. *Re-use context:* (1) learn only from steps whose leg moved freely — the stall sense (servo current) or a current ratio over the step marks a catch, and a catch is not a support sample ("confounds ride in the channel"); (2) the catches themselves are the rear-legs-bound-up problem, which wants the swing to clear the ledge the front toes already found (the terrain memory along the swing path), not a margin.
+
+**The principle.** An error channel that a different failure also drives will teach the wrong lesson with full confidence: a toe caught on a ledge tips the body exactly like missing support. Publish the state that tells them apart (here the servo current) and learn only where it says the step was free.
