@@ -108,6 +108,18 @@ public:
     // that leaves the next leg liftable ranks above every landing that does not; the advance chooses among those.  next_lift_ counts
     // the chosen landings [left the next leg liftable, did not] (an instrument, always on).
     double plan_next_first_ = 0.0;
+    // THE INNER ROOM (2026-11-25; inner_room_w 0 = off, byte-identical): the support deadlock -- one leg landing in place 20-135
+    // times while the other three are skipped at every decision (block bench: control 1/12, release 1/12, pad-release margin 7/12;
+    // the robot's 10 mm margin, 2026-11-24) -- is refused, in every looping run, by the INNER reach: the cheapest margin-giving shift
+    // for each skipped leg would take another planted toe within reach_min_m of its hip; never "grid".  It forms within one to three
+    // landings: the forward-first key takes the most forward shift that gives the lifting leg its margin, and a rear leg's margin
+    // shift points at the opposite front toe (seed 2: one rear-right shift took the front-left toe from 95 to 62 mm of its hip).
+    // The constraint is hard and nothing in the objective restores what it protects (the principle of 2026-11-13/14).  On: among
+    // the margin-giving shifts, the key gains inner_room_w x the smallest room a planted toe keeps to its inner reach, capped at
+    // inner_room_cap_m.  inner_room_n_ / tight_ / sum_: the plans, those leaving a planted toe inside the cap, the summed smallest room.
+    double inner_room_w_ = 0.0; double inner_room_cap_m_ = 0.02;
+    double inner_room(const std::array<Vec3f, 4>& toes, int skip, double sx, double sz) const;
+    int64_t inner_room_n_ = 0, inner_room_tight_ = 0; double inner_room_sum_ = 0.0;
     std::array<int64_t, 2> next_lift_{};
     // THE PLAN DRIFT (2026-11-14, an instrument, always on, decides nothing): each decision's prediction for the next leg -- its lift
     // margin over the toes the plan expects (the others moved by the planned shift, the stepping toe at its planned landing) and the

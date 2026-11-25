@@ -313,3 +313,32 @@ TEST(LiftMargin, PadReleaseSource_ALateReleaseAsksForMore_ACleanOneGivesBack_ASi
     step(0, false, 0.0);    // a silent pad at the lift's start is not judged
     EXPECT_EQ(lm.n_[0], 0); EXPECT_EQ(lm.silent_[0], 1); EXPECT_EQ(floor.leg_extra_[0], before);
 }
+
+TEST(ScaffoldPlanner, InnerRoom_TheMarginShiftKeepsTheOppositeToeOffItsInnerReach_AndOffTheSearchIsUntouched) {
+    // the stance of the support deadlock's onset: the front-right toe (opposite the wave's first leg, the rear-left) drawn in
+    // toward its hip, so the most forward margin-giving shift for the rear-left takes it close to its inner reach
+    auto rig = [](double w) {
+        auto r = std::make_unique<Rig>(); r->pl.plan_ = 1.0; r->pl.inner_room_w_ = w;
+        const Vec3f hip = r->kin.hip1(1); Vec3f& t = r->ex.toe_tgt_[1];
+        const double dx = t.x - hip.x, dz = t.z - hip.z, d = std::hypot(dx, dz), want = r->kin.p.reach_min_m + 0.016;
+        t.x = float(hip.x + dx / d * want); t.z = float(hip.z + dz / d * want);
+        return r;
+    };
+    auto margin_after = [](Rig& r, const StepIntent& in) {
+        std::array<std::array<double, 2>, 3> t3{}; int kk = 0;
+        for (int i = 0; i < 4; ++i) if (i != in.leg && kk < 3) { t3[size_t(kk)] = {double(r.ex.toe_tgt_[size_t(i)].x) - in.sx, double(r.ex.toe_tgt_[size_t(i)].z) - in.sz}; ++kk; }
+        double a, b; return tri_margin(t3, double(r.in.support_[3]), double(r.in.support_[2]), a, b);
+    };
+    auto off = rig(0.0); const StepIntent io = off->pl.decide();
+    ASSERT_EQ(io.kind, StepIntent::Plan);
+    EXPECT_EQ(off->pl.inner_room_n_, 0) << "off, the instrument counts nothing";
+    const double room_off = off->pl.inner_room(off->ex.toe_tgt_, io.leg, io.sx, io.sz);
+    ASSERT_LT(room_off, off->pl.inner_room_cap_m_) << "the off plan leaves every toe its room anyway: the case tests nothing";
+    auto on = rig(4.0); const StepIntent ion = on->pl.decide();   // well above 1: here a centimetre less forward buys ~3 mm of room (the tightest toe switches between the fronts)
+    ASSERT_EQ(ion.kind, StepIntent::Plan); EXPECT_EQ(ion.leg, io.leg) << "the term ranks shifts, not turns";
+    const double room_on = on->pl.inner_room(on->ex.toe_tgt_, ion.leg, ion.sx, ion.sz);
+    EXPECT_GT(room_on, room_off + 1e-6) << "the chosen margin shift leaves the tucked toe more room";
+    EXPECT_TRUE(on->pl.shift_feasible(ion.leg, on->ex.toe_tgt_, ion.sx, ion.sz));
+    EXPECT_GE(margin_after(*on, ion), 0.005 + 0.005 - 1e-9) << "and still gives the leg its margin";
+    EXPECT_EQ(on->pl.inner_room_n_, 1);
+}

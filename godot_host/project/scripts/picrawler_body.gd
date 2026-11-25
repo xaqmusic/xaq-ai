@@ -13432,6 +13432,9 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 		if ps.has("plan_model_margin"):   # the plan predicts its gate (2026-11-17), only when on: [decisions biased, the summed shortfall m]
 			var pmm: Array = ps.get("plan_model_margin", [])
 			if pmm.size() >= 2: line["ps_pmm"] = [int(pmm[0]), snappedf(float(pmm[1]), 0.0001)]
+		if ps.has("inner_room"):   # the inner room (2026-11-25), only when on: [plans, of them leaving a planted toe inside the cap, summed smallest room m]
+			var inr: Array = ps.get("inner_room", [])
+			if inr.size() >= 3: line["ps_inr"] = [int(inr[0]), int(inr[1]), snappedf(float(inr[2]), 0.0001)]
 		if ps.has("lift_touch"):   # the lift touch (2026-11-22), only when it is on: [landings it ended, creeps it ended, landings the pad ended first, shadow x 4]; the rise [last landing, mean at the pad's landings, the last back-off, now] in m; the latch per leg
 			var ltc: Array = ps.get("lift_touch", []); var ltr: Array = ps.get("lift_rise", []); var ltl: Array = ps.get("lift_latch", [])
 			if ltc.size() >= 7: line["ps_lt"] = [int(ltc[0]), int(ltc[1]), int(ltc[2]), int(ltc[3]), int(ltc[4]), int(ltc[5]), int(ltc[6])]

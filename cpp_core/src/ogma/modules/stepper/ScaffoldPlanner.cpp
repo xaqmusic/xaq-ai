@@ -154,10 +154,21 @@ double ScaffoldPlanner::best_margin_over_shifts(int leg, const std::array<Vec3f,
         double a, b; double m = tri_margin(t3, cx, cz, a, b);
         if (bias != 0.0) m += bias;   // the model's margin, predicted (plan_model_margin)
         // the key: with the margin met, forward progress then the shortest shift; without it, the margin itself
-        const double key = forward_first ? (m >= need ? 10.0 + tz - 0.1 * std::hypot(tx, tz) : m) : m;
+        double key = forward_first ? (m >= need ? 10.0 + tz - 0.1 * std::hypot(tx, tz) : m) : m;
+        if (forward_first && inner_room_w_ > 0.0 && m >= need) key += inner_room_w_ * std::min(inner_room(toes, leg, tx, tz), inner_room_cap_m_);   // the inner room (off: untouched)
         if (key > best_key) { best_key = key; best = m; sx = tx; sz = tz; }
     }
     return best;
+}
+// the smallest room any toe but `skip` keeps to its inner reach after the body shift (sx, sz): its horizontal distance to its hip less reach_min_m
+double ScaffoldPlanner::inner_room(const std::array<Vec3f, 4>& toes, int skip, double sx, double sz) const {
+    double lo = 1e9;
+    for (int i = 0; i < 4; ++i) {
+        if (i == skip) continue;
+        const Vec3f hip = kin_.hip1(i);
+        lo = std::min(lo, std::hypot(double(toes[size_t(i)].x) - sx - hip.x, double(toes[size_t(i)].z) - sz - hip.z) - kin_.p.reach_min_m);
+    }
+    return lo;
 }
 void ScaffoldPlanner::check_drift(double cx, double cz, double need) {
     if (pred_leg_ < 0) return;
@@ -264,6 +275,7 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
         if (k == 0) break;   // the wave's own next leg is feasible: take it (the search ranks its landing and shift, not its turn)
     }
     if (protect_ >= 0) ++overdue_decisions_;
+    if (leg_out >= 0 && inner_room_w_ > 0.0) { const double ro = inner_room(ex_.toe_tgt_, leg_out, sx_out, sz_out); ++inner_room_n_; inner_room_sum_ += ro; if (ro < inner_room_cap_m_) ++inner_room_tight_; }
     if (leg_out >= 0) ++next_lift_[best_mnext >= floor_.min_for(best_nleg) + floor_.margin_extra_m_ ? 0 : 1];
     if (leg_out >= 0) { pred_leg_ = best_nleg; pred_step_ = leg_out; pred_m_ = best_mnext; pred_toes_ = best_landed; pred_cx_ = cx; pred_cz_ = cz; } else pred_leg_ = -1;
     protect_ = -1;
