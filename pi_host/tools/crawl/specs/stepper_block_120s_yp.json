@@ -1,0 +1,26 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 120,
+ "scene": "the start mark: robot folded on the floor, square to block 2, the front toes ~9 cm from the sheet's marked ledge and ~16 cm from block 2's face (standing brings them a few cm closer); bench supply ~8.2 V with 3 x 2200 uF at the HAT input, the Pi on its own supply",
+ "abort": [
+  "cmd_frozen",
+  "at_limit",
+  "hat_reset",
+  "gap",
+  "zone_dead"
+ ],
+ "note": "the yank and the remembered path (2026-11-24): stepper_block_120s with yank_ratio 3 (a swing that pulls the body, or draws the stall current, backs off 2 cm and re-lifts 2 cm higher, at most twice a step) and lift_path 1 (the lift clears the remembered ground along the whole swing). No catch touch is written to the terrain memory (touch_topic unset): written as ground it hurt in the simulator. Control: mission_20261124_150444_run1125 e01-e03.",
+ "params": [
+  [
+   "pose_sequencer",
+   "yank_ratio",
+   3.0
+  ],
+  [
+   "pose_sequencer",
+   "lift_path",
+   1.0
+  ]
+ ]
+}

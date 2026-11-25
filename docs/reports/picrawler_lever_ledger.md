@@ -11718,3 +11718,27 @@ Learned extras at the end (sim fl/FR, fr/FL, rl/RR, rr/RL): 7.7 / 3.1 / 20 / 20,
 **Verdict.** `PARTIAL` (n = 3, a signal): the rear-tip rate of the fixed 10 mm margin with the control's crossing speed and no loop in place; phys RL unchanged; landing spread and peak current worse. *Re-use context:* (1) learn only from steps whose leg moved freely — the stall sense (servo current) or a current ratio over the step marks a catch, and a catch is not a support sample ("confounds ride in the channel"); (2) the catches themselves are the rear-legs-bound-up problem, which wants the swing to clear the ledge the front toes already found (the terrain memory along the swing path), not a margin.
 
 **The principle.** An error channel that a different failure also drives will teach the wrong lesson with full confidence: a toe caught on a ledge tips the body exactly like missing support. Publish the state that tells them apart (here the servo current) and learn only where it says the step was free.
+
+### 2026-11-24 (night, later) — THE YANK AND THE REMEMBERED PATH (`yank_ratio`, `lift_path`): BUILT; ON THE SIMULATOR'S BLOCK BENCH EACH HELPS ALONE, TOGETHER THEY DO NOT WHILE THE CATCH IS WRITTEN INTO THE MEMORY AS GROUND (operator: "lets fix the catch properly from terrain memory and surprise caused by getting yanked backward during the swing")
+
+**Why.** The robot's phys RL toe caught block 2's ledge in the learned-margin runs (16.3° nose-up and 14.8° roll at 1.69 A; 8.7° at 2.10 A; free swings 0.35–0.49 A). At the 91.5 s catch the toe stood ~30 mm up and the memory put its landing 21 mm *below* it (`land_h` −0.085 against −0.064); the swing is a straight line at `max(ground under the toe, ground at the landing) + lift_clear`, and nothing between is read. The 2026-11-22 entry proposed this pair (a reflex on the jam, the memory raising the next lift there) and found the IMU quiet at seven jams with three feet planted; today's catches move the body, which is that entry's re-use context.
+
+**What was built** (default off, byte-identical: golden battery 15/15; `test_stepper_components` 11/11 with a YankSense test; `test_pose_sequencer` 34/34):
+- `lift_path` (StepExecutor, the step decision): the patch sampled a cell apart along the straight swing from lift-off to landing, within `land_band_hi_m`; the lift clears the highest point + `lift_clear_m`. Diag `lift_path` [raises, mean raise].
+- `yank_ratio` (`stepper/YankSense.hpp`): the prediction, a swinging toe leaves the body still (the support moved during the lift); the error, the attitude change since the swing's first tick against `yank_ratio` × the running median of free swings' peaks (sign estimator; floor `yank_min_deg` 3°), held `yank_ticks` — or a stall-current episode on the moving leg. The response: the toe backs `yank_back_m` 2 cm toward its lift-off, rises `yank_up_m` 2 cm and swings again, at most `yank_max` 2 a step; a catch touch is latched on `touch_topic` (published only when that topic is set). Diag `yank` [per leg ×4, by attitude, by current, re-lifts spent, median°, threshold°, swings learned].
+
+**The simulator's block bench** (blk35, torque-limited body `HONEST_TORQUE_CAP 0.25 / HOLD 0.6`, 12 seeds paired against `A_ctl_blk`; three control re-runs byte-identical to it, 0 of 3.57 M fields):
+
+| arm | z (m) | past the block | hangs | stall ticks | charge |
+|---|---|---|---|---|---|
+| control (`zz_arm_ss3`) | 0.94 ± 0.33 | 9/12 | 6.2 | 1483 | 77 |
+| path only | 1.07 ± 0.16 | 12/12 | 4.3 | 959 | 66 |
+| yank only (catch written) | 1.02 ± 0.19 | 11/12 | 2.5 | 897 | 69 |
+| both, catch written | 0.88 ± 0.29 | 9/12 | 4.2 | 1167 | 73 |
+| both, no catch written | 0.95 ± 0.28 | 11/12 | 3.6 | 956 | 69 |
+
+Yanks fired 4–29 a run, mostly by the attitude (free swings rock the simulated body 0.4°, so the 3° floor is the threshold); path raises 16–26 a run, 2–23 mm. Paired z differences are inside ±0.4–0.5 m: rankings, not findings (§3.3: none is loud).
+
+**The catch touch hurt.** Written through the contact channel, `TerrainMemory` stores it as GROUND at the commanded toe — past the face, often in the air — and the path and the landing heights then read a phantom floor. Without it the pair recovers (11/12). *Re-use context:* write the catch as what it is — an obstacle met at that height, a class the memory keeps apart from the ground it lands on — before the memory raises a lift from it.
+
+**Verdict.** `IN_FLIGHT`: path alone `PARTIAL` (sim, n = 12), yank alone `PARTIAL` (sim, n = 12, hangs 6.2 → 2.5), both with the catch written `NULL`, both without `PARTIAL`. The robot A/B is next with both, no catch written (`stepper_block_120s_yp`: `yank_ratio` 3, `lift_path` 1, on the stack config).

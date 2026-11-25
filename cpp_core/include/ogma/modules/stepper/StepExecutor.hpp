@@ -16,6 +16,7 @@
 #include "ogma/modules/stepper/ShadowSense.hpp"
 #include "ogma/modules/stepper/StepperCommon.hpp"
 #include "ogma/modules/stepper/SupportFloor.hpp"
+#include "ogma/modules/stepper/YankSense.hpp"
 
 namespace ogma::stepper {
 
@@ -47,7 +48,14 @@ public:
     const std::vector<double>* order_ref_ = nullptr;
 
     const StepperInputs& in_; const SupportFloor& floor_; LoadBook& book_; body::LegSolver& kin_; uint32_t& rng_;   // shared: the module owns them
-    int64_t lm_waived_ = 0;   // lifts the learned margin waited for and the base floor took (the shift spent, blocked, arrived or stalled): LiftMargin, 2026-11-24
+    int64_t lm_waived_ = 0;
+    // THE YANK AND THE REMEMBERED PATH (2026-11-24; yank_ratio 0 and lift_path 0 = off, byte-identical): see YankSense.hpp
+    // and StepExecutor.cpp.  A swing that pulls the body (or draws the stall current) backs off and re-lifts higher, at most
+    // yank_max_ times a step, and latches a touch for the terrain memory; the lift clears the remembered ground along the
+    // whole swing, so the place a toe was caught is cleared the next time.
+    YankSense yank_; double yank_up_m_ = 0.02, yank_back_m_ = 0.02; int yank_max_ = 2; int yank_step_n_ = 0; int64_t yank_stall_seen_ = 0;
+    std::array<int64_t, 4> yanks_{}; int64_t yank_by_imu_ = 0, yank_by_cur_ = 0, yank_gave_up_ = 0; std::array<int, 4> catch_latch_{};
+    double lift_path_ = 0.0; int64_t path_raises_ = 0; double path_raise_sum_ = 0.0;   // lifts the learned margin waited for and the base floor took (the shift spent, blocked, arrived or stalled): LiftMargin, 2026-11-24
 
     int phase_max_ticks_ = 60;   // a LIFT or SWING that has not arrived by then goes on (an unreachable target must not stop the walk; 150 looked like a freeze at a wall)
     // THE OBSTACLE REFLEX and THE RESET (operator, 2026-11-08: "when the robot collides with one of the walls it freezes;

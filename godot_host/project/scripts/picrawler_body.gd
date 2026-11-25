@@ -13477,6 +13477,12 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 					lf.append(snappedf(float(v), 0.0001))
 				line[kk[1]] = lf
 			line["ps_lm_w"] = int(ps.get("lm_waived", 0))
+		if ps.has("yank"):   # the yank (2026-11-24), only when it is on: [yanks per leg x4, by the attitude, by the current, re-lifts spent, the free swings' median deg, threshold deg, swings learned]
+			var yk: Array = ps.get("yank", [])
+			if yk.size() >= 10: line["ps_yank"] = [int(yk[0]), int(yk[1]), int(yk[2]), int(yk[3]), int(yk[4]), int(yk[5]), int(yk[6]), snappedf(float(yk[7]), 0.01), snappedf(float(yk[8]), 0.01), int(yk[9])]
+		if ps.has("lift_path"):   # the remembered path (2026-11-24): [lifts raised, mean raise m]
+			var lp: Array = ps.get("lift_path", [])
+			if lp.size() >= 2: line["ps_lpath"] = [int(lp[0]), snappedf(float(lp[1]), 0.0001)]
 		if ps.has("follow"):     # the selection's authority (2026-11-20), only with engage_topic: [engage_follow, the want heard, sets, engage]
 			var fo: Array = ps.get("follow", [])
 			if fo.size() >= 4: line["ps_fol"] = [int(fo[0]), int(fo[1]), int(fo[2]), int(fo[3])]

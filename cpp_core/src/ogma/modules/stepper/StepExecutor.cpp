@@ -361,6 +361,16 @@ void StepExecutor::step_machine() {
                 if (hp >= stance_h - land_band_lo_m_ && hp <= stance_h + land_band_hi_m_) { h_land = hp; land_sigma_ = sg; } else ++land_h_rejected_;
             }
             land_h_ = h_land; lift_h_ = std::max(h_here, h_land) + lift_clear_m_ + (free_form_ == 3 && free_pending_ > 0 ? free_extra_m_ + free_out_dy_ : 0.0);
+            if (lift_path_ > 0.0) {   // the remembered ground along the whole swing, a cell apart: a face between lift-off and landing is cleared, not only the two ends
+                const double base_h = std::max(h_here, h_land), L = std::hypot(double(land_.x - cur.x), double(land_.z - cur.z));
+                const int n = std::max(1, int(std::ceil(L / std::max(0.005, in_.cell_)))); double h_path = base_h, hq;
+                for (int k = 1; k < n; ++k) {
+                    const double f = double(k) / double(n), qx = cur.x + f * (land_.x - cur.x), qz = cur.z + f * (land_.z - cur.z);
+                    if (in_.patch_h(qz, qx, hq) && hq <= stance_h + land_band_hi_m_ && hq > h_path) h_path = hq;
+                }
+                if (h_path > base_h) { ++path_raises_; path_raise_sum_ += h_path - base_h; lift_h_ = std::max(lift_h_, h_path + lift_clear_m_); }
+            }
+            if (yank_.on()) { yank_.finish(); yank_step_n_ = 0; yank_stall_seen_ = stall_.episodes_; }   // a new step: its own budget of re-lifts; stall episodes begun before it are not its
             lift_dy_ = lift_h_ - stance_h;                           // the lift as a BODY-frame rise over the stance (a gravity conversion on a rolling body ran a target up and the leg into its stops, 2026-11-08)
             if (miss_reacquire_ > 0.0 && miss_count_[size_t(leg_)] > 0) { const double drop = std::min(0.01 * miss_count_[size_t(leg_)], std::max(0.0, lift_clear_m_ - 0.015)); lift_h_ -= drop; lift_dy_ -= drop; }   // a re-attempt lifts lower
             phase_ = Phase::Lift; phase_ticks_ = 0; left_ground_ = false; obstacle_run_ = 0; hang_run_ = 0; swing_v_fwd_ = 0.0; swing_d_fwd_ = 0.0; clip_run_ = 0; lower_retreats_ = 0; lift_from_ = cur; lift_latch_[size_t(leg_)] = false; hold_[size_t(leg_)] = false;
@@ -397,6 +407,27 @@ void StepExecutor::step_machine() {
                 }
                 if (free_pending_ >= 2) free_pending_ = 3;   // the second attempt on this leg is the last: a third hang lets the timeouts run (no loop)
                 break;
+            }
+        }
+        if (yank_.on() && leg_ >= 0) {   // THE YANK: the body moved while the toe swung (or the moving leg drew the stall current)
+            if (in_.have_up_) yank_.track(in_.up_);
+            if (phase_ == Phase::Lift && yank_.active_) yank_.finish();
+            if (phase_ == Phase::Swing && !yank_.active_ && in_.have_up_) yank_.start();
+            const bool by_imu = phase_ == Phase::Swing && yank_.push();
+            const bool by_cur = stall_.on() && stall_.episodes_ != yank_stall_seen_ && stall_.last_leg_ == leg_;
+            if (by_cur) yank_stall_seen_ = stall_.episodes_;
+            if (by_imu || by_cur) {
+                if (yank_step_n_ < yank_max_) {
+                    ++yanks_[size_t(leg_)]; if (by_imu) ++yank_by_imu_; if (by_cur) ++yank_by_cur_; ++yank_step_n_;
+                    yank_.mark_fired(); yank_.finish(); catch_latch_[size_t(leg_)] = 10;   // the memory's touch: ten ticks on the touch topic
+                    Vec3f& tg = toe_tgt_[size_t(leg_)];   // back off toward where the toe left the ground, and up; then the swing again, higher
+                    const double dx = double(lift_from_.x - tg.x), dz = double(lift_from_.z - tg.z), dn = std::hypot(dx, dz), bk = std::min(yank_back_m_, dn);
+                    if (dn > 1e-6) { tg.x += float(dx / dn * bk); tg.z += float(dz / dn * bk); }
+                    lift_dy_ = std::max(lift_dy_, double(tg.y) + stand_h_m_) + yank_up_m_; lift_h_ += yank_up_m_;
+                    phase_ = Phase::Lift; phase_ticks_ = 0; obstacle_run_ = 0; clip_run_ = 0;
+                    break;
+                }
+                ++yank_gave_up_; yank_.mark_fired();   // the step's re-lifts are spent: the step goes on as it would have
             }
         }
         if (in_.have_contact_ && double(toe_tgt_[size_t(leg_)].y) + stand_h_m_ >= 0.02) {   // the obstacle reflex, armed once the toe is asked 2 cm up: it left the ground and something stopped it
@@ -444,6 +475,7 @@ void StepExecutor::step_machine() {
         }
         break;
     case Phase::Lower: {
+        if (yank_.active_) yank_.finish();   // the swing is over: a free one teaches the yank's median
         Vec3f& tg = toe_tgt_[size_t(leg_)];
         const Vec3f cmd = kin_.toe_of(leg_, angles_[size_t(leg_)]);
         const bool unreachable = len(sub(cmd, tg)) > unreach_tol_m_;

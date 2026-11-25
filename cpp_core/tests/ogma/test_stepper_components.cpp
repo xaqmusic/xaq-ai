@@ -5,6 +5,7 @@
 #include <cmath>
 #include "ogma/modules/stepper/LiftMargin.hpp"
 #include "ogma/modules/stepper/ShadowSense.hpp"
+#include "ogma/modules/stepper/YankSense.hpp"
 #include "ogma/modules/stepper/ScaffoldPlanner.hpp"
 #include "ogma/modules/stepper/StepExecutor.hpp"
 #include "ogma/modules/stepper/StepperCommon.hpp"
@@ -261,4 +262,24 @@ TEST(LiftMargin, ALegWhoseCornerFallsAsksForMore_ACleanLiftGivesItBack_AndOffThe
     for (int t = 0; t < 10; ++t) lm.observe(Phase::Lift, 3, toes, in, floor.leg_extra_);
     lm.observe(Phase::Idle, -1, toes, in, floor.leg_extra_);
     EXPECT_EQ(lm.n_[3], n3);
+}
+
+TEST(YankSense, FreeSwingsTeachTheLevel_ABodyPulledDuringTheSwingFires_AndAFiredSwingTeachesNothing) {
+    ogma::stepper::YankSense y; y.ratio_ = 3.0; y.min_deg_ = 3.0; y.ticks_ = 1; y.warm_ = 4;
+    const std::array<double, 3> level{0.0, 1.0, 0.0};
+    auto tilt = [](double deg) { const double r = deg / 57.29577951308232; return std::array<double, 3>{0.0, std::cos(r), std::sin(r)}; };
+    // free swings that rock the body by 1 deg: the median learns ~1 deg, the threshold stays at the 3 deg floor
+    for (int s = 0; s < 6; ++s) { y.track(level); y.start(); for (int t = 0; t < 10; ++t) { y.track(t < 5 ? tilt(1.0) : level); EXPECT_FALSE(y.push()); } y.finish(); }
+    EXPECT_NEAR(y.med_, 1.0, 0.1); EXPECT_EQ(y.n_, 6); EXPECT_NEAR(y.threshold(), 3.0, 1e-9);
+    // a swing in which the body is pulled 10 deg: it fires once, on the tick the error crosses, and does not teach the median
+    y.track(level); y.start(); int fires = 0;
+    for (int t = 0; t < 10; ++t) { y.track(t < 3 ? level : tilt(10.0)); if (y.push()) ++fires; }
+    EXPECT_EQ(fires, 1); EXPECT_NEAR(y.peak_, 10.0, 1e-6);
+    const double med = y.med_; y.finish();
+    EXPECT_EQ(y.med_, med); EXPECT_EQ(y.n_, 6) << "a yanked swing is not a free swing";
+    // the reference is the swing's own first tick: a body already tilted by the lift is not a yank
+    y.track(tilt(6.0)); y.track(tilt(6.0)); y.start(); for (int t = 0; t < 10; ++t) { y.track(tilt(6.0)); EXPECT_FALSE(y.push()); }
+    y.finish(); EXPECT_EQ(y.n_, 7);
+    // the other witness (the current) marks the swing: it does not teach either
+    y.start(); y.mark_fired(); y.finish(); EXPECT_EQ(y.n_, 7);
 }
