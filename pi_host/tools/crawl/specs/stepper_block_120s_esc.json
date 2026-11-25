@@ -1,0 +1,21 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 120,
+ "scene": "the start mark: robot folded on the floor, square to block 2, the front toes ~9 cm from the sheet's marked ledge and ~16 cm from block 2's face (standing brings them a few cm closer); bench supply ~8.2 V with 3 x 2200 uF at the HAT input, the Pi on its own supply; zone camera on its own mount at the near end of the strips, floor calibration zone_calib_20261125",
+ "abort": [
+  "cmd_frozen",
+  "at_limit",
+  "hat_reset",
+  "gap",
+  "zone_dead"
+ ],
+ "note": "the escape (2026-11-25): stepper_block_120s with escape 1 -- in the support deadlock (one leg landing in place while the others are refused) a substitute leg lands where another refused leg can lift, and that leg steps next. Sim block bench: loops 1->0/12 on the control, 7->3/12 on the pad-release margin, distance ties, hangs +2/run on the control. Control: mission_20261125_075139_yp e04 (same day) and mission_20261124_150444_run1125 e01-e03.",
+ "params": [
+  [
+   "pose_sequencer",
+   "escape",
+   1.0
+  ]
+ ]
+}
