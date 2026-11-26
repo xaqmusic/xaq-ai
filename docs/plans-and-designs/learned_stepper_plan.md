@@ -322,7 +322,7 @@ i/o mappings that work and build upon them").*
 | 2 Split | **done** — gate met: LegSolver and the planner / executor / floor split byte-identical (15 of 15 runs each), the outcome stream and the room field-identical; unit tests per component | 2026-11-15 | 2026-11-15 "Learned stepper Phase 2" |
 | 3 Stance belief | **in flight** — built and measured; separation yes. Own-sample heads REGRESS against legacy; spares-baked stops the forgetting; growth traced to baking counting correlated samples. Curriculum (known worlds × 8, stairs × 6, return × 2): `bake_min_entries` 5 PARTIAL; a frozen stance encoder (`freeze_after`, scaffold count) is WORKING for retention (return ties pre-stairs TLE, reuse 0.60, 1 new node). Learning rate (`stepper_learning.py`): the known worlds learn (QE −7 %/doubling) and saturate in 6–8 min; the stairs do not learn at all in 7 min at either height. A long stairs block from the frozen brain (start-from-state, exact): no learning in 23 min (QE +0.2 %/doubling), the vocabulary grows and is slowly reused (0.25); not the stalls. The frozen flat-world encoder SATURATES on the stairs (ten terrain/tilt z clipped, |z| 12 vs 6). Entries under the still encoder: PARTIAL (60 % fewer stairs nodes, 3 % stairs fit cost). Gate re-scoped 2026-11-16 (no convergence on the stairs; no saturated feature on any bench). The saturation instrument: the knee and hips clip too. `widen` (the approved per-feature rule): WORKING for saturation (≤ 0.5 % at the clip on every bench) and for retention after one re-encoding of the known worlds (second return: reuse 0.74 / 0.62); stairs stances still do not recur (7–9 %). Left: NMI and flicker re-read under the widened encoder | 2026-11-16 | 2026-11-15 "Learned stepper Phase 3", "continued", "the settling normaliser", "entries to bake", "the frozen stance encoder"; 2026-11-16 "a long stairs block", "authority sooner", "three instruments", "the widening scale" |
 | 4 First closed loop (landing offset by EFE) | **first form REGRESSION in context** — `stepper/LandingOffset` at the intent hook (`lo_gain`, `lo_learn`); byte-identical off; shadow mode; the model reads δ and the remembered terrain at the candidate, per leg (§9.1). With authority (§9.2): the floor admits backward offsets only; corridor progress −19 % (t −3.8, n = 6 chains), graded flight −16 % (n = 5), no outcome gained; cause: the value sits at the scaffold's limit, the outcome vector has no entry for progress, and a standing −0.43 cm touchdown bias feeds the choice noise. Stays at gain 0. **Waits on the operator: the next owned value** (lift height recommended) | 2026-11-16 | 2026-11-16 "authority sooner", "three instruments", "the landing offset", "the first battery with authority" |
-| 5 Widen authority (shift, sideways, leg) | — | | |
+| 5 Widen authority (shift, sideways, leg) | — planned through the body-motion filter: lift height first, then the shift before a lift ([`stepper_body_motion_filter_plan.md`](stepper_body_motion_filter_plan.md), stages F5–F6) | 2026-11-26 | |
 | 6 Whole-intent authority by precision | — | | |
 | 7 De-scaffold | — | | |
 
@@ -1033,7 +1033,17 @@ cells have more lockouts and flips at counts too small to decide. The fixed 2 is
 6. §9.10's items 2, 3 and 5 stand (the vetoed walker stands while it waits; `handback_stand` on the terrain retry; the
    learned layer).
 
-### 9.12 The port prepared and the robot built (2026-11-21, afternoon) — ▶ resume here
+### 9.13 The body-motion filter (2026-11-26) — ▶ resume here
+
+The robot crossed block 2 whole at 200 s (ledger 2026-11-26), and the operator named the stepper's error from the IMU overlay
+video: *"the error our stepper needs to reduce is the energy in this acceleration."* The plan that follows from it is its own
+document, [`stepper_body_motion_filter_plan.md`](stepper_body_motion_filter_plan.md): a fast Kalman filter that predicts the body's
+acceleration from the commanded toe paths (the scaffold's kinematics as the prior, a learned residual per stance situation), its
+per-step innovation added to `StepOutcome`, and the step model of §1 owning lift height first and then the shift before a lift.
+Stages F0 (the robot publishes `imu6`) to F7. The architecture explainer for all stepper components (scaffold versus learned) is
+`docs/reports/stepper_architecture.html`, published as an Artifact and updated as the stages land.
+
+### 9.12 The port prepared and the robot built (2026-11-21, afternoon)
 
 Evidence: ledger 2026-11-21 (afternoon) and its addendum. The robot page: [`picrawler_robot_resume.md`](picrawler_robot_resume.md),
 "The two walkers on the robot".
