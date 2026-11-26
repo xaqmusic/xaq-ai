@@ -42,6 +42,7 @@ public:
     // model's margin sits below the geometric one at the present pose (never raised), so the shift it plans is one the gate
     // will pass, or the leg is skipped as having no margin and another is tried.
     double model_bias(int leg, double cx, double cz);
+    double model_bias_raw(int leg, double cx, double cz) const;   // the same, counting nothing (the escape's lookahead)
     double plan_model_margin_ = 0.0; int64_t model_bias_n_ = 0; double model_bias_sum_ = 0.0;
     void check_drift(double cx, double cz, double need);
     void diagnose_block(int leg, double cx, double cz, double need);
@@ -130,6 +131,12 @@ public:
     // free leg's own escape landing outscored the freed leg's step, 18 of 575 freed legs stepped, loops 1/12 -> 6/12).
     // escape_n_: landings so chosen; escape_next_: the next decision stepped that leg / another / found it refused.
     double escape_ = 0.0; int64_t escape_n_ = 0; std::array<int64_t, 3> escape_next_{}; int escape_pending_ = -1;
+    // THE ESCAPE'S MODEL (2026-11-25; escape_model 0 = off, byte-identical): the escape judged the leg it frees by the geometry
+    // alone, while the next decision refuses that leg by the geometry PLUS the model's bias (plan_model_margin), so on a tilted or
+    // soft stance it freed a leg the gate then refused (block bench seeds 2 and 7: 34 of 39 and 101 of 103; robot 2026-11-25, 4 of 9
+    // and 7 of 14).  On: each candidate leg's margin in the lookahead carries escape_model x its model bias at the present pose, as
+    // the search's own margin does for the leg it lifts.
+    double escape_model_ = 0.0;
     std::array<int64_t, 2> next_lift_{};
     // THE PLAN DRIFT (2026-11-14, an instrument, always on, decides nothing): each decision's prediction for the next leg -- its lift
     // margin over the toes the plan expects (the others moved by the planned shift, the stepping toe at its planned landing) and the

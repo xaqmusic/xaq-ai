@@ -377,3 +377,38 @@ TEST(ScaffoldPlanner, Escape_InTheSupportDeadlockTheFreeLegLandsWhereAnotherRefu
     ASSERT_EQ(nx.kind, StepIntent::Plan); EXPECT_EQ(nx.leg, freed);
     EXPECT_EQ(on->pl.escape_next_[0], 1); EXPECT_EQ(on->pl.escape_next_[2], 0);
 }
+
+TEST(ScaffoldPlanner, EscapeModel_TheEscapeDoesNotFreeALegTheModelVetoes_AndOffItStillDoes) {
+    // the escape's case (the block bench's pad-release seed 6 stance), with the support model's margin for the leg the plain escape
+    // frees far below the geometry's: the next decision refuses that leg (plan_model_margin), as on the robot (7 of 14 escapes)
+    auto rig = [](double em, int veto) {
+        auto r = std::make_unique<Rig>(); r->pl.plan_ = 1.0; r->pl.land_r_min_m_ = 0.07; r->pl.escape_ = 1.0; r->pl.escape_model_ = em;
+        r->pl.plan_model_margin_ = 1.0;
+        const float T[4][3] = {{-0.072f, -0.089f, 0.095f}, {0.109f, -0.067f, 0.132f}, {-0.072f, -0.079f, -0.088f}, {0.102f, -0.099f, -0.028f}};
+        for (int i = 0; i < 4; ++i) r->ex.toe_tgt_[size_t(i)] = Vec3f(T[i][0], T[i][1], T[i][2]);
+        r->in.support_[3] = 0.004f; r->in.support_[2] = 0.003f; r->in.support_[1] = 4.0f;
+        for (int i = 0; i < 4; ++i) r->in.support_[size_t(10 + 5 * i)] = 0.05f;   // the model agrees with the geometry (never lowers a margin) ...
+        if (veto >= 0) r->in.support_[size_t(10 + 5 * veto)] = -0.05f;          // ... except for the vetoed leg
+        r->pl.order_pos_ = 0;
+        return r;
+    };
+    auto step_done = [](Rig& r, const StepIntent& in) { for (auto& q : r.ex.toe_tgt_) { q.x -= float(in.sx); q.z -= float(in.sz); } r.ex.toe_tgt_[size_t(in.leg)] = in.land; };
+    auto probe = rig(0.0, -1); const StepIntent ip = probe->pl.decide();   // which leg the plain escape frees, the model silent
+    ASSERT_EQ(ip.kind, StepIntent::Plan); ASSERT_EQ(probe->pl.escape_n_, 1);
+    const int F = probe->pl.escape_pending_; ASSERT_GE(F, 0);
+    auto off = rig(0.0, F); const StepIntent io = off->pl.decide();
+    ASSERT_EQ(io.kind, StepIntent::Plan); ASSERT_EQ(off->pl.escape_n_, 1);
+    EXPECT_EQ(off->pl.escape_pending_, F) << "off, the escape judges by the geometry alone and frees the vetoed leg";
+    step_done(*off, io); (void)off->pl.decide();
+    EXPECT_EQ(off->pl.escape_next_[2], 1) << "and the next decision refuses it";
+    auto on = rig(1.0, F); const StepIntent ion = on->pl.decide();
+    ASSERT_EQ(ion.kind, StepIntent::Plan);
+    EXPECT_NE(on->pl.escape_pending_, F) << "on, the escape does not free the leg the model vetoes";
+    if (on->pl.escape_n_ == 1) {
+        EXPECT_TRUE(on->pl.landing_ok(ion.leg, ion.land));
+        step_done(*on, ion); const StepIntent nx = on->pl.decide();
+        EXPECT_EQ(on->pl.escape_next_[2], 0) << "the leg it frees instead is not refused";
+        EXPECT_EQ(on->pl.escape_next_[0], 1); EXPECT_EQ(nx.kind, StepIntent::Plan);
+    }
+    std::printf("escape_model test: plain escape frees %d; on: escape_n %lld pending %d\n", F, (long long)on->pl.escape_n_, on->pl.escape_pending_);
+}

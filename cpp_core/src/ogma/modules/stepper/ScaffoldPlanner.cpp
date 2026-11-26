@@ -133,12 +133,15 @@ bool ScaffoldPlanner::landing_ok(int c, const Vec3f& L) const {
     return ok || len(sub(kin_.toe_of(c, ang), deep)) <= 0.008;
 }
 // how far the model's lift margin for `leg` sits BELOW the geometric one at the present pose (<= 0; 0 when off, or with a toe not bearing: the model vetoes only with all four down)
-double ScaffoldPlanner::model_bias(int leg, double cx, double cz) {
+double ScaffoldPlanner::model_bias_raw(int leg, double cx, double cz) const {
     if (plan_model_margin_ <= 0.0 || !in_.have_support_ || int(in_.support_[1] + 0.5f) < 4) return 0.0;
     std::array<std::array<double, 2>, 3> t3{}; int kk = 0;
     for (int i = 0; i < 4; ++i) if (i != leg && kk < 3) { t3[size_t(kk)] = {double(ex_.toe_tgt_[size_t(i)].x), double(ex_.toe_tgt_[size_t(i)].z)}; ++kk; }
     double a, b; const double m_geo = tri_margin(t3, cx, cz, a, b);
-    const double bias = plan_model_margin_ * std::min(0.0, double(in_.support_[size_t(10 + 5 * leg)]) - m_geo);
+    return plan_model_margin_ * std::min(0.0, double(in_.support_[size_t(10 + 5 * leg)]) - m_geo);
+}
+double ScaffoldPlanner::model_bias(int leg, double cx, double cz) {
+    const double bias = model_bias_raw(leg, cx, cz);
     if (bias < -1e-3) { ++model_bias_n_; model_bias_sum_ -= bias; }
     return bias;
 }
@@ -252,6 +255,8 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
         const double miss_pen = ex_.miss_reacquire_ > 0.0 ? 0.01 * ex_.miss_count_[size_t(c)] : 0.0;
         const bool esc_on = escape_ > 0.0 && !jump && c != wleg;   // the escape: only a substitute's landing (the wave's own leg was refused)
         double esc_best = -1e9, esc_m = -1e9; int esc_leg = -1; Vec3f esc_land{}; std::array<Vec3f, 4> esc_landed{};
+        std::array<double, 4> esc_bias{};   // the escape's model: each candidate's bias at the present pose (0 when off)
+        if (esc_on && escape_model_ > 0.0) for (int R = 0; R < 4; ++R) esc_bias[size_t(R)] = escape_model_ * model_bias_raw(R, cx, cz);
         for (int ia = -nland; ia <= nland; ++ia) for (int il = -nland / 2; il <= nland / 2; ++il) {
             const double da = ia * plan_cell_m_ + jz, dl = il * plan_cell_m_ + jx;
             Vec3f L(float(ex_.neutral_[size_t(c)].x + hx * da + lx * dl), ex_.toe_tgt_[size_t(c)].y, float(ex_.neutral_[size_t(c)].z + hz * da + lz * dl));
@@ -277,7 +282,7 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
                 double m_any = -1e9; int r_any = -1;
                 for (int R = 0; R < 4; ++R) {
                     if (R == c || R == nleg) continue;
-                    double esx, esz; const double mr = best_margin_over_shifts(R, landed, cx, cz, esx, esz, false) - (floor_.min_for(R) + floor_.margin_extra_m_);
+                    double esx, esz; const double mr = best_margin_over_shifts(R, landed, cx, cz, esx, esz, false, esc_bias[size_t(R)]) - (floor_.min_for(R) + floor_.margin_extra_m_);
                     if (mr > m_any) { m_any = mr; r_any = R; }
                 }
                 const double esc = std::min(m_any, 0.03) + plan_adv_w_ * fwd - miss_pen;
