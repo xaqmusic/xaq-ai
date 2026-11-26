@@ -1,0 +1,26 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 200,
+ "scene": "the start mark: robot folded on the floor, square to block 2, the front toes ~9 cm from the sheet's marked ledge and ~16 cm from block 2's face (standing brings them a few cm closer); bench supply ~8.2 V with 3 x 2200 uF at the HAT input, the Pi on its own supply; zone camera on its own mount at the near end of the strips, floor calibration zone_calib_20261125c",
+ "abort": [
+  "cmd_frozen",
+  "at_limit",
+  "hat_reset",
+  "gap",
+  "zone_dead"
+ ],
+ "note": "the escape at the 10 mm margin for 200 s (2026-11-26): stepper_block_120s_m10esc with the cap raised to 200 s -- runs 2-4 of the 120 s spec (missions 20261125_175942_esc2 e02-e03, 20261125_225618_esc3 e01) each ended by the deadline straddling block 2, a rear leg at its near face; this run shows what follows (the rear climb and descent, block 3). the escape at the 10 mm margin (2026-11-25): stepper_block_120s with margin_min_m 0.010 and escape 1 -- the only robot setting that looped (mission_20261124_153907_m10 e02: sim rr 31 steps in place). Escape run 1 at 5 mm (mission_20261125_175942_esc2 e01) never refused a turn, so the escape stayed silent. Control: m10 e01-e03.",
+ "params": [
+  [
+   "pose_sequencer",
+   "margin_min_m",
+   0.01
+  ],
+  [
+   "pose_sequencer",
+   "escape",
+   1.0
+  ]
+ ]
+}

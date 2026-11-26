@@ -16,7 +16,7 @@ experiments one at a time, each with a fresh brain, and stows (bench mode, rescu
 
 THE ENVELOPE HELD HERE, whatever the laptop does (until benchd carries it, plan §10.2):
 
-- each run is capped at the robot's own limit (120 s since 2026-11-24, or less in pi_host/calib/mission.json), checked here again;
+- each run is capped at the robot's own limit (200 s since 2026-11-26, 120 from 2026-11-24, or less in pi_host/calib/mission.json), checked here again;
 - the lease: during a run, no stdin line for LEASE_S freezes the robot and ends the run;
 - the ssh link gone (stdin closed, SIGHUP/SIGTERM): the run ends, then the session stows;
 - a stepper run whose stepper does not take the legs within ENGAGE_TAKE_S of resume is frozen (engage_timeout: the
