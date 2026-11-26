@@ -784,3 +784,51 @@ the lead's neutrality check and the two example specs, the operator confirming e
   18 obstacle hits, 9 shift_blocked, 7 hangs, 5 edge_stuck, 4 phase timeouts, 2 missed, sag to 45 mm (the day's
   deepest), current max 1.97 A, no reset; deadline, stand. With c1 that is two crossings: given ~70–120 s from this
   start the stepper as built climbs block 2. Still a signal (n = 2); repeats from the mark make it one.
+
+### 10.10 The loop: the robot puts itself back (2026-11-26)
+
+**Why.** Every run so far ended with the operator carrying the robot back to the start mark. A robot that returns by
+itself turns one run per reset into as many as the battery allows, and the walk back is flat-ground practice that the
+body-motion filter needs first (`stepper_body_motion_filter_plan.md`): any commanded toe path is training data for it,
+whoever commanded the path.
+
+**The course (the operator, 2026-11-26).** A square loop with four right turns: from the start mark over blocks 2 and 3,
+turn right, walk, turn right, walk, turn right, walk back to the start, turn right. The platform moves so that there is
+flat floor beyond block 3 to turn on. Room the robot needs (toe span ~30 cm): a clear square of ~40 cm at each corner,
+legs ~35 cm wide; the flat legs may cross the sheet. One crossing and three flat legs per lap.
+
+**The reset is a harness job, not a brain behaviour.** It stands in for the operator's hands. The harness may use the
+overhead camera (a god's-eye scaffold, named as one) to check the robot's place; **the brain never subscribes to it**,
+and every experiment of a lap is tagged by its role (crossing, flat leg, turn) so a digest can keep them apart.
+
+**The unit stays the experiment** (fresh brain, the 200 s cap, the envelope of §10.2). A lap is a sequence of them:
+
+| role | spec | ends |
+|---|---|---|
+| crossing / flat leg | the stepper spec of the day | `until: {"odom_m": L}` (its own odometry from where the leg began) or the deadline |
+| turn | `advance_m` 0, `heading_room` 1, `heading_offset` −π/2 (negative turns right, sim 2026-11-26) | `until: {"heading_deg": 8, "hold_s": 1.5}`, or the deadline (a failed turn) |
+
+**The loop stops** and leaves the robot standing on: any end that is not `arrived:` (a watcher, tilt, current, HAT reset,
+engage drop, lease, or a deadline); a leg whose odometry fell short; the camera losing the robot or it leaving the
+loop's corridor; the battery. The operator is notified on each stop.
+
+**Built (2026-11-26, simulator and harness, not on the robot):**
+- PoseSequencer `heading_offset` (rad, HotMutable, default 0, byte-identical): the heading hold keeps the reference
+  plus this. Its diag `heading` = [target, yaw, reference, room skips], present once a target was set.
+- PoseSequencer `heading_room` (default 0, byte-identical): the hold turns the planted toes only on ticks the turn leaves
+  every toe inside its sector and carries none outward within 1 cm of its reach. Without it a turn in place can stall
+  for good: the turn carries the rear toes out to 7–20 mm of slack, the shift is blocked every tick, no leg has the
+  margin to lift, and the stepper stands. Simulator, flat arena, `zz_arm_esc`, a −90° turn with `advance_m` 0:
+  **off 10 of 12 seeds arrive (median ~20 s), 2 stall for good; on 12 of 12 arrive (median ~26 s), one after a 40 s
+  pause.** A sector-only form left 1 of 8 stalled. A signal at n = 12. A 180° target is ambiguous (±π; one seed of two
+  went each way, and one stalled at 107°): the loop turns in 90° steps.
+- The spec's `until` ({"heading_deg", "hold_s"} and/or {"odom_m"}): the session ends the experiment as `arrived: …` on
+  the stepper's own readbacks.
+
+**Stages.** L0 simulator: 90° right turns, `heading_room` A/B. L1 robot: one turn on the flat floor, watched. L2 one lap,
+watched, the camera overhead. L3 laps with the stops above, the operator nearby. L4 learned state kept across a lap's
+experiments (the host's module snapshot), so the learned parts accumulate.
+
+**Open:** the arena's real dimensions and the leg length L; an overhead mount for the zone camera and a marker on the
+robot's nose for heading; whether block 1 joins the loop as a second crossing; the operator's rule that resets are
+theirs, which the loop changes and which needs their explicit sanction before L3.

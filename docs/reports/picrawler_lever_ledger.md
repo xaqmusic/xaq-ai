@@ -11858,3 +11858,35 @@ Yanks fired 4–29 a run, mostly by the attitude (free swings rock the simulated
 
 **Verdict.** `PARTIAL` (sim, n = 12 a base: a signal). The lever does what it claims (the freed leg is refused a third as often) and removes no loop: the loops left need more than one landing — a two-landing escape, or a move that raises the model's margin itself (what makes SupportModel read below the geometry in those stances is unread). *Re-use context:* worth carrying on the robot only if a refused freed leg costs something there (run 3: 7 refused, no loop, no stall); retry the loop question with a lookahead of two landings.
 
+
+**The turn in place, for the loop that puts the robot back (2026-11-26, simulator).** The operator's course: a square loop
+of four right turns with blocks 2 and 3 on one leg, so the robot returns to its start mark by itself (live harness plan
+§10.10). The stepper already holds a heading by turning its planted toes during each shift; what it lacked was a way
+to set that heading.
+
+**The levers.** PoseSequencer `heading_offset` (rad, default 0): the hold keeps the reference plus this; diag `heading` =
+[target, yaw, reference, room skips] once a target is set. `heading_room` (default 0): the hold turns the toes only on
+ticks the turn leaves every toe inside its sector and carries none outward within 1 cm of its reach. Gates: golden
+battery 15 of 15 byte-identical (`auto_t2_gngfix_2026_11_21`); `test_pose_sequencer` 37/37 (1 new: a target of −0.2 with
+the body at 0 turns the toes exactly as a yaw of +0.2 does; the readback absent until set; a target past π wrapped);
+the harness's `until` (heading, odometry) with tests, 90/90.
+
+**The bench.** Flat arena, `zz_arm_esc`, `advance_m` 0 and the target set at tick 900, 5000 ticks. A 180° target is
+ambiguous at ±π (one seed of two turned each way) and one stalled at 107°, so the loop turns in 90° steps; a negative
+target turns right (the walk after the turn, signed). −90°, 12 seeds an arm:
+
+| arm | arrived (8°, held 1.5 s) | median time | stalled for good |
+|---|---|---|---|
+| `heading_room` 0 | 10 / 12 | ~20 s | 2 (s3, s4) |
+| sector only | 7 / 8 | ~21 s | 1 (s3) |
+| sector and reach | **12 / 12** | ~26 s | 0 (s3 paused 40 s, then arrived) |
+
+**The stall, read.** The turn carries the rear toes outward to 7–20 mm of slack; the shift is then blocked every tick
+(`shift_blocked` +1 a tick), no leg has the margin to lift, and the stepper stands — the designed "better to stand than
+to fall", reached by the turn. The sector check alone stopped the turning but not the reach that had already been
+used; the reach check keeps the toes in from the start.
+
+**Verdict.** `WORKING` (sim, n = 12: a signal) for `heading_room` with `heading_offset`, in the context of a turn in
+place on flat ground with the forward advance at 0. Slower by ~6 s a turn. Not tried: a turn while walking, a turn on
+the sheet's ledge or a block, the robot. *Re-use context:* the pause in s3 says the reach margin is still tight; if the
+robot stalls in a turn, read the toes' slack at onset before widening it.

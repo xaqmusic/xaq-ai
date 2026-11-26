@@ -254,11 +254,19 @@ void StepExecutor::step_machine() {
             px_ += shift_realised_ * (dz * c - dx * sn); py_ += shift_realised_ * (dz * sn + dx * c);
         }
         if (heading_hold_ > 0.0 && in_.have_odom_in_) {   // the heading hold: turn the body back by rotating the planted toes the other way
-            double e = in_.odom_in_[2] - yaw_ref_; while (e > M_PI) e -= 2 * M_PI; while (e < -M_PI) e += 2 * M_PI;
+            const double ref = heading_offset_ != 0.0 ? yaw_ref_ + heading_offset_ : yaw_ref_;   // the turn target (0 = the hold as before)
+            double e = in_.odom_in_[2] - ref; while (e > M_PI) e -= 2 * M_PI; while (e < -M_PI) e += 2 * M_PI;
             yaw_err_ = e;
             const double a = std::clamp(heading_hold_ * heading_gain_ * e, -yaw_rate_max_, yaw_rate_max_) * dt_;
             const double ca = std::cos(a), sa = std::sin(a);
-            for (int i = 0; i < 4; ++i) { Vec3f& q = toe_tgt_[size_t(i)]; const double x = q.x, z = q.z; q.x = float(x * ca + z * sa); q.z = float(-x * sa + z * ca); }
+            bool room = true;
+            if (heading_room_ > 0.0) {   // the turn waits for room: a turn that would put a toe past its sector is not taken this tick (the step that follows re-centres the toes)
+                for (int i = 0; i < 4 && room; ++i) { const Vec3f& q = toe_tgt_[size_t(i)]; Vec3f r = q; r.x = float(q.x * ca + q.z * sa); r.z = float(-q.x * sa + q.z * ca); Vec3f c = r; if (kin_.sector_clamp(i, c)) room = false;
+                    const Vec3f hip = kin_.hip1(i); const double rr = std::hypot(r.x - hip.x, r.z - hip.z), r0 = std::hypot(q.x - hip.x, q.z - hip.z);
+                    if (rr > r0 && rr > kin_.p.reach_max_m - 0.01) room = false; }   // nor carry a toe outward within a centimetre of its reach (the stalls of 2026-11-26: rear toes turned out to 7 mm of slack, no leg then safe to lift)
+                if (!room) ++heading_room_skips_;
+            }
+            if (room) for (int i = 0; i < 4; ++i) { Vec3f& q = toe_tgt_[size_t(i)]; const double x = q.x, z = q.z; q.x = float(x * ca + z * sa); q.z = float(-x * sa + z * ca); }
         }
         // a shift that has stopped moving (the margin's pull cancels the advance) has no advance to give this leg
         if (std::hypot(dx, dz) < 0.1 * adv) { if (++still_ticks_ >= 10) fwd_blocked_ = true; } else still_ticks_ = 0;

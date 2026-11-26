@@ -78,6 +78,8 @@ public:
     int obstacle_run_ = 0;
     int64_t obstacle_hits_ = 0;
     double heading_gain_ = 0.6; double yaw_rate_max_ = 0.3; double heading_hold_ = 1.0;
+    double heading_offset_ = 0.0; bool heading_offset_set_ = false;
+    double heading_room_ = 0.0; int64_t heading_room_skips_ = 0;   // 1 = the hold turns the toes only on ticks the turn leaves every toe inside its sector (2026-11-26)   // the turn target (2026-11-26): the hold keeps yaw_ref_ + this; set once, its diag stays on
     // the odometry's realisation: the body makes shift_realised of the travel its planted toes are commanded (measured 0.82
     // over four traces: the toes slip in the shift; the surge when a leg lifts and the rock back during its swing cancel to
     // a few centimetres).  A measured constant for now; TerrainMemory's registration by re-observation is the adaptive path.

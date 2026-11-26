@@ -415,6 +415,9 @@ class Session:
         eng_taken = False
         eng_low = 0
         next_eng = t_res
+        until = spec.get("until")
+        near_since = None
+        odom0 = None
         cos_tilt = math.cos(math.radians(spec["tilt_deg"]))
         while True:
             now = self.io.now()
@@ -459,6 +462,25 @@ class Session:
                 d = self.io.brain_call("module_diag", id="pose_sequencer")
                 dg = ((d or {}).get("diag") or {}) if (d or {}).get("status") == "ok" else {}
                 eng = dg.get("engage")
+                od = dg.get("odom")
+                if until and "odom_m" in until and isinstance(od, list) and len(od) >= 2 and all(isinstance(x, (int, float)) for x in od[:2]):
+                    if odom0 is None:                                   # the first readback: where this leg began
+                        odom0 = (od[0], od[1])
+                    if odom0 is not None:
+                        gone = math.hypot(od[0] - odom0[0], od[1] - odom0[1])
+                        exp["odom_m"] = round(gone, 3)
+                        if gone >= until["odom_m"]:
+                            return f"arrived: odometry {gone:.2f} m"
+                hd = dg.get("heading")
+                if until and "heading_deg" in until and isinstance(hd, list) and len(hd) >= 3 and all(isinstance(x, (int, float)) for x in hd[:3]):
+                    err = math.degrees(math.remainder(hd[1] - hd[2] - hd[0], 2 * math.pi))   # yaw - (reference + target)
+                    exp["heading_err_deg"] = round(err, 1)
+                    if abs(err) <= until["heading_deg"]:
+                        near_since = now if near_since is None else near_since
+                        if now - near_since >= until["hold_s"]:
+                            return f"arrived: heading within {abs(err):.1f} deg of the target for {until['hold_s']:g} s"
+                    else:
+                        near_since = None
                 if isinstance(eng, (int, float)):
                     exp["engage_readback"] = eng
                     if not eng_taken:

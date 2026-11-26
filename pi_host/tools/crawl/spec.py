@@ -13,6 +13,10 @@ Pure Python, no numpy or zmq: the robot's exp_session imports it with the system
       "tilt_deg":   45,                                           freeze past this tilt (the dash's own guard is 80)
       "i_stop_a":   3.0,  "i_stop_s": 0.5,                        freeze on a bus current held this high this long
       "abort":      ["cmd_frozen", ...],                          laptop-side watcher events that end the run
+      "until":      {"heading_deg": 8, "hold_s": 1.5},           end early ("arrived") once the stepper's heading readback is
+                                                                  within heading_deg of its turn target for hold_s (a turn in place),
+                    {"odom_m": 0.6}                               or once its own odometry has gone this far from where it began
+                                                                  (one leg of the loop); either or both, the first to arrive ends it
       "scene":      "block 35 mm at 20 cm, robot square to it",   free text, for the record
       "note":       "..."                                         free text
     }
@@ -26,7 +30,7 @@ ROBOT_MAX_S = 200.0          # the robot's own cap; pi_host/calib/mission.json {
 DEFAULT_ABORT = ["cmd_frozen", "stall_on", "at_limit", "hat_reset", "vbat_dip", "gap", "zone_dead"]
 STEPPER_ID = "pose_sequencer"
 KEYS = {"id", "config", "walker", "duration_s", "pose", "params", "schedule", "end", "tilt_deg", "i_stop_a",
-        "i_stop_s", "abort", "scene", "note"}
+        "i_stop_s", "abort", "until", "scene", "note"}
 
 
 class SpecError(ValueError):
@@ -105,6 +109,23 @@ def normalise(spec: dict, max_s: float = ROBOT_MAX_S) -> dict:
             raise SpecError("the schedule may not hand the legs over in a stepper experiment")
         sched.append([t, s[1], s[2], _num(s[3], f"schedule {s[1]}.{s[2]}", -1e6, 1e6)])
     out["schedule"] = sorted(sched, key=lambda s: s[0])
+    until = spec.get("until")
+    if until is not None:
+        if (not isinstance(until, dict) or set(until) - {"heading_deg", "hold_s", "odom_m"}
+                or not ({"heading_deg", "odom_m"} & set(until))):
+            raise SpecError("until: {\"heading_deg\": N, \"hold_s\": S} and/or {\"odom_m\": M}")
+        if walker != "stepper":
+            raise SpecError("until reads the stepper's heading and odometry: walker 'stepper' only")
+        u = {}
+        if "heading_deg" in until:
+            u["heading_deg"] = _num(until["heading_deg"], "until heading_deg", 1.0, 90.0)
+            u["hold_s"] = _num(until.get("hold_s", 1.5), "until hold_s", 0.0, 30.0)
+        elif "hold_s" in until:
+            raise SpecError("until hold_s belongs to heading_deg")
+        if "odom_m" in until:
+            u["odom_m"] = _num(until["odom_m"], "until odom_m", 0.01, 5.0)
+        until = u
+    out["until"] = until
     for a in out["abort"]:
         if not isinstance(a, str):
             raise SpecError("abort: a list of event names")

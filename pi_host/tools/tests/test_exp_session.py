@@ -25,6 +25,8 @@ class Robot(FakeRobot):
         self.i_a = 0.3
         self.engage = 1.0
         self.recall_i = None            # a current to report while a recall moves (the move guard's test)
+        self.heading = None             # the stepper's [target offset, yaw, reference] once a turn target is set
+        self.odom = None                # the stepper's [x, y] odometry
 
     def handle(self, sock, verb, kw):
         r = super().handle(sock, verb, kw)
@@ -42,7 +44,12 @@ class Robot(FakeRobot):
         if verb == "set_param":
             return {"status": "ok"}
         if verb == "module_diag" and kw.get("id") == "pose_sequencer":
-            return {"status": "ok", "diag": {"engage": self.engage}}
+            d = {"engage": self.engage}
+            if self.heading is not None:
+                d["heading"] = list(self.heading)
+            if self.odom is not None:
+                d["odom"] = list(self.odom)
+            return {"status": "ok", "diag": d}
         return {"status": "error"}
 
     def spawn_host(self, cfg, log_path, extra=(), die_with_parent=False):
@@ -85,7 +92,7 @@ def test_spec_caps_and_defaults():
     assert ["pose_sequencer", "engage_min_tick", 0.0] in sp["params"]
     for k, v in (("engage_stance", 1.0), ("engage_ramp_ticks", 1.0), ("engage_min_contacts", 0.0)):
         assert ["pose_sequencer", k, v] in sp["params"]
-    for bad in ({"config": "x.json", "duration_s": 121}, {"config": "x.json", "hypothesis": "h"},
+    for bad in ({"config": "x.json", "duration_s": 201}, {"config": "x.json", "hypothesis": "h"},
                 {"config": "x.json", "schedule": [[5, "pose_sequencer", "engage", 0]]},
                 {"config": "x.json", "params": [["pose_sequencer", "engage", 0.0]]}, {"config": "x"}):
         with pytest.raises(SpecError):
@@ -239,3 +246,55 @@ def test_requests_refused_while_busy_and_bad_specs_reported(tmp_path, monkeypatc
     assert events[-1]["ev"] == "error" and "busy" in events[-1]["error"]
     s.handle({"op": "abort"})
     assert drive(s, lambda: ended(events) is not None and not s.busy(), t=4.0)
+
+
+def test_until_heading_spec():
+    sp = normalise({"config": "x.json", "until": {"heading_deg": 8}})
+    assert sp["until"] == {"heading_deg": 8.0, "hold_s": 1.5}
+    assert normalise({"config": "x.json"})["until"] is None
+    assert normalise({"config": "x.json", "until": {"odom_m": 0.6}})["until"] == {"odom_m": 0.6}
+    for bad in ({"config": "x.json", "until": {"hold_s": 1}}, {"config": "x.json", "until": {"heading_deg": 0.1}},
+                {"config": "x.json", "until": {"odom_m": 0}}, {"config": "x.json", "until": {}},
+                {"config": "x.json", "until": {"heading_deg": 8, "xy": 1}},
+                {"config": "x.json", "walker": "rhythm", "until": {"heading_deg": 8}}):
+        with pytest.raises(SpecError):
+            normalise(bad)
+
+
+def test_a_turn_ends_when_the_heading_has_arrived_and_held(tmp_path, monkeypatch):
+    import math
+    robot, s, events, c = session(tmp_path, monkeypatch)
+    robot.heading = [math.pi, 0.0, 0.0]                        # target 180 deg, the body still facing its reference
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 30.0, "until": {"heading_deg": 8, "hold_s": 0.3},
+                                    "params": [["pose_sequencer", "heading_offset", math.pi]]}})
+    assert drive(s, lambda: s.state == "running")
+    assert not drive(s, lambda: ended(events) is not None, t=0.8)  # far from the target: no end
+    robot.heading = [math.pi, -3.05, 0.0]                      # 5 deg short, across the wrap
+    assert drive(s, lambda: ended(events) is not None, t=3.0)
+    e = ended(events)
+    assert e["why"].startswith("arrived: heading") and e["end"] == "stand" and abs(e["heading_err_deg"]) < 8
+
+
+def test_a_turn_that_leaves_the_band_restarts_its_hold(tmp_path, monkeypatch):
+    import math
+    robot, s, events, c = session(tmp_path, monkeypatch)
+    robot.heading = [math.pi / 2, math.pi / 2 - 0.05, 0.0]    # inside the band ...
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 30.0, "until": {"heading_deg": 5, "hold_s": 1.0}}})
+    assert drive(s, lambda: s.state == "running")
+    for _ in range(4):                                         # ... but swinging out every 0.3 s: never held 1 s
+        drive(s, lambda: False, t=0.3)
+        robot.heading = [math.pi / 2, 0.0 if robot.heading[1] > 1.0 else math.pi / 2 - 0.05, 0.0]
+    assert ended(events) is None
+
+
+def test_a_leg_ends_when_its_odometry_has_gone_far_enough(tmp_path, monkeypatch):
+    robot, s, events, c = session(tmp_path, monkeypatch)
+    robot.odom = [0.30, 0.10]                                  # where the fresh brain's odometry begins (any anchor)
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 30.0, "until": {"odom_m": 0.5}}})
+    assert drive(s, lambda: any("has the legs" in (e.get("text") or "") for e in events), t=3.0)
+    robot.odom = [0.60, 0.10]                                  # 0.30 m: not yet
+    assert not drive(s, lambda: ended(events) is not None, t=0.6)
+    robot.odom = [0.72, 0.42]                                  # past 0.50 m from the start
+    assert drive(s, lambda: ended(events) is not None, t=3.0)
+    e = ended(events)
+    assert e["why"].startswith("arrived: odometry") and e["odom_m"] >= 0.5 and e["end"] == "stand"

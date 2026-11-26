@@ -136,6 +136,34 @@ TEST(PoseSequencer, TheHeadingHoldTurnsThePlantedToesAgainstAYawError_AndTheOdom
     EXPECT_GT(f.m.odom_x(), 0.5) << "the body advanced over the toes";
 }
 
+TEST(PoseSequencer, ATurnTargetTurnsTheBodyAsAYawErrorWould_AndItsReadbackAppearsOnceSet) {
+    // heading_offset -0.2 with the body at yaw 0 is the same error as the body at +0.2 with no target: the toes turn alike
+    auto turn = [](double yaw, double offset, bool set_offset, nlohmann::json& d_end) {
+        Fix f({{"engage", ogma::ParamValue{1.0}}, {"engage_ramp_ticks", ogma::ParamValue{int64_t{10}}}, {"engage_min_tick", ogma::ParamValue{int64_t{0}}}, {"belly_topic", ogma::ParamValue{std::string("")}},
+               {"heading_gain", ogma::ParamValue{5.0}}, {"yaw_rate_max", ogma::ParamValue{1.0}}});
+        std::vector<float> contact = {1, 1, 1, 1}; std::vector<float> odom = {0.5f, 0.1f, 0.0f};
+        uint64_t t = 0;
+        for (; t < 400 && f.m.phase() != PoseSequencer::Phase::Shift; ++t) { f.bus.begin_tick(t); f.bus.publish("reality.proprio.odom", pv(odom)); f.bus.end_tick(); f.run(t, contact); }
+        EXPECT_FALSE(f.m.diag_snapshot().contains("heading")) << "no readback before a target is set (the default diag is unchanged)";
+        if (set_offset) f.m.on_param_change("heading_offset", ogma::ParamValue{offset});
+        odom[2] = float(yaw);
+        for (int k = 0; k < 20 && f.m.phase() == PoseSequencer::Phase::Shift; ++k, ++t) { f.bus.begin_tick(t); f.bus.publish("reality.proprio.odom", pv(odom)); f.bus.end_tick(); f.run(t, contact); }
+        d_end = f.m.diag_snapshot();
+        return f.m.yaw_err();
+    };
+    nlohmann::json da, db;
+    const double ea = turn(0.2, 0.0, false, da), eb = turn(0.0, -0.2, true, db);
+    EXPECT_NEAR(ea, 0.2, 1e-6); EXPECT_NEAR(eb, 0.2, 1e-6);
+    for (int i = 0; i < 4; ++i) for (int c : {0, 2})
+        EXPECT_NEAR(da["toe_tgt"][i][c].get<double>(), db["toe_tgt"][i][c].get<double>(), 1e-6) << "leg " << i << " axis " << c;
+    ASSERT_TRUE(db.contains("heading"));
+    EXPECT_NEAR(db["heading"][0].get<double>(), -0.2, 1e-9);   // [target, yaw, reference, room skips]
+    EXPECT_NEAR(db["heading"][2].get<double>(), 0.0, 1e-9);
+    // a target past pi is wrapped
+    Fix g; g.m.on_param_change("heading_offset", ogma::ParamValue{4.0});
+    EXPECT_NEAR(std::get<double>(g.m.current_params().at("heading_offset")), 4.0 - 2 * M_PI, 1e-9);
+}
+
 TEST(PoseSequencer, ThePoseSearchCrawlsOnFlatGround_EveryLegStepsAndEveryPlanIsFeasible) {
     Fix f({{"engage", ogma::ParamValue{1.0}}, {"engage_ramp_ticks", ogma::ParamValue{int64_t{10}}}, {"engage_min_tick", ogma::ParamValue{int64_t{0}}}, {"belly_topic", ogma::ParamValue{std::string("")}}, {"plan", ogma::ParamValue{1.0}}});
     std::vector<float> contact = {1, 1, 1, 1};

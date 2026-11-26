@@ -1,0 +1,16 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 120,
+ "until": {"heading_deg": 8, "hold_s": 1.5},
+ "scene": "flat floor, clear for 40 cm around the robot; the loop's first corner trial (live harness plan 10.10, stage L1)",
+ "abort": ["cmd_frozen", "at_limit", "hat_reset", "gap", "zone_dead"],
+ "note": "a 90-degree right turn in place: the forward advance at 0, the turn target -pi/2, the room gate on (sim 2026-11-26: 12 of 12 seeds arrived, median ~26 s). The stepper settings of stepper_block_200s_m10esc (margin 10 mm, escape). Ends 'arrived' when the stepper's heading is within 8 deg for 1.5 s; a deadline is a failed turn.",
+ "params": [
+  ["pose_sequencer", "margin_min_m", 0.01],
+  ["pose_sequencer", "escape", 1.0],
+  ["pose_sequencer", "advance_m", 0.0],
+  ["pose_sequencer", "heading_room", 1.0],
+  ["pose_sequencer", "heading_offset", -1.5708]
+ ]
+}
