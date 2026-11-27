@@ -187,9 +187,12 @@ class Nav:
         d0 = [cv2.pointPolygonTest(o, (float(x0), float(y0)), True) for o in obs]
         ko0 = L.keep_out_dist_cm(self.c, x0, y0)
         vy0 = L.cm_to_px(self.c, x0, y0, self.c.get("body_h_cm", 0.0))[1]
+        end_safe = self.safe_cm(x1, y1); inside = False   # a robot outside may move if the leg comes back in and stays in
         for i in range(n + 1):
             x, y = x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n
-            if not self.safe_cm(x, y) and (i > 0 or self.safe_cm(x1, y1) is False):
+            if self.safe_cm(x, y):
+                inside = True
+            elif inside or not end_safe:   # (2026-11-27: the first form refused every leg whose second sample was still out)
                 return f"leaves the safe floor at ({x:.0f}, {y:.0f})"
             vy = L.cm_to_px(self.c, x, y, self.c.get("body_h_cm", 0.0))[1]   # the camera must keep seeing the robot
             if vy > self.c.get("view_max_px", 1e9) and vy > vy0 + 1.0:      # (2026-11-27: a robot half out of frame lost
@@ -282,8 +285,9 @@ class Nav:
         return chain[::-1]
 
     def go(self, target: dict, heading: Optional[float], tol_cm: float = 8.0, leg_max_cm: float = 25.0,
-           max_steps: int = 12, turn_tol_deg: float = 12.0, dry: bool = False) -> int:
-        STOP_FLAG.unlink(missing_ok=True)
+           max_steps: int = 12, turn_tol_deg: float = 12.0, dry: bool = False, again: int = 1) -> int:
+        if again == 1:   # a re-plan keeps a monitor's stop flag
+            STOP_FLAG.unlink(missing_ok=True)
         p = self.where(settle_s=0.0)
         if not p.get("ok"):   # a START line first all the same: a monitor matches each STOP to the walk it ends
             self.out(f"reset: START toward ({target['x_cm']:.0f}, {target['y_cm']:.0f})")
@@ -468,5 +472,10 @@ class Nav:
                 p = q
                 if not r["arrived"] or p["flag"]:
                     self.out(f"reset: STOP -- the final turn did not arrive ({r['why']})" if not r["arrived"] else "reset: STOP -- outside the safe floor"); return 6
+        off = math.hypot(target["x_cm"] - p["x_cm"], target["y_cm"] - p["y_cm"])
+        if not dry and off > tol_cm + 2.0 and again > 0 and max_steps - steps >= 3 and not STOP_FLAG.exists():
+            # the final turns crept it off the mark (2026-11-27: 9 cm right, and the next experiment walked into the desk leg)
+            self.out(f"reset: {off:.0f} cm from the mark after the final turn: once more from the camera")
+            return self.go(target, None, tol_cm, leg_max_cm, max_steps - steps, turn_tol_deg, dry, again - 1)
         self.out(f"reset: DONE at ({p['x_cm']:.0f}, {p['y_cm']:.0f}) cm, heading {th:.0f}, {steps} steps")
         return 0

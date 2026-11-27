@@ -37,6 +37,8 @@ def test_a_leg_is_refused_when_it_passes_an_obstacle_or_leaves_the_safe_floor(ca
     assert "obstacle" in n.path_clear(0, 25, 50, 25)              # straight through it
     assert "obstacle" in n.path_clear(12, 5, 12, 50)              # 8 cm from its edge: inside the 10 cm clearance
     assert "safe floor" in n.path_clear(0, 0, 0, -10)             # into the keep-out strip (y < -6 cm)
+    assert n.path_clear(0, -5, 0, 10) is None                     # starting out (body over the strip): back in, and stays in
+    assert "safe floor" in n.path_clear(0, -5, 0, -3)             # out, and still out at the end
 
 
 def test_wrap_and_the_turn_sign():
