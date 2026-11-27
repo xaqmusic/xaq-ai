@@ -213,6 +213,13 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
     const int64_t skips0 = plan_skips_;
     const int64_t escape_n0 = escape_n_;
     const int nland = int(std::floor(plan_land_m_ / plan_cell_m_ + 1e-9));
+    const bool hold_on = hold_w_ > 0.0 && ex_.advance_m_ <= 0.0;   // the hold: only while no advance is commanded
+    if (hold_on) {
+        if (!hold_set_) { hold_hx_ = ex_.px_; hold_hy_ = ex_.py_; hold_set_ = true; }
+        const double yaw = in_.have_odom_in_ ? in_.odom_in_[2] : 0.0, cy = std::cos(yaw), sy = std::sin(yaw);
+        const double wx = ex_.px_ - hold_hx_, wy = ex_.py_ - hold_hy_;   // the drift, world -> body (the odometry's own map inverted)
+        hold_ez_ = wx * cy + wy * sy; hold_ex_ = -wx * sy + wy * cy;
+    } else hold_set_ = false;
     protect_ = -1;
     const int esc_pending = escape_pending_; escape_pending_ = -1;
     check_drift(cx, cz, pred_leg_ >= 0 ? floor_.min_for(pred_leg_) + floor_.margin_extra_m_ : need);
@@ -272,6 +279,11 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
             double nsx, nsz; const double m_next = best_margin_over_shifts(nleg, landed, cx, cz, nsx, nsz, false);
             const double fwd = double(L.z) - double(ex_.neutral_[size_t(c)].z);   // progress: the landing ahead of the neutral place
             double score = std::min(m_next, 0.03) + plan_adv_w_ * fwd - miss_pen;   // a margin beyond 3 cm buys nothing more
+            const double hold_d = hold_on ? std::hypot(double(L.x) - (double(ex_.neutral_[size_t(c)].x) - hold_ex_), double(L.z) - (double(ex_.neutral_[size_t(c)].z) - hold_ez_)) : 0.0;
+            if (hold_on) {   // the hold: land where the drift is undone -- but only among the landings that leave the next leg
+                score -= hold_w_ * hold_d;   // liftable (2026-11-27: unranked, the hold outweighed the margin and walked 1 seed in 6 into the support deadlock)
+                if (plan_next_first_ <= 0.0 && m_next >= need_n) score += 0.1;
+            }
             if (protect_ >= 0 && c != protect_ && m_next >= need_n) score += 0.1;   // a landing that leaves the overdue leg liftable ranks above any that does not
             if (plan_next_first_ > 0.0 && m_next >= need_n) score += 0.1;   // next leg liftable first: the advance chooses only among landings that leave it liftable
             if (face_gap_m_ > 0.0) {   // lever C: a face just ahead of the landing (a riser the next lift must clear from too close)
@@ -285,7 +297,7 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
                     double esx, esz; const double mr = best_margin_over_shifts(R, landed, cx, cz, esx, esz, false, esc_bias[size_t(R)]) - (floor_.min_for(R) + floor_.margin_extra_m_);
                     if (mr > m_any) { m_any = mr; r_any = R; }
                 }
-                const double esc = std::min(m_any, 0.03) + plan_adv_w_ * fwd - miss_pen;
+                const double esc = std::min(m_any, 0.03) + plan_adv_w_ * fwd - miss_pen - (hold_on ? hold_w_ * hold_d : 0.0);
                 if (esc > esc_best) { esc_best = esc; esc_m = m_any; esc_leg = r_any; esc_land = L; esc_landed = landed; }
             }
         }

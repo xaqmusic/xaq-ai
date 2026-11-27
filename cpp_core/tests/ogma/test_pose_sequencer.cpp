@@ -190,6 +190,31 @@ TEST(PoseSequencer, TheRoomsSlackStopsTheTurnShortOfTheSectorEdge_AndZeroSlackIs
     EXPECT_NEAR(std::get<double>(Fix().m.current_params().at("heading_room_rad")), 0.0, 1e-12) << "default off";
 }
 
+TEST(PoseSequencer, TheHoldKeepsACrawlInPlaceWhereItStarted_AndZeroIsTheSearchAsBuilt) {
+    // the pose search with no advance commanded still walks (the wave's landings and shifts carry the body on); the hold
+    // pulls each landing back by the body's drift, so the sequencer's own odometry stays nearer where it began
+    auto drift = [](double w) {
+        Fix f({{"engage", ogma::ParamValue{1.0}}, {"engage_ramp_ticks", ogma::ParamValue{int64_t{10}}}, {"engage_min_tick", ogma::ParamValue{int64_t{0}}}, {"belly_topic", ogma::ParamValue{std::string("")}},
+               {"plan", ogma::ParamValue{1.0}}, {"advance_m", ogma::ParamValue{0.0}}, {"hold_w", ogma::ParamValue{w}}});
+        std::vector<float> contact = {1, 1, 1, 1};
+        for (uint64_t t = 0; t < 4000; ++t) {
+            const int leg = f.m.active_leg();
+            for (int i = 0; i < 4; ++i) contact[size_t(i)] = 1.0f;
+            if (leg >= 0 && (f.m.phase() == PoseSequencer::Phase::Lift || f.m.phase() == PoseSequencer::Phase::Swing)) contact[size_t(leg)] = 0.0f;
+            if (leg >= 0 && f.m.phase() == PoseSequencer::Phase::Lower) { auto d = f.m.diag_snapshot(); contact[size_t(leg)] = d["toe_tgt"][leg][1].get<double>() <= -0.09 ? 1.0f : 0.0f; }
+            f.run(t, contact);
+        }
+        auto d = f.m.diag_snapshot();
+        return std::make_pair(std::hypot(d["odom"][0].get<double>(), d["odom"][1].get<double>()), d["landings"].get<int64_t>());
+    };
+    const auto [d0, n0] = drift(0.0); const auto [d1, n1] = drift(1.0);
+    EXPECT_GT(n1, 8) << "it still steps";
+    EXPECT_LT(d1, 0.5 * d0) << "the hold keeps the body nearer its start (m: " << d0 << " off, " << d1 << " on)";
+    Fix g; g.m.on_param_change("hold_w", ogma::ParamValue{-1.0});
+    EXPECT_NEAR(std::get<double>(g.m.current_params().at("hold_w")), 0.0, 1e-12) << "clamped at 0";
+    EXPECT_NEAR(std::get<double>(Fix().m.current_params().at("hold_w")), 0.0, 1e-12) << "default off";
+}
+
 TEST(PoseSequencer, ThePoseSearchCrawlsOnFlatGround_EveryLegStepsAndEveryPlanIsFeasible) {
     Fix f({{"engage", ogma::ParamValue{1.0}}, {"engage_ramp_ticks", ogma::ParamValue{int64_t{10}}}, {"engage_min_tick", ogma::ParamValue{int64_t{0}}}, {"belly_topic", ogma::ParamValue{std::string("")}}, {"plan", ogma::ParamValue{1.0}}});
     std::vector<float> contact = {1, 1, 1, 1};

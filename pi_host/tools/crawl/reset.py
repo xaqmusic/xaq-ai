@@ -206,6 +206,35 @@ class Nav:
                 return best[1], None
         return None, "; ".join(whys)
 
+    def route(self, p: dict, target: dict) -> Optional[list]:
+        """Waypoints from the calibration's "waypoints" (cm) that take the robot from p to the target by clear straight legs:
+        the shortest such chain (Dijkstra over the waypoints; a leg is an edge when path_clear passes it). [] when the
+        target is reachable directly, None when no chain is."""
+        import heapq
+        pts = [(p["x_cm"], p["y_cm"])] + [tuple(w) for w in self.c.get("waypoints", [])] + [(target["x_cm"], target["y_cm"])]
+        n, goal = len(pts), len(pts) - 1
+        dist, prev, q = {0: 0.0}, {}, [(0.0, 0)]
+        while q:
+            d, i = heapq.heappop(q)
+            if i == goal:
+                break
+            if d > dist.get(i, 1e18):
+                continue
+            for j in range(1, n):
+                if j == i:
+                    continue
+                if self.path_clear(pts[i][0], pts[i][1], pts[j][0], pts[j][1]) is None:
+                    nd = d + math.hypot(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1])
+                    if nd < dist.get(j, 1e18):
+                        dist[j], prev[j] = nd, i
+                        heapq.heappush(q, (nd, j))
+        if goal not in dist:
+            return None
+        chain, k = [], prev.get(goal)
+        while k is not None and k != 0:
+            chain.append({"x_cm": pts[k][0], "y_cm": pts[k][1], "heading_deg": None}); k = prev.get(k)
+        return chain[::-1]
+
     def go(self, target: dict, heading: Optional[float], tol_cm: float = 8.0, leg_max_cm: float = 25.0,
            max_steps: int = 12, turn_tol_deg: float = 12.0, dry: bool = False) -> int:
         STOP_FLAG.unlink(missing_ok=True)
@@ -279,7 +308,10 @@ class Nav:
             if d <= tol_cm:
                 break
             bearing = math.degrees(math.atan2(dy, dx)); delta = wrap(bearing - th)
-            if abs(delta) > turn_tol_deg:
+            # far from the target a rough heading will do: the leg is checked along the heading it really has and the next
+            # step re-aims from the camera, while every turn costs ~40 s and ~15 cm of creep (small ones half unwind)
+            tol_here = turn_tol_deg if d < 30.0 else max(turn_tol_deg, 22.0)
+            if abs(delta) > tol_here:
                 full = delta
                 delta, why = self.pick_turn(p, th, full, aim)   # past ~100 deg the stepper's target is ambiguous: two turns
                 if delta is None:

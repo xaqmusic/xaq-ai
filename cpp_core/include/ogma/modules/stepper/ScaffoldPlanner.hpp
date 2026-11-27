@@ -151,6 +151,10 @@ public:
     std::array<int64_t, 4> drift_{}; std::array<int64_t, 4> drift_cause_{};
     std::array<double, 3> drift_mag_{}; std::array<double, 3> drift_mag_all_{};
     int64_t miss_skips_ = 0;
+    // THE HOLD (2026-11-27): with no advance commanded, the landings are pulled toward their neutral places less the body's
+    // drift from where the hold began (the sequencer's odometry, in the body frame), so the support walks the body back
+    // instead of on (0 = off, byte-identical)
+    double hold_w_ = 0.0; bool hold_set_ = false; double hold_hx_ = 0.0, hold_hy_ = 0.0, hold_ex_ = 0.0, hold_ez_ = 0.0;
     double plan_ = 0.0; double plan_shift_m_ = 0.03; double plan_shift_fwd_m_ = 0.04; double plan_land_m_ = 0.04; double plan_cell_m_ = 0.01; double plan_adv_w_ = 0.3;
     int64_t plans_ = 0; int64_t plan_skips_ = 0; int64_t plan_none_ = 0;
 };

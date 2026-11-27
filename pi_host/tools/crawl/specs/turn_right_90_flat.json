@@ -14,7 +14,7 @@
   "gap",
   "zone_dead"
  ],
- "note": "a 90-degree right turn in place: the forward advance at 0, the turn target -pi/2, the room gate on (sim 2026-11-26: 12 of 12 seeds arrived, median ~26 s). The stepper settings of stepper_block_200s_m10esc (margin 10 mm, escape). Ends 'arrived' when the stepper's heading is within 8 deg for 1.5 s; a deadline is a failed turn. The room's slack 0.1 rad from 2026-11-26 evening (the robot's end-of-turn deadlock; sim 12 of 12, none stuck).",
+ "note": "a 90-degree right turn in place: the forward advance at 0, the turn target -pi/2, the room gate on (sim 2026-11-26: 12 of 12 seeds arrived, median ~26 s). The stepper settings of stepper_block_200s_m10esc (margin 10 mm, escape). Ends 'arrived' when the stepper's heading is within 8 deg for 1.5 s; a deadline is a failed turn. The room's slack 0.1 rad from 2026-11-26 evening (the robot's end-of-turn deadlock; sim 12 of 12, none stuck). The hold (hold_w 2.0, 2026-11-27): the landings undo the body's drift, so the turn does not walk (sim: turn drift 14.6 -> 5.3 cm, the walk after arrival 0.84 -> 0.14 cm/s, 6 of 6 arrived).",
  "params": [
   [
    "pose_sequencer",
@@ -45,6 +45,11 @@
    "pose_sequencer",
    "heading_room_rad",
    0.1
+  ],
+  [
+   "pose_sequencer",
+   "hold_w",
+   2.0
   ]
  ]
 }
