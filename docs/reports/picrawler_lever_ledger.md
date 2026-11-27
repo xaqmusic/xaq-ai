@@ -12082,3 +12082,22 @@ Two legs stalled in place on flat floor (e19, e46: 140 landings for 6 cm, loweri
 rerunning the reset. Monitors: 27 phases, 9 stops, each on a real condition (a leg past the green line by the desk leg 6
 times, a turn swinging a leg back out once, the walks' own STOPs otherwise), no hazard missed, 70–145k tokens a phase;
 they misread the frame's axes in prose twice without misjudging a picture. A watcher left running watches the next walk too.
+
+**The rightward crab, first look (2026-11-27, 11:20–12:30; mission `20261127_084919_loop4`).** The crab that ends the block
+runs is a slide to the robot's LEFT (image right; the overhead camera faces the robot head-on in the experiments), and it is
+not commanded: the stepper's odometry carries −5…+5 cm of lateral motion in every run (e54: +5 cm against the camera's
++20), and the heading it holds stays flat while the camera's moves a few degrees. Camera tracks from the zone clips
+(`locate` on every 3rd frame, ~2.5 Hz): every block run slid left, 0.01–1.23 cm per cm forward; it is gradual on the flat
+before the blocks (e54 0.2) and fastest while the robot is stuck at a block (e54: +11 cm sideways for +11 forward on block
+2). Runs that started at a camera heading below 90° slid 0.26–1.23, at ≥ 94° 0.01–0.16 (n = 7). On bare floor (the open left
+lane, `walk_flat_35`, the navigator resetting between, Haiku watching): 96° → 0.05, 83° → 0.15, 74° → 0.27. Before trusting
+that, the heading instrument: a two-harmonic orientation bias fitted to all 63 turns and 27 legs of the day explained
+little (turn residual 12.4 → 9.7°, legs unchanged), so the slide is not a camera artefact. The legs show it at ~10° to the
+robot's left in most directions, largest facing east (14–24°), least walking toward the camera (1–5°); neither a single
+world direction (a floor tilt) nor the lead's anchor fits every direction. Cause open — the gait's own asymmetry (the FL–RR
+diagonal that gives, FL's pad carrying least in every run), the lead (attached on the robot's left), or the floor. Next
+discriminators, cheapest first: the lead hung from overhead above the arena (operator), then the same flat walks repeated;
+a mirrored gait order in the sim cannot answer it (the sim does not crab). (`IN_FLIGHT`.)
+
+Navigator fixes in the same stretch: a near target is not chased with turns (a re-plan spent six turns at 8–15 cm), the
+tests no longer write the arena's nav.log (a test line confused a monitor mid-walk). Monitors: 6 more phases, no stops.
