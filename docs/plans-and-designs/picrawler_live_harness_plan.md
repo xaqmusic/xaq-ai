@@ -832,3 +832,34 @@ experiments (the host's module snapshot), so the learned parts accumulate.
 **Open:** the arena's real dimensions and the leg length L; an overhead mount for the zone camera and a marker on the
 robot's nose for heading; whether block 1 joins the loop as a second crossing; the operator's rule that resets are
 theirs, which the loop changes and which needs their explicit sanction before L3.
+
+### 10.11 The reset navigator and its monitor (2026-11-26 evening)
+
+The operator's goal: a fast model (Haiku or Sonnet) can watch the robot while it walks itself back to the start mark.
+The operator sanctioned unattended use for this work ("the robot is yours to use", bench power), which settles the L3
+question above for the reset walk.
+
+**Built (laptop side, nothing on the robot):**
+
+- `crawl/locate.py`: the zone camera, now on a taped tripod looking down on the whole arena, calibrated to the floor
+  (`~/xaq_robot_runs/zone_calib/oh/zone_oh.json`: the sheet's corners fitted from its edges, 26.0 × 24.5 one-inch squares
+  counted from the rectified grid, 66 × 62 cm, not yet taped); a safe-floor polygon, the keep-out strip under the bar
+  (operator: never enter), blocks 2 and 3 as obstacles. The robot is found as the difference from an empty-floor
+  background (the median of frames with the robot in different places). Heading from two coloured markers on the robot's
+  top (tail → nose) when configured.
+- `crawl/reset.py` + `crawl reset`: one experiment per step, a turn in place (`heading_offset`, until heading) or a straight
+  leg (`walk_leg_flat`, until odometry, scaled by the camera's measured odometry scale); every leg is checked along its
+  length for the safe floor and a 13 cm clearance from the blocks before it runs, and refused otherwise (`--via`
+  waypoints route around them); it stops on any step that does not arrive, a lost robot, or the safe floor left;
+  `crawl reset stop` stops it between steps. State in `nav_state.json`, lines in `nav.log`.
+- `crawl look`: ONE image for a monitor (the overhead frame with the safe floor, keep-out, obstacles' clearance, the
+  target, the robot's place, heading and path) plus the navigator's last lines.
+- `crawl/MONITOR.md`: the brief a monitor works from (each look, the stop list, how to stop, what is normal, the report).
+
+**Learned on the robot today (ledger):** turns deadlock near their end (the room's slack fixes it in the simulator,
+0.1 rad); a stand unwinds whatever a turn left wound, so heading must come from the camera, not the readback; the
+odometry over-reads ~1.25× on this floor; the planner's landings creep the body ~10 cm toward its new front per turn.
+
+**Next:** markers on the robot (operator), the background's third frame and the start mark (`crawl locate bg …`,
+`crawl locate start --heading 90`), the slack on the robot (`heading_room_rad` 0.1 in the turn spec), then a watched reset
+from the left floor, then the same with a Haiku monitor following MONITOR.md, then Sonnet if Haiku misses things.

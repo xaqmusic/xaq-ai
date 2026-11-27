@@ -164,6 +164,32 @@ TEST(PoseSequencer, ATurnTargetTurnsTheBodyAsAYawErrorWould_AndItsReadbackAppear
     EXPECT_NEAR(std::get<double>(g.m.current_params().at("heading_offset")), 4.0 - 2 * M_PI, 1e-9);
 }
 
+TEST(PoseSequencer, TheRoomsSlackStopsTheTurnShortOfTheSectorEdge_AndZeroSlackIsTheGateAsBuilt) {
+    // a large turn target with the room gate on: with slack the gate tests the turn carried further, so it stops turning
+    // the toes earlier (more skipped ticks, less rotation) and leaves them inside their sectors rather than at the edge
+    auto run = [](double slack, double& rot, int64_t& skips) {
+        Fix f({{"engage", ogma::ParamValue{1.0}}, {"engage_ramp_ticks", ogma::ParamValue{int64_t{10}}}, {"engage_min_tick", ogma::ParamValue{int64_t{0}}}, {"belly_topic", ogma::ParamValue{std::string("")}},
+               {"heading_gain", ogma::ParamValue{5.0}}, {"yaw_rate_max", ogma::ParamValue{3.0}}, {"advance_m", ogma::ParamValue{0.0}}, {"plan", ogma::ParamValue{0.0}}});
+        std::vector<float> contact = {1, 1, 1, 1}; std::vector<float> odom = {0.5f, 0.1f, 0.0f};
+        uint64_t t = 0;
+        for (; t < 400 && f.m.phase() != PoseSequencer::Phase::Shift; ++t) { f.bus.begin_tick(t); f.bus.publish("reality.proprio.odom", pv(odom)); f.bus.end_tick(); f.run(t, contact); }
+        const auto d0 = f.m.diag_snapshot(); const double a0 = std::atan2(d0["toe_tgt"][0][0].get<double>(), d0["toe_tgt"][0][2].get<double>());
+        f.m.on_param_change("heading_room", ogma::ParamValue{1.0});
+        if (slack > 0.0) f.m.on_param_change("heading_room_rad", ogma::ParamValue{slack});
+        f.m.on_param_change("heading_offset", ogma::ParamValue{-1.2});
+        for (int k = 0; k < 40 && f.m.phase() == PoseSequencer::Phase::Shift; ++k, ++t) { f.bus.begin_tick(t); f.bus.publish("reality.proprio.odom", pv(odom)); f.bus.end_tick(); f.run(t, contact); }
+        const auto d = f.m.diag_snapshot(); const double a1 = std::atan2(d["toe_tgt"][0][0].get<double>(), d["toe_tgt"][0][2].get<double>());
+        rot = std::fabs(a1 - a0); skips = int64_t(d["heading"][3].get<double>());
+    };
+    double r0, r1; int64_t s0, s1;
+    run(0.0, r0, s0); run(0.3, r1, s1);
+    EXPECT_GT(s1, s0) << "the slack makes the gate skip sooner";
+    EXPECT_LT(r1, r0 - 0.05) << "and the toes turn less before it does (rad: " << r0 << " vs " << r1 << ")";
+    Fix g; g.m.on_param_change("heading_room_rad", ogma::ParamValue{2.0});
+    EXPECT_NEAR(std::get<double>(g.m.current_params().at("heading_room_rad")), 0.5, 1e-12) << "clamped";
+    EXPECT_NEAR(std::get<double>(Fix().m.current_params().at("heading_room_rad")), 0.0, 1e-12) << "default off";
+}
+
 TEST(PoseSequencer, ThePoseSearchCrawlsOnFlatGround_EveryLegStepsAndEveryPlanIsFeasible) {
     Fix f({{"engage", ogma::ParamValue{1.0}}, {"engage_ramp_ticks", ogma::ParamValue{int64_t{10}}}, {"engage_min_tick", ogma::ParamValue{int64_t{0}}}, {"belly_topic", ogma::ParamValue{std::string("")}}, {"plan", ogma::ParamValue{1.0}}});
     std::vector<float> contact = {1, 1, 1, 1};

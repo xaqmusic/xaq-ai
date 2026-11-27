@@ -303,5 +303,9 @@ def snapshot(device: str, out: Path) -> Path:
         cap.release()
     out = Path(out)
     out.parent.mkdir(parents=True, exist_ok=True)
-    cv2.imwrite(str(out), frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
+    buf = frame.tobytes()
+    if (frame.ndim == 1 or 1 in frame.shape) and buf[:2] == b"\xff\xd8":
+        out.write_bytes(buf)    # the camera's own JPEG (the opener sets CONVERT_RGB 0); imwrite made it a 1-pixel strip
+    else:
+        cv2.imwrite(str(out), frame, [cv2.IMWRITE_JPEG_QUALITY, 90])
     return out

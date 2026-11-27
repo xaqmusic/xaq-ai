@@ -11890,3 +11890,60 @@ used; the reach check keeps the toes in from the start.
 place on flat ground with the forward advance at 0. Slower by ~6 s a turn. Not tried: a turn while walking, a turn on
 the sheet's ledge or a block, the robot. *Re-use context:* the pause in s3 says the reach margin is still tight; if the
 robot stalls in a turn, read the toes' slack at onset before widening it.
+
+**The turn in place on the robot, and the room's slack (2026-11-26 evening).** Deploy `6d5443dc`, the robot config
+(`…__2w__fc20__lts__ths`), spec `turn_right_90_flat` (margin 10 mm, escape, advance 0, `heading_room` 1, target −90°,
+`until` heading 8° held 1.5 s). Missions `20261126_194718_loop1` (e01–e03) and `20261126_200600_loop1b` (e01–e04, a
+full 360° on clear floor without a hand on the robot).
+
+| run | time | readback error | stuck at the end (blocked shift, rotation skipped) |
+|---|---|---|---|
+| loop1 e01 | 30 s | 6.7° (operator: the real turn ~88°) | no |
+| loop1 e02 | 30 s | 7.9° | no |
+| loop1 e03 | 57 s | 3.1° | yes, at the back-wall strip |
+| loop1b e01 | 43 s | 7.4° | 18 s, never freed: "arrived" by drift across the band edge |
+| loop1b e02 | 31 s | 6.0° | no |
+| loop1b e03 | 94 s | 3.1° | 55 s, then freed |
+| loop1b e04 | 43 s | 3.3° | no |
+
+Every turn moved the body ~10–13 cm toward its new front (the 360 traced a small square and ended ~10 cm from its start).
+
+**The deadlock, read** (loop1b e01/e03 brain diag): with 8–18° still to go, all four toes at 0.5–2 cm of extension
+slack; `shift_blocked` and the room-gate skips rising together every tick; `turns_passed` rising with them (the fixed
+order hands the turn to the next leg on every blocked tick); `deadlock_ticks` 0. A toe the gate stops is left AT its
+sector edge, so every leg's shift pushes it a hair past and is blocked. The same state was in the simulator's
+"12 of 12": seeds 2 and 3 sat in it 18 and 13 s before escaping (body log `ps_blk` rising every row).
+
+**The lever.** PoseSequencer `heading_room_rad` (rad, default 0 = the gate as first built): the gate tests the turn
+carried this much further, so a toe it stops is left that far inside its sector. Gates: the seed-2 run with the
+parameter unset is tick-identical to the afternoon's; `test_pose_sequencer` 38/38 (1 new: with slack the gate skips
+sooner and the toes turn less; clamped to 0.5; default off); golden battery 15 of 15 byte-identical (`auto_t2_gngfix_2026_11_21`). Simulator, the same bench as
+above, 12 seeds an arm:
+
+| arm | arrived | median | slowest | stuck > 5 s | drift (mean) |
+|---|---|---|---|---|---|
+| slack 0 (control) | 12 / 12 | 26.9 s | 55.4 s | 2 | 0.150 m |
+| **slack 0.1 rad** | **12 / 12** | **24.2 s** | **36.2 s** | **0** | 0.157 m |
+| slack 0.2 rad | 12 / 12 | 31.7 s | 45.4 s | 0 | 0.213 m |
+
+`WORKING` (sim n = 12, a signal) for 0.1 rad in the context of a turn in place on flat ground; 0.2 also clears the
+deadlock but turns slower and creeps further. Robot: not yet run. *Re-use context:* if the robot still stops near the
+end of a turn, read the toes' slack and `turns_passed` at onset; the slack trades turn speed for room.
+
+**`stride_m` 0 for the creep: `DEAD_CODE` in this config.** The creep looked like the executor's landing at neutral +
+stride/2; with `stride_m` 0 from tick 900 (setparam landed) 10 of 12 seeds were tick-identical to the control and the
+other two differed only in drift (0.155 v 0.150 m mean). The stack's landings come from the planner (`plan` 1), not
+the executor's stride. *Re-use context:* the creep is the planner's landing choice (its advance weight `plan_adv_w` is
+the next suspect), and the loop's square of right turns cancels most of it.
+
+**The stand unwinds a wound turn (robot, loop1b e06).** A 100° left turn by hand (`crawl reset turn -100`) deadlocked and
+was ended by the `cmd_frozen` watcher at 86° by the readback. The robot camera then looked at the back wall (the turn was
+real), but between the freeze and the end of the stand the overhead frames show the body swung ~20–30° back and moved
+~8 cm, and the next experiment's start-up turned it again: the next leg went ~70° right of the readback's heading and
+carried the robot onto block 2's end. A turn rotates the planted toes against the body; a stand returns them to neutral
+while they stay planted, so whatever the steps had not re-centred is undone through the body. The readback describes the
+middle of an experiment, not its start-up and stand. Consequence for the navigator: heading from the overhead camera
+(markers), never from the readback chained across experiments.
+
+**The first walking leg** (loop1b e05, `walk_leg_flat`: walking defaults, `until` odometry 0.20 m): arrived in 40 s,
+16 landings, 0.26 A mean. The camera saw ~16 cm: the odometry over-reads by ~1.25× on this floor (a scale of 0.81).

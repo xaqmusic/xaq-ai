@@ -24,11 +24,23 @@
     crawl exp status | abort [WHY]       the session and the experiment in flight; end it now
     crawl stand | crawl stow             between experiments: the start pose again; end the session (rescue pose)
 
+  The reset navigator (plan 10.10; the overhead camera is a harness scaffold, never a brain input):
+    crawl locate [FRAME]                 where the robot is on the floor (cm), from the latest zone frame or FRAME
+    crawl locate bg FRAME FRAME FRAME... build the empty-floor background (median; the robot in different places)
+    crawl locate start [--heading H]     the robot's present place becomes the start mark (H: degrees, 90 = facing the camera)
+    crawl look [--out PATH]              ONE image for a monitor: the overhead frame annotated with the robot's place and
+                                         heading, the target, the safe floor (green), the keep-out zones (red), the path
+    crawl reset [--via X,Y;X,Y] [--to X,Y[,H]] [--heading H] [--tol CM] [--leg-max CM] [--max-steps N] [--dry]
+                                         walk back to the start mark, one experiment per step, one line per step
+    crawl reset turn DEG | leg CM        one step by hand (DEG clockwise from above = right; CM by the camera's scale)
+    crawl reset stop                     the navigator stops after its current step (crawl exp abort ends the step now)
+
 Times are the Pi's CLOCK_MONOTONIC in ms, the clock every event line shows (t=... s).
 """
 from __future__ import annotations
 
 import json
+import math
 import os
 import sys
 import time
@@ -264,6 +276,8 @@ def main(argv: list) -> int:
         out = Path("~/xaq_robot_runs/zone_snaps").expanduser() / f"zone_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
         print(json.dumps({"ok": True, "path": str(snapshot(dev, out)), "device": dev, "tap": False}, indent=1))
         return 0
+    if cmd in ("locate", "look", "reset"):
+        return nav_cmd(cmd, rest)
     if cmd == "mark":
         if not rest:
             print("crawl mark TEXT", file=sys.stderr)
@@ -272,3 +286,102 @@ def main(argv: list) -> int:
         return 0
     print(f"crawl: unknown command {cmd!r}\n" + __doc__, file=sys.stderr)
     return 2
+
+def nav_cmd(cmd: str, rest: list) -> int:
+    """crawl locate / look / reset (crawl/locate.py, crawl/reset.py)."""
+    import argparse
+    from . import locate as L
+    from . import reset as R
+
+    def latest_frame():
+        rep = ask({"verb": "zone"}, QUERY_PORT, timeout_ms=2000)
+        if not rep or not rep.get("ok"):
+            print("crawl: no zone frame (start `crawl tap` with the zone camera)", file=sys.stderr)
+            sys.exit(2)
+        return rep["path"]
+
+    if cmd == "locate":
+        if rest and rest[0] == "bg":
+            if len(rest) < 4:
+                print("crawl locate bg FRAME FRAME FRAME [...]", file=sys.stderr); return 2
+            print(L.build_background(rest[1:], L.CALIB_DIR / L.load_calib().get("bg", "bg.png"))); return 0
+        if rest and rest[0] == "start":
+            ap = argparse.ArgumentParser(prog="crawl locate start"); ap.add_argument("--heading", type=float, default=None)
+            a = ap.parse_args(rest[1:])
+            loc = L.locate(latest_frame())
+            if not loc.get("ok"):
+                print(json.dumps(loc)); return 3
+            c = json.loads(L.CALIB.read_text())
+            c["start"] = {"x_cm": loc["x_cm"], "y_cm": loc["y_cm"], "heading_deg": a.heading, "set": time.strftime("%Y-%m-%d %H:%M")}
+            L.CALIB.write_text(json.dumps(c, indent=1)); print(json.dumps(c["start"])); return 0
+        f = rest[0] if rest else latest_frame()
+        st = R.load_state()
+        print(json.dumps(L.locate(f, near_px=tuple(st["p_px"]) if st.get("p_px") else None) | {"frame": f}, indent=1)); return 0
+
+    if cmd == "look":
+        ap = argparse.ArgumentParser(prog="crawl look"); ap.add_argument("--out", default=None)
+        ap.add_argument("--wait", type=float, default=0.0, help="seconds to wait first (a monitor's cadence)")
+        ap.add_argument("--nav-lines", type=int, default=4, help="the navigator's last lines to print")
+        a = ap.parse_args(rest)
+        if a.wait > 0:
+            time.sleep(a.wait)
+        f = latest_frame(); c = L.load_calib(); st = R.load_state()
+        loc = L.locate(f, c, near_px=tuple(st["p_px"]) if st.get("p_px") else None)
+        tgt = c.get("start")
+        lines = []
+        if loc.get("ok"):
+            lines.append(f"robot ({loc['x_cm']:.0f}, {loc['y_cm']:.0f}) cm, heading {('%.0f' % st['heading_deg']) if st.get('heading_deg') is not None else '?'}"
+                         + ("" if loc.get("box_in_safe", True) and not loc.get("in_keep_out") else "  OUTSIDE SAFE FLOOR"))
+            if tgt:
+                lines.append(f"start ({tgt['x_cm']:.0f}, {tgt['y_cm']:.0f}): {math.hypot(tgt['x_cm'] - loc['x_cm'], tgt['y_cm'] - loc['y_cm']):.0f} cm away")
+        else:
+            lines.append(f"robot NOT FOUND: {loc.get('why')}")
+        try:
+            tail = [l.rstrip() for l in R.LOG.read_text().splitlines()[-a.nav_lines:]] if a.nav_lines else []
+        except Exception:
+            tail = []
+        ms = ask({"verb": "status"}, MISSION_PORT, timeout_ms=1500)
+        if ms:
+            cur = ms.get("current") or {}
+            lines.append(f"mission: robot {ms.get('robot')}" + (f", {cur.get('id')} running" if cur.get("running") else ""))
+        out = a.out or str(Path(f).with_name("look_" + Path(f).name))
+        L.annotate(f, out, c, loc, st.get("heading_deg"), tgt, st.get("path"), "\n".join(lines))
+        print(json.dumps({"image": out, "lines": lines, "navigator": tail, "loc": {k: loc.get(k) for k in ("ok", "x_cm", "y_cm", "in_safe", "box_in_safe", "in_keep_out", "why")}}, indent=1)); return 0
+
+    # reset
+    nav = R.Nav(ask, MISSION_PORT, QUERY_PORT, out=lambda m: print(m, flush=True))
+    if rest and rest[0] == "stop":
+        R.STOP_FLAG.write_text(time.strftime("%H:%M:%S")); print("the navigator will stop after its current step"); return 0
+    if rest and rest[0] in ("turn", "leg"):
+        if len(rest) < 2:
+            print("crawl reset turn DEG | leg CM", file=sys.stderr); return 2
+        v = float(rest[1])
+        r = nav.turn(v) if rest[0] == "turn" else nav.leg(v)
+        if rest[0] == "turn" and nav.st.get("heading_deg") is not None:
+            nav.st["heading_deg"] = R.wrap(nav.st["heading_deg"] + r["achieved_deg"]); R.save_state(nav.st)
+        print(json.dumps(r)); return 0 if r.get("arrived") else 1
+    ap = argparse.ArgumentParser(prog="crawl reset")
+    ap.add_argument("--to", default=None, help="X,Y[,H] in cm (default: the calibration's start mark)")
+    ap.add_argument("--via", default=None, help="waypoints X,Y;X,Y visited in order before the target")
+    ap.add_argument("--heading", type=float, default=None, help="the robot's heading now (deg), if the navigator's own is stale")
+    ap.add_argument("--tol", type=float, default=8.0)
+    ap.add_argument("--leg-max", type=float, default=25.0)
+    ap.add_argument("--max-steps", type=int, default=12)
+    ap.add_argument("--dry", action="store_true")
+    a = ap.parse_args(rest)
+    c = L.load_calib()
+    if a.to:
+        v = [float(x) for x in a.to.split(",")]
+        tgt = {"x_cm": v[0], "y_cm": v[1], "heading_deg": v[2] if len(v) > 2 else None}
+    elif c.get("start"):
+        tgt = c["start"]
+    else:
+        print("crawl reset: no target (no start mark: crawl locate start --heading H, or --to X,Y)", file=sys.stderr); return 2
+    route = [{"x_cm": float(p.split(",")[0]), "y_cm": float(p.split(",")[1]), "heading_deg": None} for p in a.via.split(";")] if a.via else []
+    rc, hd = 0, a.heading
+    for wp in route + [tgt]:
+        rc = nav.go(wp, hd, tol_cm=a.tol, leg_max_cm=a.leg_max, max_steps=a.max_steps, dry=a.dry)
+        hd = None
+        if rc != 0:
+            break
+    return rc

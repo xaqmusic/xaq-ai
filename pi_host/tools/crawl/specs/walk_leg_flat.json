@@ -1,0 +1,13 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 150,
+ "until": {"odom_m": 0.2},
+ "scene": "flat floor, the overhead zone camera (zone_oh); a straight leg of the reset navigator (live harness plan 10.10)",
+ "abort": ["cmd_frozen", "at_limit", "hat_reset", "gap", "zone_dead"],
+ "note": "a straight leg on flat floor: the stepper's walking defaults (advance 15 mm per shift, heading hold on) with the block settings (margin 10 mm, escape); ends 'arrived' when the stepper's own odometry has gone odom_m from its first readback. The navigator writes copies with its own odom_m.",
+ "params": [
+  ["pose_sequencer", "margin_min_m", 0.01],
+  ["pose_sequencer", "escape", 1.0]
+ ]
+}

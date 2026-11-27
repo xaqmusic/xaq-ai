@@ -261,7 +261,9 @@ void StepExecutor::step_machine() {
             const double ca = std::cos(a), sa = std::sin(a);
             bool room = true;
             if (heading_room_ > 0.0) {   // the turn waits for room: a turn that would put a toe past its sector is not taken this tick (the step that follows re-centres the toes)
-                for (int i = 0; i < 4 && room; ++i) { const Vec3f& q = toe_tgt_[size_t(i)]; Vec3f r = q; r.x = float(q.x * ca + q.z * sa); r.z = float(-q.x * sa + q.z * ca); Vec3f c = r; if (kin_.sector_clamp(i, c)) room = false;
+                const double at = heading_room_rad_ > 0.0 ? a + std::copysign(heading_room_rad_, a) : a;   // the slack: test the turn carried further (the robot's deadlock of 2026-11-26: a toe left AT its edge blocks every shift)
+                const double cta = std::cos(at), sta = std::sin(at);
+                for (int i = 0; i < 4 && room; ++i) { const Vec3f& q = toe_tgt_[size_t(i)]; Vec3f r = q; r.x = float(q.x * cta + q.z * sta); r.z = float(-q.x * sta + q.z * cta); Vec3f c = r; if (kin_.sector_clamp(i, c)) room = false;
                     const Vec3f hip = kin_.hip1(i); const double rr = std::hypot(r.x - hip.x, r.z - hip.z), r0 = std::hypot(q.x - hip.x, q.z - hip.z);
                     if (rr > r0 && rr > kin_.p.reach_max_m - 0.01) room = false; }   // nor carry a toe outward within a centimetre of its reach (the stalls of 2026-11-26: rear toes turned out to 7 mm of slack, no leg then safe to lift)
                 if (!room) ++heading_room_skips_;
