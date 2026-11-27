@@ -12023,3 +12023,16 @@ back stopped at its first step: `engage_timeout`, the stepper refused the legs b
 the rhythm held the legs for the 4 s (1.34 A mean against ~0.25 A for a stepper step; the battery dipped to 6.05 V and
 recovered to 7.86 V at rest). The gate did its job; the cause (the floor at the frame's bottom edge, or something hanging
 in front of the window after the turn) needs a look under the robot.
+
+**The first experiment-then-reset loop (2026-11-27, 04:55–05:20).** `stepper_block_200s_m10esc` from the start mark (e21,
+deploy `c3b51c5d`, the operator's barrier back past the camera's bottom edge): the robot crossed block 2 AND block 3 in
+the 200 s and stood past the sheet's bottom edge, ~75 cm from the mark (the camera; the stepper's odometry 0.75 m), 82
+landings, 0.26 A mean, deadline end — the first run to cross both blocks (`WORKING`, n = 1). The reset from there, Haiku
+watching, in two attempts: the bottom lane and the left lane went cleanly (turns with the hold crept 0–3 cm by the camera:
++70° → 2 cm, +22° → 0, +56° → 3 cm; the navigator re-learned the creep as ~3 cm + 0.04 cm/deg), and the walk was stopped
+twice by the monitor, both times rightly: once when the robot, half out of frame at the bottom, showed a shape it could not
+tell from a shoe; once at the back wall, where a heading read 180° wrong (the arrow's colour range had taken the bar's violet
+fringe and the red power lead) had turned the robot toward the strip and left it 5.8 cm from it. A body cut off at the
+frame's top edge also taught the odometry scale 1.32. Fixed in `35bcb763` (the arrow's range, a camera-view band for every
+plan, the scale learned only from whole views). The robot ended upright at the back wall, 6 cm from the strip, for the
+operator to move.
