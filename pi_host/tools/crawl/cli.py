@@ -417,6 +417,20 @@ def nav_cmd(cmd: str, rest: list) -> int:
                     if rc != 0:
                         return rc
                     continue
+                if auto is None and th0 is not None and (ob := nav.off_block(here, th0, near_cm=nav.c.get("clear_cm", 13.0))) is not None:
+                    # within a block's margin with no route and no clear leg ahead (2026-11-27: between the blocks' right
+                    # ends): forward over the blocks until clear of them, as the experiment would have gone, then re-plan
+                    nav.out(f"reset: START at ({here['x_cm']:.0f}, {here['y_cm']:.0f}) cm; no route and no clear leg: {ob:.0f} cm forward over the blocks first")
+                    if a.dry:
+                        nav.out("reset: (dry) then the route would be chosen again from there"); return 0
+                    if nav.stop_requested():
+                        nav.out("reset: STOP -- asked to stop"); return 5
+                    r = nav.leg(ob); q = nav.where()
+                    mv = math.hypot(q["x_cm"] - here["x_cm"], q["y_cm"] - here["y_cm"]) if q.get("ok") else 0.0
+                    nav.out(f"reset:   {r['why']} | moved {mv:.0f} cm")
+                    if (not r.get("arrived") and mv < 0.7 * ob) or mv < 0.3 * ob:
+                        nav.out("reset: STOP -- the leg over the blocks did not arrive"); return 6
+                    continue
                 if auto is None:
                     nav.out(f"reset: START toward ({tgt['x_cm']:.0f}, {tgt['y_cm']:.0f})")
                     nav.out("reset: STOP -- no clear route through the waypoints"); return 7

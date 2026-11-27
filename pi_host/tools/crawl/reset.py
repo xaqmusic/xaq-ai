@@ -193,7 +193,7 @@ class Nav:
                 return True
         return False
 
-    def off_block(self, p: dict, th: float) -> Optional[float]:
+    def off_block(self, p: dict, th: float, near_cm: float = 0.0) -> Optional[float]:
         """A robot standing on a block (its centre inside an obstacle): the forward leg that walks it off -- the way the
         experiment was going; a turn on a block puts feet over its edges (2026-11-27, e37 ended on block 2). It goes on
         until the robot is clear_cm from every block, so the next turn's creep has room: between blocks 2 and 3 the gap is
@@ -201,8 +201,8 @@ class Nav:
         leg in 5 cm steps to 50 cm that passes path_clear with the blocks ignored (the stepper climbs them), else None."""
         cv2, np = L._cv()
         obs = [np.float32([L.px_to_cm(self.c, *q) for q in poly]).reshape(-1, 1, 2) for poly in self.c.get("obstacles_px", [])]
-        if not any(cv2.pointPolygonTest(o, (float(p["x_cm"]), float(p["y_cm"])), True) > 0 for o in obs):
-            return None
+        if not any(cv2.pointPolygonTest(o, (float(p["x_cm"]), float(p["y_cm"])), True) > -near_cm for o in obs):
+            return None   # near_cm > 0: also a robot within that much of a block (the CLI's last resort when no route or leg exists)
         clear = self.c.get("clear_cm", 13.0) + 3.0   # past the router's own margin (2 cm), or it finds no route from there
         for ln in range(10, 60, 5):
             ex, ey = p["x_cm"] + ln * math.cos(math.radians(th)), p["y_cm"] + ln * math.sin(math.radians(th))
@@ -421,7 +421,7 @@ class Nav:
                     return 3
                 p = q
                 self.out(f"reset:   {r['why']} | at ({p['x_cm']:.0f}, {p['y_cm']:.0f}), moved {p['moved_cm']:.0f} cm, heading {th:.0f}{p['flag']}")
-                if not r["arrived"] or p["flag"] or p["moved_cm"] < 0.3 * ob:
+                if (not r["arrived"] and p["moved_cm"] < 0.7 * ob) or p["flag"] or p["moved_cm"] < 0.3 * ob:   # the camera's 70 % counts (2026-11-27: 46 of 50 cm, ended on the deadline)
                     self.out("reset: STOP -- outside the safe floor" if p["flag"] else "reset: STOP -- the leg did not arrive" if not r["arrived"]
                              else f"reset: STOP -- the leg did not move the robot ({p['moved_cm']:.0f} cm of {ob:.0f})"); return 6
                 self.out("reset: off the block: choosing the route again from here"); return 10
