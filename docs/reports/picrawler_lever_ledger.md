@@ -11989,3 +11989,37 @@ operator present for placements and markers. Mission `mission_20261127_025150_lo
   light drifts (a slow, large-scale difference removed before thresholding); the sheet had moved ~4–10 px and the camera
   ~4.5 px since calibration (corners re-fitted); the odometry scale 0.81 had been learned on the parallaxed positions
   (1.00 now).
+
+**The hold (`hold_w`): a turn in place that does not walk (2026-11-27, 03:30–04:35).** With no advance commanded the
+stepper still walked: sim 0.76 cm/s at `advance_m` 0 against 0.88 cm/s at 0.015 (one seed, 35 s, its odometry agreeing),
+0.7 cm/s with the pose search off. Each shift centres the body by margin and each landing puts the toe back at neutral in
+the body's frame; nothing remembers where the body was. *The lever:* while `advance_m` is 0, each landing scores
+−`hold_w` × its distance from its neutral place less the body's drift since the hold began (the sequencer's odometry,
+body frame), ranked only among landings that leave the next leg liftable. Default 0, byte-identical (stack golden 15/15
+IDENTICAL; one turn-bench seed IDENTICAL to the night's control). Sim turn bench (90° right, arena, 6 seeds, slack 0.1):
+
+| arm | turn drift | walk after arrival | arrived | turn time |
+|---|---|---|---|---|
+| control | 14.6 cm | 0.84 cm/s | 6/6 | 24 s |
+| `hold_w` 1.0, unranked | 5.8 cm | 0.19 cm/s | 5/6 | 24 s |
+| `hold_w` 1.0 | 7.6 cm | 0.21 cm/s | 6/6 | 24 s |
+| `hold_w` 2.0 | 5.3 cm | 0.14 cm/s | 6/6 | 24.5 s |
+
+The unranked form outweighed the margin (a hold term up to 4 cm against a margin capped at 3 cm) and walked one seed into
+the support deadlock (legs 1 and 3 refused 59 times each, the escape working throughout). `WORKING` (signal, n = 6);
+the turn spec carries 2.0. *Robot, n = 1:* a −60° turn with `hold_w` 2.0 (deploy `c3b51c5d`) moved the body 8 cm by the
+camera; the night's turns of 50–66° without it moved 11–17 cm. *Re-use context:* the hold reads the sequencer's own
+odometry, which misses slip; on the robot a residual drift that the camera sees and the odometry does not is the next
+thing to look for.
+
+**The navigator's far side, and a gate that held (2026-11-27, 03:50–04:35).** Waypoints from the calibration (the left
+lane: top-left, mid-left, bottom-left; the right lane is closed from the top by the notch at the desk leg, and the strip
+under block 3 lies inside its clearance); the shortest chain by Dijkstra over clear legs. The robot walked from beside the
+start mark to the bottom-left corner (two segments, 9 steps, ~8 min, 3 cm from the target), watched by Haiku without a stop
+(28 looks, the hand-off between segments read correctly). There, facing the camera, every turn's predicted creep crossed
+the bottom of the safe floor: a corner facing a wall is a trap while turns walk (the reason for the hold above). The reset
+back stopped at its first step: `engage_timeout`, the stepper refused the legs because the belly rangefinder read ~0
+(e18 5.5 cm running; e19 fell from 6.1 to 0.3 cm during its turn; e20 0.0–1.4 cm), below `engage_min_belly_m` 4.5 cm, and
+the rhythm held the legs for the 4 s (1.34 A mean against ~0.25 A for a stepper step; the battery dipped to 6.05 V and
+recovered to 7.86 V at rest). The gate did its job; the cause (the floor at the frame's bottom edge, or something hanging
+in front of the window after the turn) needs a look under the robot.
