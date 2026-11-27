@@ -55,6 +55,7 @@ struct LiftMargin {
     double release_ok_m_ = 0.012; int release_ticks_ = 2;   // source 1: the clean release, in the stepper's commanded rise
     bool pad_armed_ = false, pad_done_ = false; int off_run_ = 0; double y0_ = 0.0, rise_rel_ = 0.0, rise_max_ = 0.0;
     std::array<int64_t, 4> silent_{};   // source 1: lifts not judged (the pad silent as the lift began)
+    std::array<int64_t, 4> held_{};     // source 2: loud steps not learned from (the margin was waived: the body could not deliver it)
     bool active_ = false; bool have_up_ = false; int leg_ = -1;
     std::array<double, 3> up_f_{0.0, 1.0, 0.0}; std::array<double, 3> up0_{};
     double x_ = 0.0, z_ = 0.0, peak_ = 0.0;
@@ -92,11 +93,16 @@ struct LiftMargin {
     }
     void drop() { active_ = false; leg_ = -1; }
     // source 2: one closed step window of StepEnergy (its leg, its backward mean-square, the stance's backward level)
-    void energy(int leg, double back, double base, std::array<double, 4>& extra) {
+    // raise_ok false: the body could not deliver this leg's learned margin (the executor waived it) -- the step may give
+    // margin back but never ask for more (2026-11-27: the robot's rear-left margin climbed to its cap while stuck at the
+    // sheet's ledge, waived 11 times as it rose; the sim's seed 4 the same at the block)
+    void energy(int leg, double back, double base, std::array<double, 4>& extra, bool raise_ok = true) {
         if (!on() || source_ != 2 || leg < 0 || leg > 3) return;
         const size_t k = size_t(leg);
-        const double den = back + base, e = den > 1e-12 ? (back - base) / den : 0.0;
-        ++n_[k]; sum_[k] += e; last_[k] = e; if (e > 0.0) ++tipped_[k];
+        const double den = back + base, e0 = den > 1e-12 ? (back - base) / den : 0.0;
+        const double e = (!raise_ok && e0 > 0.0) ? 0.0 : e0;
+        if (e != e0) ++held_[k];
+        ++n_[k]; sum_[k] += e0; last_[k] = e0; if (e0 > 0.0) ++tipped_[k];
         extra[k] = std::clamp(extra[k] + gain_ * e, 0.0, max_m_);
     }
 

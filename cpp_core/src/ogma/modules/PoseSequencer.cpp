@@ -564,7 +564,8 @@ void PoseSequencer::tick(uint64_t tick_id) {
         energy_.observe(double(in_.imu_[2]), double(in_.up_[2]), ph == Phase::Lift || ph == Phase::Swing || ph == Phase::Lower, executor_.leg_, executor_.dt_);
         if (energy_.steps_ != energy_steps_fed_) {   // a step window closed: the step-energy margin learns from it (lm_source 2)
             energy_steps_fed_ = energy_.steps_;
-            if (lm_.on()) lm_.energy(energy_.last_leg_, energy_.last_back_, energy_.base_back_, floor_.leg_extra_);
+            const bool delivered = executor_.lm_waived_ == lm_waived_fed_; lm_waived_fed_ = executor_.lm_waived_;
+            if (lm_.on()) lm_.energy(energy_.last_leg_, energy_.last_back_, energy_.base_back_, floor_.leg_extra_, delivered);
         }
     }
     if (!odom_out_topic_.empty()) {   // the odometry: the sequencer's own while engaged, the body's passed through otherwise
@@ -651,7 +652,7 @@ nlohmann::json PoseSequencer::diag_snapshot() const {
     }
     if (executor_.lift_path_ > 0.0) out["lift_path"] = {double(executor_.path_raises_), executor_.path_raises_ > 0 ? executor_.path_raise_sum_ / double(executor_.path_raises_) : 0.0};   // [lifts raised by the path, their mean raise (m)]
     if (lm_.on()) {   // the learned per-leg margin (2026-11-24), only when it is on; per leg, flat keys: [extra over margin_min_m (m), steps learned, of them over fall_ok, summed fall (m), last fall (m)]
-        out["lm_extra"] = floor_.leg_extra_; out["lm_waived"] = executor_.lm_waived_; out["lm_n"] = lm_.n_; out["lm_tipped"] = lm_.tipped_; out["lm_sum"] = lm_.sum_; out["lm_last"] = lm_.last_; if (lm_.source_ == 1) { out["lm_source"] = 1; out["lm_silent"] = lm_.silent_; } else if (lm_.source_ == 2) out["lm_source"] = 2;
+        out["lm_extra"] = floor_.leg_extra_; out["lm_waived"] = executor_.lm_waived_; out["lm_n"] = lm_.n_; out["lm_tipped"] = lm_.tipped_; out["lm_sum"] = lm_.sum_; out["lm_last"] = lm_.last_; if (lm_.source_ == 1) { out["lm_source"] = 1; out["lm_silent"] = lm_.silent_; } else if (lm_.source_ == 2) { out["lm_source"] = 2; out["lm_held"] = lm_.held_; }
     }
     if (executor_.sag_.on()) {   // the planted corner's sag in shadow (2026-11-23), only when it is on; per leg, flat keys
         const auto& g = executor_.sag_;

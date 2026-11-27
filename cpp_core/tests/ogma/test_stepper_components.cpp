@@ -337,6 +337,10 @@ TEST(LiftMargin, StepEnergySource_ALoudStepAsksForMore_AQuietOneGivesBack_ScaleF
     lm.energy(0, 0.0, 0.0, floor.leg_extra_); EXPECT_EQ(lm.last_[0], 0.0) << "silence against silence is no error";
     ogma::stepper::LiftMargin off = lm; off.gain_ = 0.0; auto eo = floor.leg_extra_;
     off.energy(3, 1.0, 0.01, eo); EXPECT_EQ(eo, floor.leg_extra_) << "gain 0: nothing moves";
+    ogma::stepper::LiftMargin held = lm; auto eh = floor.leg_extra_; eh[3] = 0.004;
+    held.energy(3, 0.30, 0.01, eh, false); EXPECT_EQ(eh[3], 0.004) << "a waived margin: a loud step does not ask for more";
+    EXPECT_EQ(held.held_[3], 1); EXPECT_EQ(held.tipped_[3], lm.tipped_[3] + 1) << "still counted as loud";
+    held.energy(3, 0.001, 0.01, eh, false); EXPECT_LT(eh[3], 0.004) << "a quiet one still gives back";
     ogma::stepper::LiftMargin fall = lm; fall.source_ = 0; auto ef = floor.leg_extra_;
     fall.energy(3, 1.0, 0.01, ef); EXPECT_EQ(ef, floor.leg_extra_) << "another source ignores the energy";
 }
