@@ -12124,3 +12124,30 @@ the start-heading split of the crab entry above does not survive (n = 8 now). Th
 The Pi's card was 99 % full (22 GB of `benchd` day logs): 21 logs copied home gzipped and verified by sha256 against the
 originals (`~/xaq_robot_runs/pi_log_20261127/`, `copy_verify.txt`), the originals deleted with the operator's approval;
 15 GB free.
+
+### 2026-11-27 (night) — THE STEP-ENERGY MARGIN (`lm_source` 2): BUILT; SIM SIGNAL ONCE GATED ON DELIVERY, ROBOT `REGRESSION` (n = 3 v 2) — A BIGGER BODY SHIFT DOES NOT QUIET THE LOUD LEG (operator: "go ahead with your plan autonomous")
+
+**What it is** (`22367f5c`, gated `dbc71c1b`; default off, golden 15/15 identical both times). Step 2 of the energy plan: the learned per-leg lift margin (`LiftMargin`) fed by the step energy instead of the corner's fall or the pad's release. Per closed step window, e = (back − base)/(back + base): the step's backward forward-acceleration mean-square against the stance's own backward level (`StepEnergy::base_back_`, new) — bounded, free of the signal's scale; the leg's margin over `margin_min_m` moves by `lm_gain` × e (metres per step at full error; arm 0.004, cap `lm_max_m` 0.015). The gate (`dbc71c1b`): a window whose leg had its learned margin waived by the executor since the last window may give margin back but never raise it (diag `lm_held`, sim `ps_lm_h`). Arms: sim `zz_arm_esc_ee` v `zz_arm_esc`; robot `stepper_block_200s_m10esc_ee` v `stepper_block_200s_m10esc` (the 10 mm margin + escape).
+
+**Offline first.** On e113 the rule makes sense: 24 % of steps louder than the stance, mostly phys RL and FR.
+
+**Sim block bench** (blk35, torque-limited, 12 seeds; `~/xaq_runs/stepper/ee1`, reader `ee_read.py`). Control reproduces `E_ctl_blk` (z 0.88 ± 0.33, past 8/12). Ungated: z 0.99 ± 0.33 (+0.10, ties), past 9/12, hangs 4.3 v 8.3, loud share 0.23 v 0.31 (10 of 12 down) — but seed 4 stalls astride the block (0.38 v 1.21 m): its front-left and rear-left margins jump to 8 mm as it reaches the block, the body stops, the stance's backward level collapses (0.010 → 0.0007), every step then reads loud and three margins run to the cap; seed 2 loops (39 landings of one leg). Gated: z 1.01 ± 0.27 (+0.13, 8 up), past 10/12, hangs 4.0, mean backward energy 0.011 v 0.018 (8 of 12 down), loud 0.20 v 0.31 (10 of 12 down); seed 4 passes; seed 2 still loops. A signal.
+
+**Robot** (mission `20261127_152648_ee1`, interleaved, every run from the start mark by the reset navigator, Haiku monitors, no stops; reader `scratchpad/ab_read.py`, camera track `track.py`):
+
+| run | arm | down the lane (camera) | loud share | backward median | hangs | margins at the end (mm, phys FR FL RR RL) |
+|---|---|---|---|---|---|---|
+| e04 | control | 57 cm | 0.29 | 0.0021 | 3 | — |
+| e28 | ungated | 34 | 0.43 | 0.0036 | 17 | 4.5 3.0 2.6 13.4 |
+| e48 | control | 54 | 0.32 | 0.0025 | 6 | — |
+| e69 | gated | 38 | 0.20 | 0.0018 | 2 | 1.1 5.6 0.0 11.8 |
+| e92 | control | 23 (current guard at 98 s, block 2's face) | 0.41 | 0.0038 | 3 | — |
+| e115 | gated | 33 | 0.35 | 0.0069 | 5 | 2.6 0.0 1.8 7.8 |
+
+e28 is the sim's seed 4 on the real body: stalled at the sheet's ledge from 30 s to 180 s, phys RL's margin climbing to the cap between 60 and 100 s while the executor waived it 11 times — which is what the gate was built from. Gated, the lever still covers less ground than every full-length control.
+
+**The read that settles it.** Within the lever runs, phys RL's steps taken with a learned margin ≥ 6 mm are louder (median 0.028 e28, 0.042 e69), not quieter, than its steps under 3 mm (0.004, 0.003). The margin rises because the leg is loud; raising it does not quiet the leg. The response does not move the error, so the learner has no gradient: it winds up on the loud leg and costs the walk progress.
+
+**Verdict.** `REGRESSION` on the robot (n = 3 v 2 + 1 ungated, a signal: the progress cost is consistent, the energy is not lower); sim `PARTIAL` (gated: quieter, ties on distance, one loop). *Re-use context:* the error is right and the instrument works; the actuator is wrong. Retry the energy with a response it can move — candidates: the rear leg's lift height or lift path (a yank is a toe failing to clear), the shift's timing or speed rather than its size, or a per-step comparison of energy against the shift actually realised (did more realised shift ever precede a quieter rear step?) read offline from these six runs before any build. Shipped off (`lm_source` 0 default; the gate stays, inert).
+
+**Navigator, the same night** (`03ca3b64`, `c6e2b10d`): over a block the steps waive the stepper's belly floor (the belly rangefinder reads the block, so the stepper never took the legs: two resets ended in `engage_timeout`); a leg the camera saw move under 30 % stops the walk; a last-resort leg forward over the blocks when no route and no clear leg exist; a leg the camera saw 70 % done counts. The back-wall waypoint moved from (−8, −15) to (−8, −6) (calibration backup `zone_oh.json.bak_20261127e`): legs along the back wall still crab up toward the wall (to y −33 and −36 twice, 12–16 cm from the keep-out, one monitor stop). The hold's back-off (`back()`) moved the robot 5 cm FORWARD on its first robot use — the sim's NULL, now on the robot: never use it.
