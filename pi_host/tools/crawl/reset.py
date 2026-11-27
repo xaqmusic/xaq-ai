@@ -407,7 +407,7 @@ class Nav:
                     self.out("reset: STOP -- the leg did not arrive" if not r["arrived"] else "reset: STOP -- outside the safe floor"); return 6
                 self.out("reset: off the block: choosing the route again from here"); return 10
             aim = dict(target)
-            if target.get("heading_deg") is not None:
+            if target.get("heading_deg") is not None and not target.get("plain"):
                 # the final turn creeps: aim short of the mark by what it is expected to carry the robot, so the turn
                 # finishes on the mark (the heading on arrival taken as the bearing of the walk there)
                 b0 = math.degrees(math.atan2(target["y_cm"] - p["y_cm"], target["x_cm"] - p["x_cm"]))
@@ -477,7 +477,12 @@ class Nav:
             ln = min(d, leg_max_cm)
             ex, ey = p["x_cm"] + ln * math.cos(math.radians(th)), p["y_cm"] + ln * math.sin(math.radians(th))
             why = self.path_clear(p["x_cm"], p["y_cm"], ex, ey)
-            if why:
+            if why and (aim["x_cm"], aim["y_cm"]) != (target["x_cm"], target["y_cm"]) and not aim.get("plain"):
+                # the creep-compensated aim lies where the robot may not go (2026-11-27: an 11 cm predicted creep lifted
+                # it into the camera's top band): aim at the mark itself; the re-plan after the final turn catches a miss
+                self.out(f"reset:   (the creep-compensated aim is refused: {why}; aiming at the mark itself)")
+                target = dict(target, plain=True)
+                continue
                 self.out(f"reset: STOP -- a {ln:.0f} cm leg to ({ex:.0f}, {ey:.0f}) {why} (add a --via waypoint)"); return 7
             if dry:
                 self.out(f"reset: (dry) step {steps + 1}: leg {ln:.0f} cm"); p = p | {"x_cm": ex, "y_cm": ey}; steps += 1; continue

@@ -865,7 +865,16 @@ along the body, an arrow at its front), the background and start mark, the camer
 creep model, and a whole reset from the top-left of the floor to 10 cm from the mark, watched by a Haiku monitor that
 followed MONITOR.md without a false stop. Sonnet has not been needed.
 
-**Next:** a reset from the far side of the blocks (the bottom of the floor: the route round block 3 and up a side lane,
-waypoints from the calibration rather than by hand); the start's tolerance (10 cm today) once the creep model has a few
-more turns; the landing cost toward neutral in the stepper (a turn that does not walk), which would retire most of the
-creep model; then the reset in a mission's loop: an experiment, the reset, the next experiment, a monitor throughout.
+**Done 2026-11-27 (day):** the experiment-then-reset loop, run seven times in mission `20261127_084919_loop4` with a
+Haiku monitor on every phase (ledger, "Seven experiment-then-reset loops"). The navigator now resets from wherever an
+experiment ends: at a block face (a turn whose creep keeps 2 cm off the block), on top of a block (forward off it, over
+the next one if the gap is narrower than a turn's creep, then the route chosen again), inside a block's margin (the
+shortest leg out), outside the safe floor (back in), and below the blocks (a waypoint under block 3). The start: aimed
+10 cm left of the mark (the stepper drifts right; the desk leg is on the right), squared to 6°, one re-plan if the final
+turns creep it more than tol + 2 cm off.
+
+**Next:** the stepper's rightward crab (body slides right while the heading holds: e07, e14, e31, e54) is the lever with
+the most effect on the loop -- it, not the navigator, ends most experiments early; the in-place stall on flat floor
+(e19 at the sheet edge, e46 on the left lane: lowering ~60 %, toes searching); the turn creep that grows the learned
+model (0.03 -> 0.08 cm/deg in a day) and lifts the aim toward the wall; one monitor per phase (a watcher that outlives
+its walk watches the next one too).

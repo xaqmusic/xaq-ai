@@ -12062,3 +12062,23 @@ body radius and a splayed leg reaches further. The turns' creep is the positioni
 4 cm left of the mark (`reset_aim_offset_cm`), keeping its error off the hazard side. The third reset, from between block 2
 and the desk leg, was stopped by its monitor when a turn swung a leg back past the line; the robot was left there for the
 operator. Monitors over the session: 9 phases, 6 stops, every stop on a real condition, none missed; 70–118k tokens each.
+
+**Seven experiment-then-reset loops (2026-11-27, 08:49–11:10; mission `20261127_084919_loop4`).** After the right-hand
+drift above, the operator placed the robot on the mark once (10:00); everything after was the loop alone, Haiku watching
+every phase. Experiments from the mark or left of it: e16 (x 34) crossed block 2 and stood between the blocks, 61 cm in
+the full 200 s, straight; e31 (x 35, squared to 88°) drifted right 4 cm in 10 and was stopped at the desk leg; e37 (x 27)
+went straight onto block 2 and was cut at 69 s by the stall-current guard (3.08 A for 0.5 s); e54 (x 21) crossed block 2
+in 179 s (the stepper's odometry 0.75 m) but crabbed right 21 cm across 45 forward, the nose turning left (88 → 97°) as the
+body slid right, and was stopped at the desk-leg corner. The rightward crab is in 4 of 7 runs and is the stepper's, not the
+navigator's: it ends experiments early more than anything else in the loop (`IN_FLIGHT`, the next lever).
+
+The resets went from every place the experiments left the robot: between the blocks (three walks: a leg that stalled at
+the sheet's left edge, then the bottom-left and left lanes, DONE 1 cm left of the mark), on top of block 2 (forward 43 cm
+over block 3 — the gap between the blocks, 10 cm, is narrower than any turn's creep — then a leg out of block 3's margin,
+the bottom and left lanes and the top), and on top of block 3 (forward 31 cm off it, a new waypoint under block 3, the
+lanes, and the top, where the creep-compensated aim was lifted into the camera's top band by a creep model grown to
+0.08 cm/deg and the navigator aimed at the mark itself instead). Each reset ended 1–6 cm from its aim, heading within 6°.
+Two legs stalled in place on flat floor (e19, e46: 140 landings for 6 cm, lowering ~60 % of the time) and were resumed by
+rerunning the reset. Monitors: 27 phases, 9 stops, each on a real condition (a leg past the green line by the desk leg 6
+times, a turn swinging a leg back out once, the walks' own STOPs otherwise), no hazard missed, 70–145k tokens a phase;
+they misread the frame's axes in prose twice without misjudging a picture. A watcher left running watches the next walk too.
