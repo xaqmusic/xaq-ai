@@ -7,6 +7,7 @@
 #include "ogma/modules/stepper/ShadowSense.hpp"
 #include "ogma/modules/stepper/YankSense.hpp"
 #include "ogma/modules/stepper/ScaffoldPlanner.hpp"
+#include "ogma/modules/stepper/StepEnergy.hpp"
 #include "ogma/modules/stepper/StepExecutor.hpp"
 #include "ogma/modules/stepper/StepperCommon.hpp"
 #include "ogma/modules/stepper/SupportFloor.hpp"
@@ -411,4 +412,28 @@ TEST(ScaffoldPlanner, EscapeModel_TheEscapeDoesNotFreeALegTheModelVetoes_AndOffI
         EXPECT_EQ(on->pl.escape_next_[0], 1); EXPECT_EQ(nx.kind, StepIntent::Plan);
     }
     std::printf("escape_model test: plain escape frees %d; on: escape_n %lld pending %d\n", F, (long long)on->pl.escape_n_, on->pl.escape_pending_);
+}
+
+
+TEST(StepEnergy, GravityAloneIsSilent_ASlowSurgePassesAndABuzzDoesNot_TheWindowEndsByItsTail) {
+    const double dt = 0.02, up_z = 0.1;   // a body pitched so its forward axis carries a tenth of gravity
+    auto run = [&](double amp, double hz, int air_ticks, int ground_ticks, StepEnergy& e) {
+        for (int k = 0; k < air_ticks + ground_ticks; ++k) {
+            const double a = 9.81 * up_z + amp * std::sin(2.0 * M_PI * hz * k * dt);
+            e.observe(a, up_z, k < air_ticks, 2, dt);
+        }
+    };
+    StepEnergy quiet; run(0.0, 1.0, 100, 50, quiet);
+    EXPECT_EQ(quiet.steps_, 1) << "one lift, one window";
+    EXPECT_LT(quiet.last_ms_, 1e-9) << "gravity along the pitched axis is removed by the body's up";
+    StepEnergy slow; run(1.0, 1.0, 150, 50, slow);
+    StepEnergy buzz; run(1.0, 10.0, 150, 50, buzz);
+    EXPECT_GT(slow.last_ms_, 0.3) << "a 1 Hz surge passes the 2 Hz low-pass (ms " << slow.last_ms_ << ")";
+    EXPECT_LT(buzz.last_ms_, 0.03) << "a 10 Hz buzz does not (ms " << buzz.last_ms_ << ")";
+    EXPECT_NEAR(slow.last_back_, 0.5 * slow.last_ms_, 0.15 * slow.last_ms_) << "a symmetric surge: half its energy backward";
+    EXPECT_EQ(slow.last_leg_, 2);
+    EXPECT_EQ(slow.last_n_, 150 + 25) << "the lift through 0.5 s after the landing";
+    StepEnergy two;   // a second lift inside the tail closes the first window there
+    for (int k = 0; k < 60; ++k) two.observe(9.81 * up_z, up_z, k < 40 || k >= 50, k < 40 ? 0 : 1, dt);
+    EXPECT_EQ(two.steps_, 1); EXPECT_EQ(two.last_leg_, 0); EXPECT_EQ(two.last_n_, 50) << "40 air + 10 ground, then the next lift";
 }

@@ -1672,6 +1672,9 @@ var _dbg_gc_raw: float = 0.0
 # byte-identical.
 @export var ultrasonic_model: bool = false      # OGMA_PICRAWLER_ULTRASONIC=1
 # 2026-10-18 — TEGOTAE INSTRUMENTS (docs/plans-and-designs/tegotae_replication_plan.md).
+# energy_log (OGMA_PICRAWLER_ENERGY_LOG=1): the diag line carries the stepper's per-step forward-acceleration energy
+# (ps_acce: [last leg, last mean-square, its backward share, its ticks, steps, baseline], m^2/s^4). Off, byte-identical.
+var _energy_log: bool = OS.get_environment("OGMA_PICRAWLER_ENERGY_LOG") == "1"
 # load_log (OGMA_PICRAWLER_LOAD_LOG=1): every diag line carries the published per-foot
 # load (`fload`, body weights) and the chassis's own ground load (`bload`, body weights,
 # from the solver's normal impulse on the chassis — god's-eye, NEVER published).  The
@@ -13364,6 +13367,9 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 		line["ps_lift_h"] = snappedf(float(ps.get("lift_h", 0.0)), 0.001); line["ps_land_h"] = snappedf(float(ps.get("land_h", 0.0)), 0.001); line["ps_ph_t"] = int(ps.get("phase_ticks", 0)); line["ps_hrej"] = int(ps.get("land_h_rejected", 0)); line["ps_obst"] = int(ps.get("obstacle_hits", 0)); line["ps_rst"] = int(ps.get("resets_seen", 0)); line["ps_yaw_err"] = snappedf(float(ps.get("yaw_err", 0.0)), 0.001)
 		var od: Array = ps.get("odom", [])
 		if od.size() >= 2: line["ps_odom"] = [snappedf(float(od[0]), 0.001), snappedf(float(od[1]), 0.001)]
+		if _energy_log:   # the step energy (2026-11-27, OGMA_PICRAWLER_ENERGY_LOG=1; off, the rows are as before)
+			var ae: Array = ps.get("acc_e", [])
+			if ae.size() >= 10: line["ps_acce"] = [int(ae[0]), snappedf(float(ae[1]), 0.0001), snappedf(float(ae[2]), 0.0001), int(ae[3]), int(ae[4]), snappedf(float(ae[5]), 0.0001)]
 		line["ps_blk"] = int(ps.get("shift_blocked", 0)); line["ps_ret"] = int(ps.get("retreats", 0)); line["ps_dead"] = int(ps.get("deadlock_ticks", 0)); line["ps_noadv"] = int(ps.get("steps_no_advance", 0)); line["ps_pass"] = int(ps.get("turns_passed", 0))
 		line["ps_land"] = int(ps.get("landings", 0)); line["ps_miss"] = int(ps.get("missed", 0)); line["ps_lerr"] = snappedf(float(ps.get("land_err", 0.0)), 0.001); line["ps_lrms"] = snappedf(float(ps.get("land_rms", 0.0)), 0.001)
 		var ev: Array = ps.get("elev", [])

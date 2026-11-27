@@ -1119,6 +1119,13 @@ int main(int argc, char** argv) {
                     };
                     pub("joints", t.joints.data(), t.joints.size());
                     pub("imu", t.imu.data(), t.imu.size());
+                    {   // the body's raw six axes, in the simulator's units (specific force m/s^2 with gravity, rad/s;
+                        // body frame +X left, +Y up, +Z forward): the stepper's imu_topic default, absent on the robot
+                        // until 2026-11-27 (its forward-acceleration energy and drag sign read it)
+                        const float imu6[6] = {float(imu_last.accel_body[0] * 9.81), float(imu_last.accel_body[1] * 9.81), float(imu_last.accel_body[2] * 9.81),
+                                               float(imu_last.gyro_body[0] * M_PI / 180.0), float(imu_last.gyro_body[1] * M_PI / 180.0), float(imu_last.gyro_body[2] * M_PI / 180.0)};
+                        pub("imu6", imu6, 6);
+                    }
                     pub("gyro", t.gyro.data(), t.gyro.size());
                     pub("stride_v", t.stride_v.data(), t.stride_v.size());
                     pub("foot_contact", t.foot_contact.data(), t.foot_contact.size());
