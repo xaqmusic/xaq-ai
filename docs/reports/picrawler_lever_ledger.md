@@ -12101,3 +12101,26 @@ a mirrored gait order in the sim cannot answer it (the sim does not crab). (`IN_
 
 Navigator fixes in the same stretch: a near target is not chased with turns (a re-plan spent six turns at 8–15 cm), the
 tests no longer write the arena's nav.log (a test line confused a monitor mid-walk). Monitors: 6 more phases, no stops.
+
+**The step energy, an instrument (2026-11-27, evening; `6d1be962`, deployed).** The operator's error of 2026-11-26 — the
+energy in the body's forward acceleration — measured per step by the stepper itself: `StepEnergy` (forward specific force
+less gravity along the body's up, causal 2nd-order Butterworth at 2 Hz, mean-square and its backward share from the lift
+to 0.5 s after the landing; a stance baseline beside it), diag `acc_e`; nothing reads it; golden 15/15 identical. Gates:
+*the definition* — offline on 200 s run 2 (`mission_20261126_073651_m200` e03) it separates the operator's seven labelled
+yanks from the other rear swings at AUC 0.74 (0.79 against all steps; median 0.043 v 0.013 m²/s⁴), the zero-phase filter
+the operator watched ranking the same (0.73); the three loudest unlabelled steps are the rear swings at 56, 66 and 71 s the
+operator had not yet looked at (two flagged obstacle or hang). *The robot* — the host never published the 6-axis IMU the
+stepper's `imu_topic` defaults to (`reality.proprio.imu6`); it does now, in the simulator's units; on the robot's first run
+with it (e113) the online energy matches the offline computation from the same run's `host.log` step by step (26 paired,
+log correlation 0.89, median ratio 0.95), the loudest step a rear-left lift at 35 s (0.32, 0.30 of it backward), the
+quietest 0.001–0.004, the stance baseline 0.028. *The simulator* — the stairs (3 seeds, `OGMA_PICRAWLER_ENERGY_LOG=1`):
+median step 0.017–0.045 with a tail to ~0.2 at p90, the rear legs the loud ones in 2 of 3 seeds, the same scale as the
+robot; its stance baseline is higher than its median step (0.07–0.31: the body shifting against risers counts as stance).
+`WORKING` as an instrument. Standing still scores ~0, so a consumer keeps progress as the drive.
+
+e113 itself (from the marks at 94°, the e16 start) slid right into the desk leg in ~60 s and was stopped by its monitor:
+the start-heading split of the crab entry above does not survive (n = 8 now). The drift is stochastic.
+
+The Pi's card was 99 % full (22 GB of `benchd` day logs): 21 logs copied home gzipped and verified by sha256 against the
+originals (`~/xaq_robot_runs/pi_log_20261127/`, `copy_verify.txt`), the originals deleted with the operator's approval;
+15 GB free.
