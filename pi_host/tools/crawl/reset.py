@@ -197,7 +197,7 @@ class Nav:
         """No route from here (too near a block for the router's margin): the shortest straight leg ahead, 5 to 25 cm,
         that passes path_clear and from whose end a route exists -- as a target for go() (2026-11-27: a walk off the
         blocks stopped 10 cm below block 3, inside the router's 13). None if there is none."""
-        for ln in range(5, 30, 5):
+        for ln in range(10, 35, 5):   # at least 10 cm: a shorter leg is inside its own arrival tolerance and never walks
             ex, ey = p["x_cm"] + ln * math.cos(math.radians(th)), p["y_cm"] + ln * math.sin(math.radians(th))
             if self.path_clear(p["x_cm"], p["y_cm"], ex, ey) is None and self.route({"x_cm": ex, "y_cm": ey}, target) is not None:
                 return {"x_cm": ex, "y_cm": ey, "heading_deg": None}

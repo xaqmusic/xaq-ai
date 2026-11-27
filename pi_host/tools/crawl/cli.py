@@ -406,11 +406,14 @@ def nav_cmd(cmd: str, rest: list) -> int:
             if here.get("ok"):
                 auto = nav.route(here, tgt)
                 th0 = nav.cam_heading(here)
+                if auto is None and th0 is not None and nav.off_block(here, th0) is not None:
+                    auto = []   # standing on a block: the walk takes it off first, then the route is chosen again (rc 10)
                 if auto is None and th0 is not None and (u := nav.unroute_leg(here, th0, tgt)) is not None:
                     nav.out(f"reset: no route from here; first {math.hypot(u['x_cm'] - here['x_cm'], u['y_cm'] - here['y_cm']):.0f} cm ahead, out of a block's margin")
                     if a.dry:
                         nav.out("reset: (dry) then the route would be chosen again from there"); return 0
-                    rc = nav.go(u, None, tol_cm=5.0, leg_max_cm=a.leg_max, max_steps=2, final_tol_deg=a.final_tol)
+                    ul = math.hypot(u['x_cm'] - here['x_cm'], u['y_cm'] - here['y_cm'])
+                    rc = nav.go(u, None, tol_cm=0.4 * ul, leg_max_cm=a.leg_max, max_steps=2, final_tol_deg=a.final_tol)
                     if rc != 0:
                         return rc
                     continue
@@ -428,4 +431,6 @@ def nav_cmd(cmd: str, rest: list) -> int:
                 break
         if rc != 10 or a.dry:
             break
+    else:   # every re-plan spent without reaching the target: not a success
+        nav.out("reset: STOP -- re-planned three times without reaching the target"); rc = 11
     return rc
