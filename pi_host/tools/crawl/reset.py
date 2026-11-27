@@ -175,8 +175,37 @@ class Nav:
         ex, ey = p["x_cm"] - b * math.cos(math.radians(th)), p["y_cm"] - b * math.sin(math.radians(th))
         return b if self.path_clear(p["x_cm"], p["y_cm"], ex, ey) is None else None
 
+    def off_block(self, p: dict, th: float) -> Optional[float]:
+        """A robot standing on a block (its centre inside an obstacle): the forward leg that walks it off -- the way the
+        experiment was going; a turn on a block puts feet over its edges (2026-11-27, e37 ended on block 2). It goes on
+        until the robot is clear_cm from every block, so the next turn's creep has room: between blocks 2 and 3 the gap is
+        10 cm, narrower than any turn's creep, so that means over block 3 as the experiment would have. The shortest such
+        leg in 5 cm steps to 50 cm that passes path_clear with the blocks ignored (the stepper climbs them), else None."""
+        cv2, np = L._cv()
+        obs = [np.float32([L.px_to_cm(self.c, *q) for q in poly]).reshape(-1, 1, 2) for poly in self.c.get("obstacles_px", [])]
+        if not any(cv2.pointPolygonTest(o, (float(p["x_cm"]), float(p["y_cm"])), True) > 0 for o in obs):
+            return None
+        clear = self.c.get("clear_cm", 13.0) + 3.0   # past the router's own margin (2 cm), or it finds no route from there
+        for ln in range(10, 60, 5):
+            ex, ey = p["x_cm"] + ln * math.cos(math.radians(th)), p["y_cm"] + ln * math.sin(math.radians(th))
+            if all(cv2.pointPolygonTest(o, (float(ex), float(ey)), True) < -clear for o in obs) \
+                    and self.path_clear(p["x_cm"], p["y_cm"], ex, ey, ignore=tuple(range(len(obs)))) is None:
+                return float(ln)
+        return None
+
+    def unroute_leg(self, p: dict, th: float, target: dict) -> Optional[dict]:
+        """No route from here (too near a block for the router's margin): the shortest straight leg ahead, 5 to 25 cm,
+        that passes path_clear and from whose end a route exists -- as a target for go() (2026-11-27: a walk off the
+        blocks stopped 10 cm below block 3, inside the router's 13). None if there is none."""
+        for ln in range(5, 30, 5):
+            ex, ey = p["x_cm"] + ln * math.cos(math.radians(th)), p["y_cm"] + ln * math.sin(math.radians(th))
+            if self.path_clear(p["x_cm"], p["y_cm"], ex, ey) is None and self.route({"x_cm": ex, "y_cm": ey}, target) is not None:
+                return {"x_cm": ex, "y_cm": ey, "heading_deg": None}
+        return None
+
     # -- the plan --------------------------------------------------------------------------------------------------------
-    def path_clear(self, x0: float, y0: float, x1: float, y1: float, extra_cm: float = 0.0, face_cm: Optional[float] = None) -> Optional[str]:
+    def path_clear(self, x0: float, y0: float, x1: float, y1: float, extra_cm: float = 0.0, face_cm: Optional[float] = None,
+                   ignore: tuple = ()) -> Optional[str]:
         """None if a straight leg keeps the robot's centre clear_cm from every obstacle and on the safe floor, else why not.
         face_cm: the obstacles' test is only a hard floor of face_cm from the block itself (a turn at a block face)."""
         cv2, np = L._cv()
@@ -203,8 +232,10 @@ class Nav:
             if ko < self.c.get("keep_out_r_cm", 14.0) and ko < ko0 - 0.5:   # the bar overhead: a wide berth, never closer
                 return f"comes within {max(0.0, ko):.0f} cm of the keep-out at ({x:.0f}, {y:.0f})"
             for k, o in enumerate(obs):
+                if k in ignore:   # the block the robot stands on (off_block checks the leg ends off it)
+                    continue
                 dd = cv2.pointPolygonTest(o, (float(x), float(y)), True)   # + inside, - outside (cm)
-                if (dd > -face_cm) if face_cm is not None else (dd > -clear and dd > d0[k] + 0.5):
+                if (dd > -face_cm) if face_cm is not None else (dd > -clear and dd > d0[k] + 0.5):   # a hard floor / never closer than at the start
                     return f"passes within {max(0.0, -dd):.0f} cm of obstacle {k} at ({x:.0f}, {y:.0f})"
         return None
 
@@ -358,6 +389,23 @@ class Nav:
         while steps < max_steps:
             if STOP_FLAG.exists():
                 self.out("reset: STOP -- asked to stop"); return 5
+            ob = self.off_block(p, th)
+            if ob is not None:
+                if dry:
+                    self.out(f"reset: (dry) step {steps + 1}: leg {ob:.0f} cm forward off the block")
+                    self.out("reset: (dry) then the route would be chosen again from there"); return 10
+                self.out(f"reset: step {steps + 1}: leg {ob:.0f} cm forward off the block (standing on it; climbing on is expected)")
+                if self.stop_requested():
+                    self.out("reset: STOP -- asked to stop"); return 5
+                r = self.leg(ob); steps += 1
+                q = after(p, r, "leg")
+                if q is None:
+                    return 3
+                p = q
+                self.out(f"reset:   {r['why']} | at ({p['x_cm']:.0f}, {p['y_cm']:.0f}), moved {p['moved_cm']:.0f} cm, heading {th:.0f}{p['flag']}")
+                if not r["arrived"] or p["flag"]:
+                    self.out("reset: STOP -- the leg did not arrive" if not r["arrived"] else "reset: STOP -- outside the safe floor"); return 6
+                self.out("reset: off the block: choosing the route again from here"); return 10
             aim = dict(target)
             if target.get("heading_deg") is not None:
                 # the final turn creeps: aim short of the mark by what it is expected to carry the robot, so the turn

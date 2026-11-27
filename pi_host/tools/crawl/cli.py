@@ -398,22 +398,34 @@ def nav_cmd(cmd: str, rest: list) -> int:
             tgt["x_cm"] += float(off[0]); tgt["y_cm"] += float(off[1])
     else:
         print("crawl reset: no target (no start mark: crawl locate start --heading H, or --to X,Y)", file=sys.stderr); return 2
-    route = [{"x_cm": float(p.split(",")[0]), "y_cm": float(p.split(",")[1]), "heading_deg": None} for p in a.via.split(";")] if a.via else []
-    if not a.via and c.get("waypoints"):   # no route given: the shortest chain of the calibration's waypoints
-        here = nav.where(settle_s=0.0)
-        if here.get("ok"):
-            auto = nav.route(here, tgt)
-            if auto is None:
-                nav.out(f"reset: START toward ({tgt['x_cm']:.0f}, {tgt['y_cm']:.0f})")
-                nav.out("reset: STOP -- no clear route through the waypoints"); return 7
-            if auto:
-                nav.out("reset: route via " + "; ".join(f"({w['x_cm']:.0f}, {w['y_cm']:.0f})" for w in auto))
-            route = auto
     rc, hd = 0, a.heading
-    for wp in route + [tgt]:
-        # a waypoint is only a way past an obstacle: near enough is enough, and every turn costs ~15 cm of creep
-        rc = nav.go(wp, hd, tol_cm=a.tol if wp is tgt else max(a.tol, a.via_tol), leg_max_cm=a.leg_max, max_steps=a.max_steps, dry=a.dry, final_tol_deg=a.final_tol)
-        hd = None
-        if rc != 0:
+    for _plan in range(3):   # a walk off a block ends in a new place: the route is chosen again from there (rc 10)
+        route = [{"x_cm": float(p.split(",")[0]), "y_cm": float(p.split(",")[1]), "heading_deg": None} for p in a.via.split(";")] if a.via else []
+        if not a.via and c.get("waypoints"):   # no route given: the shortest chain of the calibration's waypoints
+            here = nav.where(settle_s=0.0)
+            if here.get("ok"):
+                auto = nav.route(here, tgt)
+                th0 = nav.cam_heading(here)
+                if auto is None and th0 is not None and (u := nav.unroute_leg(here, th0, tgt)) is not None:
+                    nav.out(f"reset: no route from here; first {math.hypot(u['x_cm'] - here['x_cm'], u['y_cm'] - here['y_cm']):.0f} cm ahead, out of a block's margin")
+                    if a.dry:
+                        nav.out("reset: (dry) then the route would be chosen again from there"); return 0
+                    rc = nav.go(u, None, tol_cm=5.0, leg_max_cm=a.leg_max, max_steps=2, final_tol_deg=a.final_tol)
+                    if rc != 0:
+                        return rc
+                    continue
+                if auto is None:
+                    nav.out(f"reset: START toward ({tgt['x_cm']:.0f}, {tgt['y_cm']:.0f})")
+                    nav.out("reset: STOP -- no clear route through the waypoints"); return 7
+                if auto:
+                    nav.out("reset: route via " + "; ".join(f"({w['x_cm']:.0f}, {w['y_cm']:.0f})" for w in auto))
+                route = auto
+        for wp in route + [tgt]:
+            # a waypoint is only a way past an obstacle: near enough is enough, and every turn costs ~15 cm of creep
+            rc = nav.go(wp, hd, tol_cm=a.tol if wp is tgt else max(a.tol, a.via_tol), leg_max_cm=a.leg_max, max_steps=a.max_steps, dry=a.dry, final_tol_deg=a.final_tol)
+            hd = None
+            if rc != 0:
+                break
+        if rc != 10 or a.dry:
             break
     return rc

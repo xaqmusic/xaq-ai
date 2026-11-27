@@ -123,3 +123,11 @@ def test_at_a_block_face_a_turn_is_allowed_if_its_creep_keeps_the_centre_off_the
     assert step is not None and abs(step) == 100.0  # the turn toward the target, its creep ending > 4 cm from the block
     n.c["face_clear_cm"] = 6.5
     assert n.pick_turn(p, 90.0, 180.0, aim={"x_cm": 30.0, "y_cm": 0.0})[0] is None   # a floor the creep would cross
+
+
+def test_a_robot_on_a_block_walks_forward_off_it(calib):
+    n = R.Nav(None, 0, 0, out=lambda m: None, calib=calib)
+    # the block spans x 20..40, y 20..30; a robot on it at (30, 24) facing +y walks off the far side (y > 30 + 4)
+    ln = n.off_block({"x_cm": 30.0, "y_cm": 24.0}, 90.0)
+    assert ln == 20.0                                   # it must end clear_cm (10) past the block's far edge (y 30): y 44
+    assert n.off_block({"x_cm": 30.0, "y_cm": 10.0}, 90.0) is None   # not on a block
