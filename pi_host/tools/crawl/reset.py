@@ -148,19 +148,25 @@ class Nav:
         return self.run(sp, f"reset navigator leg {dist_cm:.1f} cm")
 
     # -- the plan --------------------------------------------------------------------------------------------------------
-    def path_clear(self, x0: float, y0: float, x1: float, y1: float) -> Optional[str]:
+    def path_clear(self, x0: float, y0: float, x1: float, y1: float, extra_cm: float = 0.0) -> Optional[str]:
         """None if a straight leg keeps the robot's centre clear_cm from every obstacle and on the safe floor, else why not."""
         cv2, np = L._cv()
         obs = [np.float32([L.px_to_cm(self.c, *q) for q in poly]).reshape(-1, 1, 2) for poly in self.c.get("obstacles_px", [])]
         n = max(2, int(math.hypot(x1 - x0, y1 - y0) / 2.0) + 1)
-        clear = self.c.get("clear_cm", 13.0)
+        clear = self.c.get("clear_cm", 13.0) + extra_cm
         # a robot already inside an obstacle's clearance may still move, as long as it never gets closer than it is
         d0 = [cv2.pointPolygonTest(o, (float(x0), float(y0)), True) for o in obs]
         ko0 = L.keep_out_dist_cm(self.c, x0, y0)
+        vy0 = L.cm_to_px(self.c, x0, y0, self.c.get("body_h_cm", 0.0))[1]
         for i in range(n + 1):
             x, y = x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n
             if not self.safe_cm(x, y) and (i > 0 or self.safe_cm(x1, y1) is False):
                 return f"leaves the safe floor at ({x:.0f}, {y:.0f})"
+            vy = L.cm_to_px(self.c, x, y, self.c.get("body_h_cm", 0.0))[1]   # the camera must keep seeing the robot
+            if vy > self.c.get("view_max_px", 1e9) and vy > vy0 + 1.0:      # (2026-11-27: a robot half out of frame lost
+                return f"leaves the camera's view at ({x:.0f}, {y:.0f})"     # its markers, and a monitor its judgement)
+            if vy < self.c.get("view_min_px", -1e9) and vy < vy0 - 1.0:     # the top edge too: the body's top cut off by
+                return f"leaves the camera's view at ({x:.0f}, {y:.0f})"     # the frame misplaced it and taught a wrong odometry scale
             ko = L.keep_out_dist_cm(self.c, x, y)
             if ko < self.c.get("keep_out_r_cm", 14.0) and ko < ko0 - 0.5:   # the bar overhead: a wide berth, never closer
                 return f"comes within {max(0.0, ko):.0f} cm of the keep-out at ({x:.0f}, {y:.0f})"
@@ -223,7 +229,7 @@ class Nav:
             for j in range(1, n):
                 if j == i:
                     continue
-                if self.path_clear(pts[i][0], pts[i][1], pts[j][0], pts[j][1]) is None:
+                if self.path_clear(pts[i][0], pts[i][1], pts[j][0], pts[j][1], extra_cm=2.0) is None:   # a margin: the legs re-check
                     nd = d + math.hypot(pts[j][0] - pts[i][0], pts[j][1] - pts[i][1])
                     if nd < dist.get(j, 1e18):
                         dist[j], prev[j] = nd, i
@@ -267,8 +273,9 @@ class Nav:
                 self.st.setdefault("creep_log", []).append([round(r["achieved_deg"], 1), round(mv, 1)])
                 self.st["creep_log"] = self.st["creep_log"][-20:]
             om = r.get("odom_m")
-            if kind == "leg" and mv >= 6.0 and isinstance(om, (int, float)) and om > 0.05:   # camera cm per odometry cm
-                s = mv / (om * 100.0)
+            whole = q.get("box_px") and q["box_px"][1] > 2 and q["box_px"][1] + q["box_px"][3] < 718 and p_old.get("box_px") and p_old["box_px"][1] > 2 and p_old["box_px"][1] + p_old["box_px"][3] < 718
+            if kind == "leg" and mv >= 6.0 and isinstance(om, (int, float)) and om > 0.05 and whole:   # camera cm per odometry cm,
+                s = min(1.3, max(0.7, mv / (om * 100.0)))   # only from frames that see the robot whole (2026-11-27: a body cut off at the top read 1.32)
                 self.st["odom_scale"] = round(0.5 * self.st.get("odom_scale", s) + 0.5 * s, 3)
             path.append([q["x_cm"], q["y_cm"]])
             self.st.update({"heading_deg": th, "p_cm": [q["x_cm"], q["y_cm"]], "p_px": [q["x_px"], q["y_px"]], "path": path[-50:], "t": time.time()})

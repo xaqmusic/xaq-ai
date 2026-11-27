@@ -346,9 +346,11 @@ def annotate(frame_path, out_path, c: Optional[dict] = None, loc: Optional[dict]
         cv2.circle(im, (int(loc["x_px"]), int(loc["y_px"])), 6, (0, 255, 255), -1)
         if heading_deg is not None:
             arrow(loc["x_cm"], loc["y_cm"], heading_deg, (0, 255, 255))
-    if text:
-        for i, line in enumerate(text.split("\n")):
-            cv2.putText(im, line, (10, 30 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 4)
-            cv2.putText(im, line, (10, 30 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+    if text:   # in a band above the picture: written over it, the text hid a robot at the back wall (2026-11-27)
+        lines = text.split("\n")
+        band = np.zeros((14 + 26 * len(lines), im.shape[1], 3), np.uint8)
+        for i, line in enumerate(lines):
+            cv2.putText(band, line, (10, 26 + 26 * i), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+        im = np.vstack([band, im])
     cv2.imwrite(str(out_path), im)
     return Path(out_path)
