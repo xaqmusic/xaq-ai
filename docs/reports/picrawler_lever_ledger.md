@@ -12036,3 +12036,29 @@ fringe and the red power lead) had turned the robot toward the strip and left it
 frame's top edge also taught the odometry scale 1.32. Fixed in `35bcb763` (the arrow's range, a camera-view band for every
 plan, the scale learned only from whole views). The robot ended upright at the back wall, 6 cm from the strip, for the
 operator to move.
+
+**Three more experiment-then-reset loops, and the right-hand drift (2026-11-27, 08:49–09:40; mission
+`20261127_084919_loop4`, deploy `c3b51c5d`, Haiku monitors on every phase).** e01 from the mark: full 200 s, 165 landings,
+17 edge_stuck, the robot ~10 cm forward and stopped half onto block 2 (the stepper's odometry 0.23 m) — a weak run beside
+e21's double crossing. The reset from there: the navigator refused to start, every turn's predicted creep heading onto the
+block. Two levers tried:
+- `hold_back_m` (PoseSequencer, default 0, golden 15/15 identical): the hold's home set behind the body, so its own error
+  walks it back. Sim arena n = 6, 0.10 m, 52 s: `NULL` — the body crept forward 7 cm (hold alone 9), while the sequencer's
+  odometry stayed flat or went slightly back; the creep is a slip the odometry does not see, so no error built on that
+  odometry can undo it. Re-use: with a channel that sees the slip (the ToF boom on the face, a landing-outcome measure). The
+  navigator's back-off that uses it ships off.
+- the turn at a block face (navigator, `face_clear_cm`, 2 cm in this arena): a turn is allowed when its creep keeps the
+  centre that far off the block itself. Robot, n = 1: +100° from block 2's top arrived with the body unmoved (`WORKING`).
+Also fixed: an arrival check that read the aim of a walk-then-180 approach as "arrived" for a robot 10 cm past the mark and
+facing away; the final turn now repeats (≤ 3) until the heading is in tolerance (a +100 that stopped 20° short, corrected by
++20); a robot outside the safe floor could not plan any leg (the first outside sample after the start refused it). After
+these the robot walked back from the block face and from beside the desk leg (6 steps, no contact).
+
+Then e07 and e14, started 8 and 7 cm right of the mark (the final turns' creep), both drifted right into the desk leg within
+30–40 s (+6 cm across 11 cm forward; start headings 85° and 86°, against e01's 96° from the mark, which went straight) and
+were stopped by their monitors on a right leg past the green line — before the tool's own flag: `body_safe` tests an 8 cm
+body radius and a splayed leg reaches further. The turns' creep is the positioning floor: ~97° turns crept 0.1, 5.2, 6.1,
+7.1, 10.4 and 11.3 cm, so the reset lands within ~±4 cm of where it aims and no tolerance tightens that. The reset now aims
+4 cm left of the mark (`reset_aim_offset_cm`), keeping its error off the hazard side. The third reset, from between block 2
+and the desk leg, was stopped by its monitor when a turn swung a leg back past the line; the robot was left there for the
+operator. Monitors over the session: 9 phases, 6 stops, every stop on a real condition, none missed; 70–118k tokens each.

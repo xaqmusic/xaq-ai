@@ -391,7 +391,10 @@ def nav_cmd(cmd: str, rest: list) -> int:
         v = [float(x) for x in a.to.split(",")]
         tgt = {"x_cm": v[0], "y_cm": v[1], "heading_deg": v[2] if len(v) > 2 else None}
     elif c.get("start"):
-        tgt = c["start"]
+        tgt = dict(c["start"])
+        off = c.get("reset_aim_offset_cm")   # where the reset aims relative to the mark: its +-4 cm landing error kept off
+        if off:                               # the side with the hazard (2026-11-27: two runs started right drifted into the desk leg)
+            tgt["x_cm"] += float(off[0]); tgt["y_cm"] += float(off[1])
     else:
         print("crawl reset: no target (no start mark: crawl locate start --heading H, or --to X,Y)", file=sys.stderr); return 2
     route = [{"x_cm": float(p.split(",")[0]), "y_cm": float(p.split(",")[1]), "heading_deg": None} for p in a.via.split(";")] if a.via else []
