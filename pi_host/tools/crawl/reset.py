@@ -48,7 +48,9 @@ class Nav:
     def __init__(self, ask, mission_port: int, query_port: int, out=print, calib: Optional[Path] = None):
         self.ask, self.mport, self.qport = ask, mission_port, query_port
 
-        self.log_file = True   # a dry run keeps out of nav.log (a monitor reads its latest START)
+        self.log_file = calib is None   # a dry run, and a navigator on another calibration (the tests), keep out of
+                                        # the arena's nav.log: a monitor reads its latest START (2026-11-27: a test's
+                                        # line landed in it mid-walk)
 
         def say(m: str):
             out(m)
@@ -445,6 +447,12 @@ class Nav:
             # step re-aims from the camera, while every turn costs ~40 s and ~15 cm of creep (small ones half unwind)
             tol_here = turn_tol_deg if d < 30.0 else max(turn_tol_deg, 22.0)
             if abs(delta) > tol_here:
+                cr = math.hypot(*self.turn_creep(th, max(-100.0, min(100.0, delta))))
+                if d <= cr and abs(delta) > 45.0:
+                    # nearer than the turn to face it would carry the robot: chasing it with turns only circles
+                    # (2026-11-27: six turns at 8-15 cm, never closer); call it reached, square the heading
+                    self.out(f"reset:   {d:.0f} cm off, nearer than a {delta:+.0f} deg turn creeps ({cr:.0f} cm): taken as reached")
+                    break
                 full = delta
                 delta, why = self.pick_turn(p, th, full, aim)   # past ~100 deg the stepper's target is ambiguous: two turns
                 if delta is None:
