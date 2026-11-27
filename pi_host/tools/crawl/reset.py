@@ -285,7 +285,7 @@ class Nav:
         return chain[::-1]
 
     def go(self, target: dict, heading: Optional[float], tol_cm: float = 8.0, leg_max_cm: float = 25.0,
-           max_steps: int = 12, turn_tol_deg: float = 12.0, dry: bool = False, again: int = 1) -> int:
+           max_steps: int = 12, turn_tol_deg: float = 12.0, dry: bool = False, again: int = 1, final_tol_deg: float = 6.0) -> int:
         if again == 1:   # a re-plan keeps a monitor's stop flag
             STOP_FLAG.unlink(missing_ok=True)
         p = self.where(settle_s=0.0)
@@ -450,8 +450,8 @@ class Nav:
             # the final turn, and up to two corrections: a turn can stop short (2026-11-27: +100 asked, 84 got, DONE 20 deg off)
             for attempt in range(3):
                 delta = wrap(target["heading_deg"] - th)
-                if abs(delta) <= turn_tol_deg or dry:
-                    break
+                if abs(delta) <= final_tol_deg or dry:   # tighter than the turns on the way: a start a few degrees off drifts
+                    break                                    # into the desk leg within 40 s (2026-11-27, e07 and e14 at 85-86)
                 step, why = self.pick_turn(p, th, delta)
                 b = self.back_off(p, th) if step is None and self.c.get("back_off", False) else None
                 if b is not None:
@@ -476,6 +476,6 @@ class Nav:
         if not dry and off > tol_cm + 2.0 and again > 0 and max_steps - steps >= 3 and not STOP_FLAG.exists():
             # the final turns crept it off the mark (2026-11-27: 9 cm right, and the next experiment walked into the desk leg)
             self.out(f"reset: {off:.0f} cm from the mark after the final turn: once more from the camera")
-            return self.go(target, None, tol_cm, leg_max_cm, max_steps - steps, turn_tol_deg, dry, again - 1)
+            return self.go(target, None, tol_cm, leg_max_cm, max_steps - steps, turn_tol_deg, dry, again - 1, final_tol_deg)
         self.out(f"reset: DONE at ({p['x_cm']:.0f}, {p['y_cm']:.0f}) cm, heading {th:.0f}, {steps} steps")
         return 0

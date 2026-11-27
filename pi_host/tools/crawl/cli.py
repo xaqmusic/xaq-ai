@@ -381,6 +381,7 @@ def nav_cmd(cmd: str, rest: list) -> int:
     ap.add_argument("--via-tol", type=float, default=15.0, help="how near a waypoint counts as reached (cm)")
     ap.add_argument("--heading", type=float, default=None, help="the robot's heading now (deg), if the navigator's own is stale")
     ap.add_argument("--tol", type=float, default=8.0)
+    ap.add_argument("--final-tol", type=float, default=6.0, help="how near the start heading counts as square (deg)")
     ap.add_argument("--leg-max", type=float, default=25.0)
     ap.add_argument("--max-steps", type=int, default=12)
     ap.add_argument("--dry", action="store_true")
@@ -411,7 +412,7 @@ def nav_cmd(cmd: str, rest: list) -> int:
     rc, hd = 0, a.heading
     for wp in route + [tgt]:
         # a waypoint is only a way past an obstacle: near enough is enough, and every turn costs ~15 cm of creep
-        rc = nav.go(wp, hd, tol_cm=a.tol if wp is tgt else max(a.tol, a.via_tol), leg_max_cm=a.leg_max, max_steps=a.max_steps, dry=a.dry)
+        rc = nav.go(wp, hd, tol_cm=a.tol if wp is tgt else max(a.tol, a.via_tol), leg_max_cm=a.leg_max, max_steps=a.max_steps, dry=a.dry, final_tol_deg=a.final_tol)
         hd = None
         if rc != 0:
             break
