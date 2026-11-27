@@ -147,9 +147,38 @@ class Nav:
         sp["note"] = f"reset navigator: straight leg {dist_cm:.0f} cm (odometry {sp['until']['odom_m']} m at scale {scale:.2f})"
         return self.run(sp, f"reset navigator leg {dist_cm:.1f} cm")
 
+    def back(self, dist_cm: float) -> dict:
+        """A back-off: the turn spec with no turn and the hold's home dist_cm behind the body (hold_back_m), so the hold's
+        own error walks the body backward. Ends once the stepper's odometry has gone most of the way (2026-11-27: every
+        experiment ends at a block face, where any turn creeps onto the block)."""
+        sp = self._spec("turn_right_90_flat.json")
+        scale = self.st.get("odom_scale", 1.0)
+        sp["params"] = [p for p in sp["params"] if p[1] != "heading_offset"] + [["pose_sequencer", "heading_offset", 0.0],
+                                                                                 ["pose_sequencer", "hold_back_m", round(dist_cm / 100.0 / scale, 3)]]
+        sp["until"] = {"odom_m": round(max(0.02, 0.7 * dist_cm / 100.0 / scale), 3)}
+        sp["duration_s"] = 90
+        sp["note"] = f"reset navigator: back off {dist_cm:.0f} cm (the hold's home behind the body; odometry {sp['until']['odom_m']} m)"
+        return self.run(sp, f"reset navigator back-off {dist_cm:.1f} cm")
+
+    def back_off(self, p: dict, th: float) -> Optional[float]:
+        """The back-off that takes a robot inside an obstacle's clearance out of it, straight back along its heading: its
+        length in cm, or None if it is not inside one or the line back is not clear."""
+        cv2, np = L._cv()
+        clear = self.c.get("clear_cm", 13.0)
+        worst = 0.0
+        for poly in self.c.get("obstacles_px", []):
+            o = np.float32([L.px_to_cm(self.c, *q) for q in poly]).reshape(-1, 1, 2)
+            worst = max(worst, clear + cv2.pointPolygonTest(o, (float(p["x_cm"]), float(p["y_cm"])), True))
+        if worst <= 0.0:
+            return None
+        b = min(12.0, worst + 2.0)
+        ex, ey = p["x_cm"] - b * math.cos(math.radians(th)), p["y_cm"] - b * math.sin(math.radians(th))
+        return b if self.path_clear(p["x_cm"], p["y_cm"], ex, ey) is None else None
+
     # -- the plan --------------------------------------------------------------------------------------------------------
-    def path_clear(self, x0: float, y0: float, x1: float, y1: float, extra_cm: float = 0.0) -> Optional[str]:
-        """None if a straight leg keeps the robot's centre clear_cm from every obstacle and on the safe floor, else why not."""
+    def path_clear(self, x0: float, y0: float, x1: float, y1: float, extra_cm: float = 0.0, face_cm: Optional[float] = None) -> Optional[str]:
+        """None if a straight leg keeps the robot's centre clear_cm from every obstacle and on the safe floor, else why not.
+        face_cm: the obstacles' test is only a hard floor of face_cm from the block itself (a turn at a block face)."""
         cv2, np = L._cv()
         obs = [np.float32([L.px_to_cm(self.c, *q) for q in poly]).reshape(-1, 1, 2) for poly in self.c.get("obstacles_px", [])]
         n = max(2, int(math.hypot(x1 - x0, y1 - y0) / 2.0) + 1)
@@ -172,7 +201,7 @@ class Nav:
                 return f"comes within {max(0.0, ko):.0f} cm of the keep-out at ({x:.0f}, {y:.0f})"
             for k, o in enumerate(obs):
                 dd = cv2.pointPolygonTest(o, (float(x), float(y)), True)   # + inside, - outside (cm)
-                if dd > -clear and dd > d0[k] + 0.5:
+                if (dd > -face_cm) if face_cm is not None else (dd > -clear and dd > d0[k] + 0.5):
                     return f"passes within {max(0.0, -dd):.0f} cm of obstacle {k} at ({x:.0f}, {y:.0f})"
         return None
 
@@ -210,6 +239,17 @@ class Nav:
                         best = (dist, step)
             if best:
                 return best[1], None
+        # at a block face (every stuck experiment ends at one) any turn creeps toward the block: allow the turn toward the
+        # target whose creep keeps the centre face_clear_cm off the block itself -- the stepper climbs these blocks; a foot
+        # brushing the face in a turn is not a safety event (2026-11-27: the hold's back-off did not move the body back)
+        fc = self.c.get("face_clear_cm", 4.0)
+        if fc is not None:
+            for full in opts:
+                step = max(-100.0, min(100.0, full))
+                dx, dy = self.turn_creep(th, step)
+                if self.path_clear(p["x_cm"], p["y_cm"], p["x_cm"] + dx, p["y_cm"] + dy, face_cm=fc) is None:
+                    self.out(f"reset:   (a turn at a block face: {step:+.0f} deg, its creep keeps {fc:.0f} cm off the block)")
+                    return step, None
         return None, "; ".join(whys)
 
     def route(self, p: dict, target: dict) -> Optional[list]:
@@ -283,6 +323,20 @@ class Nav:
             flag = "" if q.get("body_safe", True) else "  OUTSIDE THE SAFE FLOOR"
             return q | {"moved_cm": mv, "flag": flag}
 
+        def do_back(p_old, b, why_txt) -> tuple:
+            """Run a back-off of b cm: (new p, None) or (None, return code)."""
+            self.out(f"reset: step {steps + 1}: back off {b:.0f} cm ({why_txt})")
+            if self.stop_requested():
+                self.out("reset: STOP -- asked to stop"); return None, 5
+            r = self.back(b)
+            q = after(p_old, r, "back")
+            if q is None:
+                return None, 3
+            self.out(f"reset:   {r['why']} | at ({q['x_cm']:.0f}, {q['y_cm']:.0f}), moved {q['moved_cm']:.0f} cm, heading {th:.0f}{q['flag']}")
+            if q["flag"] or q["moved_cm"] < 2.0:
+                self.out("reset: STOP -- outside the safe floor" if q["flag"] else "reset: STOP -- the back-off did not move the robot"); return None, 6
+            return q, None
+
         if th is None:   # no heading yet: a short probe leg and the camera's direction of travel
             if dry:
                 self.out("reset: (dry) would probe 10 cm to learn the heading"); return 0
@@ -311,9 +365,29 @@ class Nav:
                 if abs(fd) > turn_tol_deg:
                     cx, cy = self.turn_creep(b0, max(-100.0, min(100.0, fd)))
                     aim["x_cm"], aim["y_cm"] = target["x_cm"] - cx, target["y_cm"] - cy
+            # the mark straight behind and near: back onto it (two half turns would cost ~80 s and ~15 cm of creep)
+            tdx, tdy = target["x_cm"] - p["x_cm"], target["y_cm"] - p["y_cm"]; td = math.hypot(tdx, tdy)
+            if self.c.get("back_off", False) and tol_cm < td <= 15.0 and abs(wrap(math.degrees(math.atan2(tdy, tdx)) - th)) > 150.0 \
+                    and self.path_clear(p["x_cm"], p["y_cm"], target["x_cm"], target["y_cm"]) is None:
+                if dry:
+                    self.out(f"reset: (dry) step {steps + 1}: back off {td:.0f} cm onto the mark"); p = p | {"x_cm": target["x_cm"], "y_cm": target["y_cm"]}; steps += 1; continue
+                q, rc = do_back(p, td, "the mark is behind"); steps += 1
+                if q is None:
+                    return rc
+                p = q
+                continue
             dx, dy = aim["x_cm"] - p["x_cm"], aim["y_cm"] - p["y_cm"]; d = math.hypot(dx, dy)
             if d <= tol_cm:
-                break
+                # the aim assumed a walk there facing the mark and the final turn from that bearing; arrived only if the
+                # turn the robot will really make, from its real heading, also ends on the mark (2026-11-27: a robot
+                # 10 cm past the mark and facing away "arrived" at an aim the 180-degree turn's creep had moved onto it)
+                if target.get("heading_deg") is None:
+                    break
+                fd_real = wrap(target["heading_deg"] - th)
+                cx, cy = self.turn_creep(th, max(-100.0, min(100.0, fd_real))) if abs(fd_real) > turn_tol_deg else (0.0, 0.0)
+                if math.hypot(p["x_cm"] + cx - target["x_cm"], p["y_cm"] + cy - target["y_cm"]) <= tol_cm:
+                    break
+                aim = dict(target); dx, dy = aim["x_cm"] - p["x_cm"], aim["y_cm"] - p["y_cm"]; d = math.hypot(dx, dy)
             bearing = math.degrees(math.atan2(dy, dx)); delta = wrap(bearing - th)
             # far from the target a rough heading will do: the leg is checked along the heading it really has and the next
             # step re-aims from the camera, while every turn costs ~40 s and ~15 cm of creep (small ones half unwind)
@@ -322,7 +396,17 @@ class Nav:
                 full = delta
                 delta, why = self.pick_turn(p, th, full, aim)   # past ~100 deg the stepper's target is ambiguous: two turns
                 if delta is None:
-                    self.out(f"reset: STOP -- no safe turn toward the target: {why}"); return 7
+                    b = self.back_off(p, th) if self.c.get("back_off", False) else None
+                    if b is None:
+                        self.out(f"reset: STOP -- no safe turn toward the target: {why}"); return 7
+                    if dry:
+                        self.out(f"reset: (dry) step {steps + 1}: back off {b:.0f} cm"); steps += 1
+                        p = p | {"x_cm": p["x_cm"] - b * math.cos(math.radians(th)), "y_cm": p["y_cm"] - b * math.sin(math.radians(th))}; continue
+                    q, rc = do_back(p, b, f"no safe turn here: {why}"); steps += 1
+                    if q is None:
+                        return rc
+                    p = q
+                    continue
                 if dry:
                     self.out(f"reset: (dry) step {steps + 1}: turn {delta:+.0f} deg"); th = wrap(th + delta); steps += 1; continue
                 self.out(f"reset: step {steps + 1}: turn {delta:+.0f} deg toward the target ({d:.0f} cm away)")
@@ -359,15 +443,25 @@ class Nav:
         else:
             self.out(f"reset: STOP -- {max_steps} steps spent, {math.hypot(target['x_cm'] - p['x_cm'], target['y_cm'] - p['y_cm']):.0f} cm from the target"); return 8
         if target.get("heading_deg") is not None:
-            delta = wrap(target["heading_deg"] - th)
-            if abs(delta) > turn_tol_deg and not dry:
+            # the final turn, and up to two corrections: a turn can stop short (2026-11-27: +100 asked, 84 got, DONE 20 deg off)
+            for attempt in range(3):
+                delta = wrap(target["heading_deg"] - th)
+                if abs(delta) <= turn_tol_deg or dry:
+                    break
                 step, why = self.pick_turn(p, th, delta)
+                b = self.back_off(p, th) if step is None and self.c.get("back_off", False) else None
+                if b is not None:
+                    q, rc = do_back(p, b, f"no safe final turn here: {why}"); steps += 1
+                    if q is None:
+                        return rc
+                    p = q
+                    continue
                 if step is None:
                     self.out(f"reset: STOP -- at the start but no safe final turn ({why})"); return 9
-                self.out(f"reset: final turn {step:+.0f} deg to the start heading")
+                self.out(f"reset: final turn {step:+.0f} deg to the start heading" + (f" (correction {attempt})" if attempt else ""))
                 if self.stop_requested():
                     self.out("reset: STOP -- asked to stop"); return 5
-                r = self.turn(step)
+                r = self.turn(step); steps += 1
                 q = after(p, r, "turn")
                 if q is None:
                     return 3

@@ -213,6 +213,9 @@ TEST(PoseSequencer, TheHoldKeepsACrawlInPlaceWhereItStarted_AndZeroIsTheSearchAs
     Fix g; g.m.on_param_change("hold_w", ogma::ParamValue{-1.0});
     EXPECT_NEAR(std::get<double>(g.m.current_params().at("hold_w")), 0.0, 1e-12) << "clamped at 0";
     EXPECT_NEAR(std::get<double>(Fix().m.current_params().at("hold_w")), 0.0, 1e-12) << "default off";
+    g.m.on_param_change("hold_back_m", ogma::ParamValue{-0.1});
+    EXPECT_NEAR(std::get<double>(g.m.current_params().at("hold_back_m")), 0.0, 1e-12) << "the back-off clamped at 0";
+    EXPECT_NEAR(std::get<double>(Fix().m.current_params().at("hold_back_m")), 0.0, 1e-12) << "the back-off default off";
 }
 
 TEST(PoseSequencer, ThePoseSearchCrawlsOnFlatGround_EveryLegStepsAndEveryPlanIsFeasible) {

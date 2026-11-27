@@ -72,3 +72,13 @@ Never start an experiment, a reset, a stand or a stow yourself, and never type a
 When the walk ends (or you stop it), reply with: how it ended (the navigator's last line), how many looks you took,
 anything you stopped for (with the image path), and anything that looked odd but did not need a stop. Keep it short.
 Give up and report after 15 minutes even if the walk has not ended.
+
+## Watching an experiment instead of a reset walk
+
+The same looks and the same stops, with three changes:
+
+- The robot walks forward (down the image) and is **meant to climb** the two blocks: a foot on a block's top, the body
+  tilting over a block edge, and long pauses against a block face are all normal. Rule 6 does not apply.
+- There is no navigator in this phase: ignore rule 8, and stop with `exp abort "<what you saw>"` alone.
+- The experiment has ended when `lines` says `mission: robot open` or `mission: robot idle between steps` on two looks in
+  a row, after you have seen `robot running`. Stop looking and report.

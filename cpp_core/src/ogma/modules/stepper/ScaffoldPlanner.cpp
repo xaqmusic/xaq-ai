@@ -215,8 +215,8 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
     const int nland = int(std::floor(plan_land_m_ / plan_cell_m_ + 1e-9));
     const bool hold_on = hold_w_ > 0.0 && ex_.advance_m_ <= 0.0;   // the hold: only while no advance is commanded
     if (hold_on) {
-        if (!hold_set_) { hold_hx_ = ex_.px_; hold_hy_ = ex_.py_; hold_set_ = true; }
         const double yaw = in_.have_odom_in_ ? in_.odom_in_[2] : 0.0, cy = std::cos(yaw), sy = std::sin(yaw);
+        if (!hold_set_) { hold_hx_ = ex_.px_ - hold_back_m_ * cy; hold_hy_ = ex_.py_ - hold_back_m_ * sy; hold_set_ = true; }   // the home, hold_back_m behind the body
         const double wx = ex_.px_ - hold_hx_, wy = ex_.py_ - hold_hy_;   // the drift, world -> body (the odometry's own map inverted)
         hold_ez_ = wx * cy + wy * sy; hold_ex_ = -wx * sy + wy * cy;
     } else hold_set_ = false;

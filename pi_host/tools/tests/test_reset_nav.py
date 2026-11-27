@@ -91,3 +91,33 @@ def test_the_keep_out_gets_a_wider_berth_than_the_safe_floor(calib):
     n = R.Nav(None, 0, 0, out=lambda m: None, calib=calib); n.c["keep_out_r_cm"] = 14.0
     assert n.path_clear(30, 6, 45, 6) is None       # along the strip from inside the berth: never closer, allowed
     assert "keep-out" in n.path_clear(30, 10, 30, 4) # toward it: refused
+
+
+def test_back_off_leaves_an_obstacle_clearance_straight_back_and_sends_the_hold_home_behind(calib, monkeypatch):
+    n = R.Nav(None, 0, 0, out=lambda m: None, calib=calib)
+    n.st = {"odom_scale": 1.0}; n.c["back_off"] = True
+    # the obstacle spans x 20..40, y 20..30 cm; a robot at (30, 14) facing +y (90) is 6 cm from its face, inside 10 cm
+    b = n.back_off({"x_cm": 30.0, "y_cm": 14.0}, 90.0)
+    assert b == pytest.approx(6.0, abs=0.01)          # 10 - 6 + 2 cm margin
+    assert n.back_off({"x_cm": 30.0, "y_cm": 5.0}, 90.0) is None   # already clear: no back-off
+    assert n.back_off({"x_cm": 30.0, "y_cm": 14.0}, 0.0) is not None   # facing +x: straight back is -x, along the face, never closer
+    sent = {}
+    monkeypatch.setattr(n, "run", lambda spec, hyp, timeout_s=300.0: sent.update(spec=spec) or {"why": "arrived", "arrived": True})
+    n.back(6.0)
+    pr = {p[1]: p[2] for p in sent["spec"]["params"]}
+    assert pr["hold_back_m"] == pytest.approx(0.06) and pr["heading_offset"] == 0.0 and pr["hold_w"] > 0
+    assert sent["spec"]["until"]["odom_m"] == pytest.approx(0.042)
+
+
+def test_at_a_block_face_a_turn_is_allowed_if_its_creep_keeps_the_centre_off_the_block(calib):
+    n = R.Nav(None, 0, 0, out=lambda m: None, calib=calib)
+    n.st = {"creep_cm": 3.0, "creep_cm_per_deg": 0.042}
+    p = {"x_cm": 30.0, "y_cm": 11.0}   # 9 cm above the block's top face (y 20), facing it (+y = 90)
+    n.c["face_clear_cm"] = None
+    step, why = n.pick_turn(p, 90.0, 180.0, aim={"x_cm": 30.0, "y_cm": 0.0})
+    assert step is None and "obstacle" in why      # every turn's creep heads toward the block: refused as before
+    n.c["face_clear_cm"] = 4.0
+    step, why = n.pick_turn(p, 90.0, 180.0, aim={"x_cm": 30.0, "y_cm": 0.0})
+    assert step is not None and abs(step) == 100.0  # the turn toward the target, its creep ending > 4 cm from the block
+    n.c["face_clear_cm"] = 6.5
+    assert n.pick_turn(p, 90.0, 180.0, aim={"x_cm": 30.0, "y_cm": 0.0})[0] is None   # a floor the creep would cross
