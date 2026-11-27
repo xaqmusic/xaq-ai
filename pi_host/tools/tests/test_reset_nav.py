@@ -131,3 +131,20 @@ def test_a_robot_on_a_block_walks_forward_off_it(calib):
     ln = n.off_block({"x_cm": 30.0, "y_cm": 24.0}, 90.0)
     assert ln == 20.0                                   # it must end clear_cm (10) past the block's far edge (y 30): y 44
     assert n.off_block({"x_cm": 30.0, "y_cm": 10.0}, 90.0) is None   # not on a block
+
+
+def test_over_a_block_the_steps_waive_the_stepper_belly_floor(calib, monkeypatch):
+    # 2026-11-27: the stepper engages only on a belly clearance of 45 mm; over a block the belly rangefinder reads the block,
+    # so two resets from block 3's end never had the legs (engage_timeout). Over a block the run sends engage_min_belly_m 0.
+    n = R.Nav(None, 0, 0, out=lambda m: None, calib=calib)
+    assert n.over_block({"x_cm": 30.0, "y_cm": 25.0})       # inside the obstacle (x 20..40, y 20..30)
+    assert n.over_block({"x_cm": 30.0, "y_cm": 34.0})       # 4 cm off its edge: the centre's error covers it
+    assert not n.over_block({"x_cm": 30.0, "y_cm": 40.0})   # 10 cm off: the belly sees the floor
+    sent = []
+    n.ask = lambda msg, port, timeout_ms=0: (sent.append(msg), None)[1]
+    for at, waived in (((30.0, 25.0), True), ((0.0, 50.0), False)):
+        monkeypatch.setattr(n, "where", lambda settle_s=1.0, at=at: {"ok": True, "x_cm": at[0], "y_cm": at[1]})
+        sent.clear(); n.run({"params": [["pose_sequencer", "escape", 1.0]]}, "t")
+        ps = sent[0]["spec"]["params"]
+        assert (["pose_sequencer", "engage_min_belly_m", 0.0] in ps) == waived
+        assert ["pose_sequencer", "escape", 1.0] in ps

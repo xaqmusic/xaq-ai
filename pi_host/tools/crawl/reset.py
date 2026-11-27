@@ -101,6 +101,13 @@ class Nav:
 
     # -- one experiment --------------------------------------------------------------------------------------------------
     def run(self, spec: dict, hyp: str, timeout_s: float = 300.0) -> dict:
+        loc = self.where(settle_s=0.0)
+        if loc.get("ok") and self.over_block(loc):
+            # the stepper engages only when the belly reads standing clearance (engage_min_belly_m 45 mm); over a block the
+            # belly rangefinder reads the block, so it never took the legs and every step stalled (2026-11-27: two resets
+            # from block 3's end, engage_timeout). Over a block the camera vouches for the stance instead.
+            spec = dict(spec); spec["params"] = [q for q in spec.get("params", []) if q[1] != "engage_min_belly_m"] + [["pose_sequencer", "engage_min_belly_m", 0.0]]
+            spec["note"] = spec.get("note", "") + " (over a block: the belly floor waived)"
         rep = self.ask({"verb": "run", "spec": spec, "hypothesis": hyp}, self.mport, timeout_ms=8000)
         if not rep or not rep.get("ok"):
             return {"why": f"not sent: {rep.get('error') if rep else 'no mission answering'}", "arrived": False}
@@ -176,6 +183,15 @@ class Nav:
         b = min(12.0, worst + 2.0)
         ex, ey = p["x_cm"] - b * math.cos(math.radians(th)), p["y_cm"] - b * math.sin(math.radians(th))
         return b if self.path_clear(p["x_cm"], p["y_cm"], ex, ey) is None else None
+
+    def over_block(self, p: dict, near_cm: float = 6.0) -> bool:
+        """The robot's centre over a block or within near_cm of one (the belly rangefinder sits under the centre)."""
+        cv2, np = L._cv()
+        for poly in self.c.get("obstacles_px", []):
+            o = np.float32([L.px_to_cm(self.c, *q) for q in poly]).reshape(-1, 1, 2)
+            if cv2.pointPolygonTest(o, (float(p["x_cm"]), float(p["y_cm"])), True) > -near_cm:
+                return True
+        return False
 
     def off_block(self, p: dict, th: float) -> Optional[float]:
         """A robot standing on a block (its centre inside an obstacle): the forward leg that walks it off -- the way the
@@ -405,8 +421,9 @@ class Nav:
                     return 3
                 p = q
                 self.out(f"reset:   {r['why']} | at ({p['x_cm']:.0f}, {p['y_cm']:.0f}), moved {p['moved_cm']:.0f} cm, heading {th:.0f}{p['flag']}")
-                if not r["arrived"] or p["flag"]:
-                    self.out("reset: STOP -- the leg did not arrive" if not r["arrived"] else "reset: STOP -- outside the safe floor"); return 6
+                if not r["arrived"] or p["flag"] or p["moved_cm"] < 0.3 * ob:
+                    self.out("reset: STOP -- outside the safe floor" if p["flag"] else "reset: STOP -- the leg did not arrive" if not r["arrived"]
+                             else f"reset: STOP -- the leg did not move the robot ({p['moved_cm']:.0f} cm of {ob:.0f})"); return 6
                 self.out("reset: off the block: choosing the route again from here"); return 10
             aim = dict(target)
             if target.get("heading_deg") is not None and not target.get("plain"):
