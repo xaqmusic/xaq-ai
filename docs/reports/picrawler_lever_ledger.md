@@ -11947,3 +11947,45 @@ middle of an experiment, not its start-up and stand. Consequence for the navigat
 
 **The first walking leg** (loop1b e05, `walk_leg_flat`: walking defaults, `until` odometry 0.20 m): arrived in 40 s,
 16 landings, 0.26 A mean. The camera saw ~16 cm: the odometry over-reads by ~1.25× on this floor (a scale of 0.81).
+
+**The reset navigator on the robot, and a Haiku monitor watching it (2026-11-27, 02:10–03:10).** Bench power, the
+operator present for placements and markers. Mission `mission_20261127_025150_loop3` (and `…021801_loop2`), tap
+`live_20261127_024300_loop2`. Laptop-side only (`crawl/locate.py`, `crawl/reset.py`, `crawl look`, `MONITOR.md`).
+
+- *A whole reset, unaided:* from the top-left of the floor the navigator walked the robot back to the start mark in three
+  steps (a 37 cm leg along the top lane, a +66° turn, the final +19° turn) and ended 10 cm from the mark facing 87°
+  (`WORKING`, n = 1). Earlier walks that night ended by the navigator's own refusals or a monitor's stop; every one of
+  those stops was safe and each pointed at a defect fixed before the next walk (below).
+- *The monitor:* Haiku, briefed only by `MONITOR.md`, watched seven walks (4–12 looks each, a look every ~15 s, 65–210 s
+  of wall time, ~75–95 k tokens a walk). It stopped three walks: one false alarm on a safe-floor line drawn too tight
+  (mine), one correct stop (the body reaching the keep-out margin), one on the robot's top projected over the red line
+  (understandable from the image; the footprint circle now carries the rule). It never stopped for normal things (the
+  start-up crouch, sway, a foot touching a block's side) and it refused to match a STOP to a walk that had printed no
+  START. Its reports named real defects: a heading misread, the stale-log confusion, the abort race. `WORKING` as a
+  monitor for this task; Sonnet not needed yet.
+- *The abort race:* a monitor needs ~10 s from a frame to an action and a turn step lasts 10–25 s, so its aborts reached
+  the robot during the step's closing stand and did nothing, while the navigator had already sent the next step. Fixed:
+  the navigator pauses 3 s and re-reads the stop flag before every step, and the brief writes the stop flag first.
+- *Turning in place walks forward:* every turn moved the robot 10–19 cm along the middle of its sweep (camera, 6 turns).
+  In the simulator the stepper walks at 0.76 cm/s with `advance_m` 0 against 0.88 cm/s at the default 0.015 (one seed,
+  35 s, its own odometry agreeing), and still 0.7 cm/s with the pose search off (`plan` 0): the wave order itself
+  propagates the body. `plan_adv_w` 0 (the ledger's next suspect): turn drift 14.5 → 9.8 cm, n = 6, within the seed
+  spread and the walk after arrival unchanged — `NULL` for the creep. *Re-use context:* a landing cost toward neutral
+  when the advance is 0 is the lever to build; until then the navigator predicts the creep (learned from the camera, ~6 cm
+  + 0.18 cm/deg along the sweep's mid heading), refuses turns whose creep reaches an obstacle or the keep-out, searches
+  other turn sizes, and aims short of the mark so the final turn carries the robot onto it.
+- *A small turn unwinds:* +15° and +20° turns arrived by the readback and came out at −3° and −5° by the camera (pure
+  twist of the planted toes, undone by the stand). A 12 s hold at the target (the steps in place re-centre the feet)
+  kept +26° of a +26° turn; 6 s is the spec's value now. The hold costs creep.
+- *Perspective, twice:* the robot's centroid stands ~6 cm up, so projecting it onto the floor put the robot up to ~8 cm
+  farther from the camera, toward block 2; and the image box's top at the back of the arena is the robot's top, which
+  crossed the safe-floor line while the feet were clear. Fixed: the camera's pose from the sheet's corners (f ≈ 1250 px,
+  ~116 cm up; 1.7 px reprojection), positions at body height, one floor-based body test (8 cm radius on the green line,
+  a 14 cm berth for the keep-out, moves inside the berth allowed only if they never get closer).
+- *Markers:* a blue bar along the body with a pink arrow at its front end (operator, second form; the first, an upright
+  blue disc, read only facing the camera). Heading = the bar's long axis on the floor at 12 cm, the arrow choosing the
+  front: start 89–92° (operator: exactly forward), ±2° frame to frame, agreeing with the stepper's turns.
+- *Smaller:* the room around the arena changes (a drawer read as the robot: the search is masked to the arena); the room's
+  light drifts (a slow, large-scale difference removed before thresholding); the sheet had moved ~4–10 px and the camera
+  ~4.5 px since calibration (corners re-fitted); the odometry scale 0.81 had been learned on the parallaxed positions
+  (1.00 now).

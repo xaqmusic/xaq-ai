@@ -48,8 +48,12 @@ class Nav:
     def __init__(self, ask, mission_port: int, query_port: int, out=print, calib: Optional[Path] = None):
         self.ask, self.mport, self.qport = ask, mission_port, query_port
 
+        self.log_file = True   # a dry run keeps out of nav.log (a monitor reads its latest START)
+
         def say(m: str):
             out(m)
+            if not self.log_file:
+                return
             try:
                 with LOG.open("a") as f:
                     f.write(time.strftime("%H:%M:%S ") + m + "\n")
@@ -60,11 +64,16 @@ class Nav:
         self.st = load_state()
 
     # -- the instruments -------------------------------------------------------------------------------------------------
-    def frame(self, max_age_s: float = 1.5) -> Optional[str]:
-        rep = self.ask({"verb": "zone"}, self.qport, timeout_ms=2000)
-        if not rep or not rep.get("ok") or rep.get("age_s", 99) > max_age_s:
-            return None
-        return rep["path"]
+    def frame(self, max_age_s: float = 1.5, wait_s: float = 6.0) -> Optional[str]:
+        """The latest zone frame, retried for wait_s: the camera stalls for a second now and then (2026-11-27)."""
+        t_end = time.time() + wait_s
+        while True:
+            rep = self.ask({"verb": "zone"}, self.qport, timeout_ms=2000)
+            if rep and rep.get("ok") and rep.get("age_s", 99) <= max_age_s:
+                return rep["path"]
+            if time.time() >= t_end:
+                return None
+            time.sleep(0.5)
 
     def where(self, settle_s: float = 1.0) -> dict:
         time.sleep(settle_s)   # the body comes to rest after the stand
@@ -79,11 +88,14 @@ class Nav:
         return loc
 
     def cam_heading(self, loc: dict) -> Optional[float]:
-        """The markers' heading when both were seen a plausible distance apart (they sit ~8-12 cm apart on the body)."""
+        """The markers' heading when trustworthy: the bar's axis with its arrow (2026-11-27 markers), or two patches seen a
+        plausible distance apart; never the rough tail -> centroid fallback."""
         mk = loc.get("markers") or {}
-        if loc.get("heading_deg") is None or not (4.0 <= mk.get("sep_cm", 0.0) <= 25.0):
+        if loc.get("heading_deg") is None:
             return None
-        return float(loc["heading_deg"])
+        if mk.get("src") == "bar axis" or 4.0 <= mk.get("sep_cm", 0.0) <= 25.0 and mk.get("src") == "nose":
+            return float(loc["heading_deg"])
+        return None
 
     # -- one experiment --------------------------------------------------------------------------------------------------
     def run(self, spec: dict, hyp: str, timeout_s: float = 300.0) -> dict:
@@ -111,6 +123,12 @@ class Nav:
     def _spec(self, name: str) -> dict:
         return json.loads((SPECS / name).read_text())
 
+    def stop_requested(self, gap_s: float = 3.0) -> bool:
+        """Before each step: a pause for a watching monitor (it takes ~10 s from a frame to an action) and a fresh look at
+        the stop flag. 2026-11-27: a monitor's stop landed 4 s after the next step had already been sent."""
+        time.sleep(gap_s)
+        return STOP_FLAG.exists()
+
     def turn(self, delta_deg: float) -> dict:
         """A turn in place by delta (clockwise from above = right = positive)."""
         sp = self._spec("turn_right_90_flat.json")
@@ -135,32 +153,70 @@ class Nav:
         cv2, np = L._cv()
         obs = [np.float32([L.px_to_cm(self.c, *q) for q in poly]).reshape(-1, 1, 2) for poly in self.c.get("obstacles_px", [])]
         n = max(2, int(math.hypot(x1 - x0, y1 - y0) / 2.0) + 1)
+        clear = self.c.get("clear_cm", 13.0)
+        # a robot already inside an obstacle's clearance may still move, as long as it never gets closer than it is
+        d0 = [cv2.pointPolygonTest(o, (float(x0), float(y0)), True) for o in obs]
+        ko0 = L.keep_out_dist_cm(self.c, x0, y0)
         for i in range(n + 1):
             x, y = x0 + (x1 - x0) * i / n, y0 + (y1 - y0) * i / n
-            if not self.safe_cm(x, y):
+            if not self.safe_cm(x, y) and (i > 0 or self.safe_cm(x1, y1) is False):
                 return f"leaves the safe floor at ({x:.0f}, {y:.0f})"
+            ko = L.keep_out_dist_cm(self.c, x, y)
+            if ko < self.c.get("keep_out_r_cm", 14.0) and ko < ko0 - 0.5:   # the bar overhead: a wide berth, never closer
+                return f"comes within {max(0.0, ko):.0f} cm of the keep-out at ({x:.0f}, {y:.0f})"
             for k, o in enumerate(obs):
                 dd = cv2.pointPolygonTest(o, (float(x), float(y)), True)   # + inside, - outside (cm)
-                if dd > -self.c.get("clear_cm", 13.0):
+                if dd > -clear and dd > d0[k] + 0.5:
                     return f"passes within {max(0.0, -dd):.0f} cm of obstacle {k} at ({x:.0f}, {y:.0f})"
         return None
 
     def safe_cm(self, x: float, y: float) -> bool:
-        px = L.cm_to_px(self.c, x, y)
-        if self.c.get("safe_px") and not L.inside_px(self.c["safe_px"], *px):
-            return False
-        return not any(L.inside_px(k, *px) for k in self.c.get("keep_out_px", []))
+        return L.body_safe(self.c, x, y)
+
+    def turn_creep(self, th: float, delta: float) -> tuple:
+        """Where a turn in place is expected to leave the robot: the stepper creeps forward while it turns and holds
+        (2026-11-27 robot: ~10-19 cm a turn), along roughly the sweep's mid heading. (dx, dy) cm, learned from the camera."""
+        k = self.st.get("creep_cm_per_deg", 0.15); c0 = self.st.get("creep_cm", 6.0)
+        d = c0 + k * abs(delta); mid = math.radians(th + delta / 2.0)
+        return d * math.cos(mid), d * math.sin(mid)
+
+    def pick_turn(self, p: dict, th: float, delta: float, aim: Optional[dict] = None) -> tuple:
+        """The turn to make toward delta: the short way unless its creep leaves the safe floor or nears an obstacle, then the
+        long way round; (delta_to_send, None) or (None, why)."""
+        opts = [delta] + ([delta - math.copysign(360.0, delta)] if abs(delta) > 60.0 else [])
+        whys = []
+        for full in opts:
+            step = max(-100.0, min(100.0, full))
+            dx, dy = self.turn_creep(th, step)
+            why = self.path_clear(p["x_cm"], p["y_cm"], p["x_cm"] + dx, p["y_cm"] + dy)
+            if why is None:
+                return step, None
+            whys.append(f"{step:+.0f} deg: creep to ({p['x_cm'] + dx:.0f}, {p['y_cm'] + dy:.0f}) {why}")
+        if aim is not None:
+            # neither way toward the target is safe: any turn whose creep ends clear, the one ending nearest the target
+            # (the next step re-plans from wherever it lands)
+            best = None
+            for step in (-100.0, -75.0, -50.0, -30.0, 30.0, 50.0, 75.0, 100.0):
+                dx, dy = self.turn_creep(th, step); ex, ey = p["x_cm"] + dx, p["y_cm"] + dy
+                if self.path_clear(p["x_cm"], p["y_cm"], ex, ey) is None:
+                    dist = math.hypot(aim["x_cm"] - ex, aim["y_cm"] - ey)
+                    if best is None or dist < best[0]:
+                        best = (dist, step)
+            if best:
+                return best[1], None
+        return None, "; ".join(whys)
 
     def go(self, target: dict, heading: Optional[float], tol_cm: float = 8.0, leg_max_cm: float = 25.0,
            max_steps: int = 12, turn_tol_deg: float = 12.0, dry: bool = False) -> int:
         STOP_FLAG.unlink(missing_ok=True)
         p = self.where(settle_s=0.0)
-        if not p.get("ok"):
+        if not p.get("ok"):   # a START line first all the same: a monitor matches each STOP to the walk it ends
+            self.out(f"reset: START toward ({target['x_cm']:.0f}, {target['y_cm']:.0f})")
             self.out(f"reset: STOP -- robot not found: {p.get('why')}")
             return 3
         th = heading if heading is not None else (self.cam_heading(p) if self.cam_heading(p) is not None else self.st.get("heading_deg"))
         path = [[p["x_cm"], p["y_cm"]]]
-        self.out(f"reset: at ({p['x_cm']:.0f}, {p['y_cm']:.0f}) cm, heading {('%.0f' % th) if th is not None else 'unknown'}; "
+        self.out(f"reset: START at ({p['x_cm']:.0f}, {p['y_cm']:.0f}) cm, heading {('%.0f' % th) if th is not None else 'unknown'}; "
                  f"target ({target['x_cm']:.0f}, {target['y_cm']:.0f})" + (f" facing {target['heading_deg']:.0f}" if target.get('heading_deg') is not None else ""))
         steps = 0
 
@@ -176,6 +232,11 @@ class Nav:
                 th = ch
             elif kind == "leg" and mv >= 6.0:   # no markers: the camera's direction of travel is the heading
                 th = math.degrees(math.atan2(q["y_cm"] - p_old["y_cm"], q["x_cm"] - p_old["x_cm"]))
+            if kind == "turn" and isinstance(r.get("achieved_deg"), (int, float)):   # the creep a turn cost, for the next prediction
+                c_obs = max(0.0, mv - self.st.get("creep_cm", 6.0)) / max(20.0, abs(r["achieved_deg"]))
+                self.st["creep_cm_per_deg"] = round(0.5 * self.st.get("creep_cm_per_deg", 0.15) + 0.5 * c_obs, 3)
+                self.st.setdefault("creep_log", []).append([round(r["achieved_deg"], 1), round(mv, 1)])
+                self.st["creep_log"] = self.st["creep_log"][-20:]
             om = r.get("odom_m")
             if kind == "leg" and mv >= 6.0 and isinstance(om, (int, float)) and om > 0.05:   # camera cm per odometry cm
                 s = mv / (om * 100.0)
@@ -183,13 +244,15 @@ class Nav:
             path.append([q["x_cm"], q["y_cm"]])
             self.st.update({"heading_deg": th, "p_cm": [q["x_cm"], q["y_cm"]], "p_px": [q["x_px"], q["y_px"]], "path": path[-50:], "t": time.time()})
             save_state(self.st)
-            flag = "" if q.get("box_in_safe", True) and not q.get("in_keep_out") else "  OUTSIDE THE SAFE FLOOR"
+            flag = "" if q.get("body_safe", True) else "  OUTSIDE THE SAFE FLOOR"
             return q | {"moved_cm": mv, "flag": flag}
 
         if th is None:   # no heading yet: a short probe leg and the camera's direction of travel
             if dry:
                 self.out("reset: (dry) would probe 10 cm to learn the heading"); return 0
             self.out("reset: step 1: probe leg 10 cm to learn the heading")
+            if self.stop_requested():
+                self.out("reset: STOP -- asked to stop"); return 5
             r = self.leg(10.0); steps += 1
             q = after(p, r, "leg")
             if q is None or not r["arrived"] or q["moved_cm"] < 6.0:
@@ -201,15 +264,31 @@ class Nav:
         while steps < max_steps:
             if STOP_FLAG.exists():
                 self.out("reset: STOP -- asked to stop"); return 5
-            dx, dy = target["x_cm"] - p["x_cm"], target["y_cm"] - p["y_cm"]; d = math.hypot(dx, dy)
+            aim = dict(target)
+            if target.get("heading_deg") is not None:
+                # the final turn creeps: aim short of the mark by what it is expected to carry the robot, so the turn
+                # finishes on the mark (the heading on arrival taken as the bearing of the walk there)
+                b0 = math.degrees(math.atan2(target["y_cm"] - p["y_cm"], target["x_cm"] - p["x_cm"]))
+                if math.hypot(target["x_cm"] - p["x_cm"], target["y_cm"] - p["y_cm"]) <= tol_cm:
+                    b0 = th
+                fd = wrap(target["heading_deg"] - b0)
+                if abs(fd) > turn_tol_deg:
+                    cx, cy = self.turn_creep(b0, max(-100.0, min(100.0, fd)))
+                    aim["x_cm"], aim["y_cm"] = target["x_cm"] - cx, target["y_cm"] - cy
+            dx, dy = aim["x_cm"] - p["x_cm"], aim["y_cm"] - p["y_cm"]; d = math.hypot(dx, dy)
             if d <= tol_cm:
                 break
             bearing = math.degrees(math.atan2(dy, dx)); delta = wrap(bearing - th)
             if abs(delta) > turn_tol_deg:
-                delta = max(-100.0, min(100.0, delta))   # past ~100 deg the stepper's target is ambiguous: two turns
+                full = delta
+                delta, why = self.pick_turn(p, th, full, aim)   # past ~100 deg the stepper's target is ambiguous: two turns
+                if delta is None:
+                    self.out(f"reset: STOP -- no safe turn toward the target: {why}"); return 7
                 if dry:
                     self.out(f"reset: (dry) step {steps + 1}: turn {delta:+.0f} deg"); th = wrap(th + delta); steps += 1; continue
                 self.out(f"reset: step {steps + 1}: turn {delta:+.0f} deg toward the target ({d:.0f} cm away)")
+                if self.stop_requested():
+                    self.out("reset: STOP -- asked to stop"); return 5
                 r = self.turn(delta); steps += 1
                 th = wrap(th + r["achieved_deg"])
                 q = after(p, r, "turn")
@@ -228,6 +307,8 @@ class Nav:
             if dry:
                 self.out(f"reset: (dry) step {steps + 1}: leg {ln:.0f} cm"); p = p | {"x_cm": ex, "y_cm": ey}; steps += 1; continue
             self.out(f"reset: step {steps + 1}: leg {ln:.0f} cm (of {d:.0f}) heading {th:.0f}")
+            if self.stop_requested():
+                self.out("reset: STOP -- asked to stop"); return 5
             r = self.leg(ln); steps += 1
             q = after(p, r, "leg")
             if q is None:
@@ -241,10 +322,18 @@ class Nav:
         if target.get("heading_deg") is not None:
             delta = wrap(target["heading_deg"] - th)
             if abs(delta) > turn_tol_deg and not dry:
-                self.out(f"reset: final turn {delta:+.0f} deg to the start heading")
-                r = self.turn(max(-100.0, min(100.0, delta)))
-                th = wrap(th + r["achieved_deg"]); self.st["heading_deg"] = th; save_state(self.st)
-                if not r["arrived"]:
-                    self.out(f"reset: STOP -- the final turn did not arrive ({r['why']})"); return 6
+                step, why = self.pick_turn(p, th, delta)
+                if step is None:
+                    self.out(f"reset: STOP -- at the start but no safe final turn ({why})"); return 9
+                self.out(f"reset: final turn {step:+.0f} deg to the start heading")
+                if self.stop_requested():
+                    self.out("reset: STOP -- asked to stop"); return 5
+                r = self.turn(step)
+                q = after(p, r, "turn")
+                if q is None:
+                    return 3
+                p = q
+                if not r["arrived"] or p["flag"]:
+                    self.out(f"reset: STOP -- the final turn did not arrive ({r['why']})" if not r["arrived"] else "reset: STOP -- outside the safe floor"); return 6
         self.out(f"reset: DONE at ({p['x_cm']:.0f}, {p['y_cm']:.0f}) cm, heading {th:.0f}, {steps} steps")
         return 0

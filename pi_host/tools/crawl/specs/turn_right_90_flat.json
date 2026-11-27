@@ -4,7 +4,7 @@
  "duration_s": 120,
  "until": {
   "heading_deg": 8,
-  "hold_s": 1.5
+  "hold_s": 6
  },
  "scene": "flat floor, clear for 40 cm around the robot; the loop's first corner trial (live harness plan 10.10, stage L1)",
  "abort": [

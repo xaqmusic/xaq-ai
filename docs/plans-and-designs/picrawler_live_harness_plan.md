@@ -860,6 +860,12 @@ question above for the reset walk.
 0.1 rad); a stand unwinds whatever a turn left wound, so heading must come from the camera, not the readback; the
 odometry over-reads ~1.25× on this floor; the planner's landings creep the body ~10 cm toward its new front per turn.
 
-**Next:** markers on the robot (operator), the background's third frame and the start mark (`crawl locate bg …`,
-`crawl locate start --heading 90`), the slack on the robot (`heading_room_rad` 0.1 in the turn spec), then a watched reset
-from the left floor, then the same with a Haiku monitor following MONITOR.md, then Sonnet if Haiku misses things.
+**Done 2026-11-27 (ledger "The reset navigator on the robot, and a Haiku monitor watching it"):** the markers (a bar
+along the body, an arrow at its front), the background and start mark, the camera's pose (positions at body height), the
+creep model, and a whole reset from the top-left of the floor to 10 cm from the mark, watched by a Haiku monitor that
+followed MONITOR.md without a false stop. Sonnet has not been needed.
+
+**Next:** a reset from the far side of the blocks (the bottom of the floor: the route round block 3 and up a side lane,
+waypoints from the calibration rather than by hand); the start's tolerance (10 cm today) once the creep model has a few
+more turns; the landing cost toward neutral in the stepper (a turn that does not walk), which would retire most of the
+creep model; then the reset in a mission's loop: an experiment, the reset, the next experiment, a monitor throughout.

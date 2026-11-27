@@ -294,7 +294,11 @@ def nav_cmd(cmd: str, rest: list) -> int:
     from . import reset as R
 
     def latest_frame():
-        rep = ask({"verb": "zone"}, QUERY_PORT, timeout_ms=2000)
+        for _ in range(12):   # the camera stalls for a second now and then: retry ~6 s
+            rep = ask({"verb": "zone"}, QUERY_PORT, timeout_ms=2000)
+            if rep and rep.get("ok"):
+                break
+            time.sleep(0.5)
         if not rep or not rep.get("ok"):
             print("crawl: no zone frame (start `crawl tap` with the zone camera)", file=sys.stderr)
             sys.exit(2)
@@ -330,8 +334,11 @@ def nav_cmd(cmd: str, rest: list) -> int:
         tgt = c.get("start")
         lines = []
         if loc.get("ok"):
-            lines.append(f"robot ({loc['x_cm']:.0f}, {loc['y_cm']:.0f}) cm, heading {('%.0f' % st['heading_deg']) if st.get('heading_deg') is not None else '?'}"
-                         + ("" if loc.get("box_in_safe", True) and not loc.get("in_keep_out") else "  OUTSIDE SAFE FLOOR"))
+            hd = loc.get("heading_deg") if loc.get("heading_deg") is not None else st.get("heading_deg")
+            lines.append(f"robot ({loc['x_cm']:.0f}, {loc['y_cm']:.0f}) cm, heading {('%.0f' % hd) if hd is not None else '?'}"
+                         + (" (markers)" if loc.get("heading_deg") is not None else " (navigator's estimate)" if hd is not None else "")
+                         + ("" if loc.get("body_safe", True) else "  OUTSIDE SAFE FLOOR")
+                         + (f"  (near the keep-out: {loc['keep_out_cm']:.0f} cm)" if loc.get("body_safe", True) and (loc.get("keep_out_cm") or 99) < c.get("keep_out_r_cm", 14.0) else ""))
             if tgt:
                 lines.append(f"start ({tgt['x_cm']:.0f}, {tgt['y_cm']:.0f}): {math.hypot(tgt['x_cm'] - loc['x_cm'], tgt['y_cm'] - loc['y_cm']):.0f} cm away")
         else:
@@ -343,10 +350,18 @@ def nav_cmd(cmd: str, rest: list) -> int:
         ms = ask({"verb": "status"}, MISSION_PORT, timeout_ms=1500)
         if ms:
             cur = ms.get("current") or {}
-            lines.append(f"mission: robot {ms.get('robot')}" + (f", {cur.get('id')} running" if cur.get("running") else ""))
+            rs = {"closed": "idle between steps"}.get(ms.get("robot"), ms.get("robot"))
+            lines.append(f"mission: robot {rs}" + (f", step {cur.get('id')} running" if cur.get("running") else ""))
         out = a.out or str(Path(f).with_name("look_" + Path(f).name))
-        L.annotate(f, out, c, loc, st.get("heading_deg"), tgt, st.get("path"), "\n".join(lines))
-        print(json.dumps({"image": out, "lines": lines, "navigator": tail, "loc": {k: loc.get(k) for k in ("ok", "x_cm", "y_cm", "in_safe", "box_in_safe", "in_keep_out", "why")}}, indent=1)); return 0
+        L.annotate(f, out, c, loc, loc.get("heading_deg") if loc.get("heading_deg") is not None else st.get("heading_deg"), tgt, st.get("path"), "\n".join(lines))
+        zoom = None
+        if loc.get("ok"):   # the robot close up: a monitor cannot crop images itself
+            import cv2
+            im = cv2.imread(out); x0, y0, w, h = loc["box_px"]; pad = 40
+            crop = im[max(0, y0 - pad):y0 + h + pad, max(0, x0 - pad):x0 + w + pad]
+            zoom = str(Path(out).with_name("zoom_" + Path(out).name))
+            cv2.imwrite(zoom, cv2.resize(crop, None, fx=2.5, fy=2.5, interpolation=cv2.INTER_CUBIC))
+        print(json.dumps({"image": out, "zoom": zoom, "lines": lines, "navigator": tail, "loc": {k: loc.get(k) for k in ("ok", "x_cm", "y_cm", "body_safe", "keep_out_cm", "why")}}, indent=1)); return 0
 
     # reset
     nav = R.Nav(ask, MISSION_PORT, QUERY_PORT, out=lambda m: print(m, flush=True))
@@ -363,12 +378,14 @@ def nav_cmd(cmd: str, rest: list) -> int:
     ap = argparse.ArgumentParser(prog="crawl reset")
     ap.add_argument("--to", default=None, help="X,Y[,H] in cm (default: the calibration's start mark)")
     ap.add_argument("--via", default=None, help="waypoints X,Y;X,Y visited in order before the target")
+    ap.add_argument("--via-tol", type=float, default=15.0, help="how near a waypoint counts as reached (cm)")
     ap.add_argument("--heading", type=float, default=None, help="the robot's heading now (deg), if the navigator's own is stale")
     ap.add_argument("--tol", type=float, default=8.0)
     ap.add_argument("--leg-max", type=float, default=25.0)
     ap.add_argument("--max-steps", type=int, default=12)
     ap.add_argument("--dry", action="store_true")
     a = ap.parse_args(rest)
+    nav.log_file = not a.dry
     c = L.load_calib()
     if a.to:
         v = [float(x) for x in a.to.split(",")]
@@ -380,7 +397,8 @@ def nav_cmd(cmd: str, rest: list) -> int:
     route = [{"x_cm": float(p.split(",")[0]), "y_cm": float(p.split(",")[1]), "heading_deg": None} for p in a.via.split(";")] if a.via else []
     rc, hd = 0, a.heading
     for wp in route + [tgt]:
-        rc = nav.go(wp, hd, tol_cm=a.tol, leg_max_cm=a.leg_max, max_steps=a.max_steps, dry=a.dry)
+        # a waypoint is only a way past an obstacle: near enough is enough, and every turn costs ~15 cm of creep
+        rc = nav.go(wp, hd, tol_cm=a.tol if wp is tgt else max(a.tol, a.via_tol), leg_max_cm=a.leg_max, max_steps=a.max_steps, dry=a.dry)
         hd = None
         if rc != 0:
             break

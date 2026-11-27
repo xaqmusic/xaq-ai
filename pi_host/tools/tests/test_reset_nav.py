@@ -16,7 +16,7 @@ def calib(tmp_path):
     # a sheet seen square-on: 10 px per cm, its top-left corner at pixel (100, 100)
     c = {"corners_px": [[100, 100], [700, 100], [700, 700], [100, 700]], "sheet_cm": [60.0, 60.0],
          "safe_px": [[0, 0], [1000, 0], [1000, 1000], [0, 1000]], "keep_out_px": [[[0, 0], [1000, 0], [1000, 40], [0, 40]]],
-         "obstacles_px": [[[300, 300], [500, 300], [500, 400], [300, 400]]], "clear_cm": 10.0, "bg": "bg.png",
+         "obstacles_px": [[[300, 300], [500, 300], [500, 400], [300, 400]]], "clear_cm": 10.0, "keep_out_r_cm": 8.0, "bg": "bg.png",
          "markers": {"nose": [[100, 150, 100], [130, 255, 255]], "tail": [[140, 150, 100], [170, 255, 255]]}}
     p = tmp_path / "zone_oh.json"; p.write_text(json.dumps(c))
     return p
@@ -32,9 +32,10 @@ def test_pixels_and_centimetres_round_trip(calib):
 def test_a_leg_is_refused_when_it_passes_an_obstacle_or_leaves_the_safe_floor(calib):
     n = R.Nav(None, 0, 0, out=lambda m: None, calib=calib)
     # the obstacle spans x 20..40, y 20..30 cm
-    assert n.path_clear(0, 0, 0, 50) is None                      # well clear to its left
+    assert n.path_clear(0, 5, 0, 50) is None                      # well clear to its left
+    assert "safe floor" in n.path_clear(0, -3, 0, -3)             # centre 3 cm below the strip: the body (8 cm) is in it
     assert "obstacle" in n.path_clear(0, 25, 50, 25)              # straight through it
-    assert "obstacle" in n.path_clear(12, 0, 12, 50)              # 8 cm from its edge: inside the 10 cm clearance
+    assert "obstacle" in n.path_clear(12, 5, 12, 50)              # 8 cm from its edge: inside the 10 cm clearance
     assert "safe floor" in n.path_clear(0, 0, 0, -10)             # into the keep-out strip (y < -6 cm)
 
 
@@ -64,3 +65,29 @@ def test_markers_give_the_heading_from_tail_to_nose(calib):
     out = L.heading_from_markers(im, c, (250, 150, 100, 200))
     assert out["heading_deg"] == pytest.approx(90.0, abs=2.0)   # tail above the nose: facing +y (toward the camera)
     assert out["sep_cm"] == pytest.approx(10.0, abs=0.5)
+
+
+@pytest.mark.parametrize("front_deg", [90.0, -30.0, 180.0])
+def test_the_bar_along_the_body_gives_the_heading_and_the_arrow_gives_its_front(calib, front_deg):
+    c = L.load_calib(calib)
+    c["markers"] = {"mode": "bar_axis", "bar": [[100, 120, 80], [125, 255, 255]], "arrow": [[140, 120, 80], [170, 255, 255]],
+                    "min_area_px": 30}
+    im = np.full((800, 800, 3), 120, np.uint8)
+    u = (math.cos(math.radians(front_deg)), math.sin(math.radians(front_deg)))   # 10 px per cm, square-on
+    cx, cy = 400, 400
+    cv2.line(im, (int(cx - 50 * u[0]), int(cy - 50 * u[1])), (int(cx + 50 * u[0]), int(cy + 50 * u[1])), (255, 128, 0), 14)
+    cv2.circle(im, (int(cx + 62 * u[0]), int(cy + 62 * u[1])), 6, (200, 0, 255), -1)   # the arrow at the front end
+    out = L.heading_from_markers(im, c, (300, 300, 200, 200))
+    assert out["src"] == "bar axis"
+    assert ((out["heading_deg"] - front_deg + 180) % 360 - 180) == pytest.approx(0.0, abs=2.0)
+
+
+def test_the_keep_out_gets_a_wider_berth_than_the_safe_floor(calib):
+    c = L.load_calib(calib)
+    # the strip ends at y = -6 cm
+    assert L.body_safe(c, 30.0, 10.0)               # 16 cm from it
+    assert L.body_safe(c, 30.0, 6.0)                # 12 cm: the body (8 cm) is clear of it ...
+    assert not L.body_safe(c, 30.0, 6.0, 14.0)      # ... but inside the 14 cm berth
+    n = R.Nav(None, 0, 0, out=lambda m: None, calib=calib); n.c["keep_out_r_cm"] = 14.0
+    assert n.path_clear(30, 6, 45, 6) is None       # along the strip from inside the berth: never closer, allowed
+    assert "keep-out" in n.path_clear(30, 10, 30, 4) # toward it: refused
