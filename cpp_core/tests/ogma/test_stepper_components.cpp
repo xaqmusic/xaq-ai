@@ -315,6 +315,32 @@ TEST(LiftMargin, PadReleaseSource_ALateReleaseAsksForMore_ACleanOneGivesBack_ASi
     EXPECT_EQ(lm.n_[0], 0); EXPECT_EQ(lm.silent_[0], 1); EXPECT_EQ(floor.leg_extra_[0], before);
 }
 
+TEST(LiftMargin, StepEnergySource_ALoudStepAsksForMore_AQuietOneGivesBack_ScaleFree_TheTickObserverIsInert) {
+    using ogma::stepper::Vec3f; using ogma::stepper::Phase;
+    ogma::stepper::LiftMargin lm; ogma::stepper::SupportFloor floor; ogma::stepper::StepperInputs in;
+    lm.gain_ = 0.004; lm.max_m_ = 0.010; lm.source_ = 2;
+    in.have_up_ = true; in.up_ = {0.3, 0.9, 0.3};   // a tilted body: the fall source would read it, source 2 must not
+    std::array<Vec3f, 4> toes{Vec3f(-0.10f, -0.085f, 0.10f), Vec3f(0.10f, -0.085f, 0.10f), Vec3f(-0.10f, -0.085f, -0.10f), Vec3f(0.10f, -0.085f, -0.10f)};
+    for (int t = 0; t < 30; ++t) lm.observe(Phase::Lift, 2, toes, in, floor.leg_extra_);
+    lm.observe(Phase::Idle, -1, toes, in, floor.leg_extra_);
+    EXPECT_EQ(lm.n_[2], 0); EXPECT_EQ(floor.leg_extra_[2], 0.0) << "source 2 learns only from closed step windows";
+    lm.energy(2, 0.30, 0.01, floor.leg_extra_);   // a yank: 30x the stance's backward level
+    EXPECT_NEAR(floor.leg_extra_[2], 0.004 * (0.29 / 0.31), 1e-12); EXPECT_EQ(lm.tipped_[2], 1);
+    const double after_loud = floor.leg_extra_[2];
+    lm.energy(2, 0.001, 0.01, floor.leg_extra_);  // a quiet step gives some back
+    EXPECT_NEAR(floor.leg_extra_[2], after_loud + 0.004 * (-0.009 / 0.011), 1e-12);
+    ogma::stepper::LiftMargin a = lm, b = lm; auto ea = floor.leg_extra_, eb = floor.leg_extra_;
+    a.energy(1, 0.05, 0.02, ea); b.energy(1, 5.0, 2.0, eb);
+    EXPECT_NEAR(ea[1], eb[1], 1e-15) << "the same ratio, the same step: no constant tuned to the signal's scale";
+    for (int k = 0; k < 10; ++k) lm.energy(0, 1.0, 0.0, floor.leg_extra_);
+    EXPECT_NEAR(floor.leg_extra_[0], 0.010, 1e-15) << "saturates at max_m";
+    lm.energy(0, 0.0, 0.0, floor.leg_extra_); EXPECT_EQ(lm.last_[0], 0.0) << "silence against silence is no error";
+    ogma::stepper::LiftMargin off = lm; off.gain_ = 0.0; auto eo = floor.leg_extra_;
+    off.energy(3, 1.0, 0.01, eo); EXPECT_EQ(eo, floor.leg_extra_) << "gain 0: nothing moves";
+    ogma::stepper::LiftMargin fall = lm; fall.source_ = 0; auto ef = floor.leg_extra_;
+    fall.energy(3, 1.0, 0.01, ef); EXPECT_EQ(ef, floor.leg_extra_) << "another source ignores the energy";
+}
+
 TEST(ScaffoldPlanner, InnerRoom_TheMarginShiftKeepsTheOppositeToeOffItsInnerReach_AndOffTheSearchIsUntouched) {
     // the stance of the support deadlock's onset: the front-right toe (opposite the wave's first leg, the rear-left) drawn in
     // toward its hip, so the most forward margin-giving shift for the rear-left takes it close to its inner reach

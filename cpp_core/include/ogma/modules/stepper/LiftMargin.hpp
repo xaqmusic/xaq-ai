@@ -29,6 +29,15 @@
 // rise if it never let go before the swing; minus release_ok_m.  Read during the lift only, before any swing: a toe caught
 // on a ledge cannot drive it (the fall's confound, 2026-11-24).  A leg whose pad was silent as its lift began is not judged
 // (a directional pad's silence is not release); it is counted in silent_.
+//
+// THE STEP-ENERGY SOURCE (2026-11-27; source_ 2).  Operator, 2026-11-26: the error the stepper needs to reduce is the energy in
+// the body's forward acceleration -- a clean step is nearly silent; a backward yank and a backward tilt (the weight not forward
+// enough before a rear lift) are loud.  So the prediction becomes: a leg lifted with the margin its floor asks for makes a step
+// no louder backward than the stance itself.  The error, per closed step window of StepEnergy (lift to its tail after the
+// landing): e = (back - base) / (back + base), the step's backward mean-square against the stance's own backward level --
+// bounded in (-1, 1) and free of the signal's scale (the robot's steps run 0.001-0.3 m^2/s^4, its stance ~0.01).  The response:
+// that leg's extra margin moves by gain x e (gain in metres per step at full error), clamped to [0, max_m].  Standing still
+// scores nothing here (no step closes); the drive to advance is the planner's, untouched.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -42,7 +51,7 @@ struct LiftMargin {
     double fall_ok_m_ = 0.004;   // a lifted corner that falls less than this was a clean lift (the probe's stable corners: <= 1 deg, ~2.5 mm)
     double max_m_ = 0.025;       // the most a leg's requirement is raised over margin_min_m
     int ticks_ = 5;              // the up vector's filter
-    int source_ = 0;             // 0 = the fall of the lifted corner (IMU), 1 = the lifted toe's own pad release
+    int source_ = 0;             // 0 = the fall of the lifted corner (IMU), 1 = the lifted toe's own pad release, 2 = the step energy
     double release_ok_m_ = 0.012; int release_ticks_ = 2;   // source 1: the clean release, in the stepper's commanded rise
     bool pad_armed_ = false, pad_done_ = false; int off_run_ = 0; double y0_ = 0.0, rise_rel_ = 0.0, rise_max_ = 0.0;
     std::array<int64_t, 4> silent_{};   // source 1: lifts not judged (the pad silent as the lift began)
@@ -82,10 +91,18 @@ struct LiftMargin {
         leg_ = -1;
     }
     void drop() { active_ = false; leg_ = -1; }
+    // source 2: one closed step window of StepEnergy (its leg, its backward mean-square, the stance's backward level)
+    void energy(int leg, double back, double base, std::array<double, 4>& extra) {
+        if (!on() || source_ != 2 || leg < 0 || leg > 3) return;
+        const size_t k = size_t(leg);
+        const double den = back + base, e = den > 1e-12 ? (back - base) / den : 0.0;
+        ++n_[k]; sum_[k] += e; last_[k] = e; if (e > 0.0) ++tipped_[k];
+        extra[k] = std::clamp(extra[k] + gain_ * e, 0.0, max_m_);
+    }
 
     // one tick, after the executor's step: the window is the leg's whole time in the air
     void observe(Phase phase, int leg, const std::array<Vec3f, 4>& toes, const StepperInputs& in, std::array<double, 4>& extra) {
-        if (!on()) return;
+        if (!on() || source_ == 2) return;   // source 2 is fed by energy(), once per closed step window
         if (in.have_up_) track(in.up_);
         if (source_ == 1) {   // the pad release: the window is the lift alone
             if (phase == Phase::Idle) { drop(); return; }

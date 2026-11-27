@@ -227,7 +227,7 @@ ParamSchema PoseSequencer::params_schema() const {
         {"lm_fall_ok_m",  ParamMutability::HotMutable, "A lifted corner that falls less than this (m) was a clean lift: its leg's learned margin shrinks by gain x the shortfall.", ParamValue{0.004}},
         {"lm_max_m",      ParamMutability::HotMutable, "The most a leg's learned margin may rise over margin_min_m (m).", ParamValue{0.025}},
         {"lm_ticks",      ParamMutability::HotMutable, "The up vector's filter (ticks) for the learned margin's measure.", ParamValue{int64_t{5}}},
-        {"lm_source",     ParamMutability::HotMutable, "The learned margin's error (2026-11-25): 0 = the fall of the lifted corner (IMU, lift to landing); 1 = the lifted toe's own pad release -- the commanded rise at which its pad let go, against lm_release_ok_m, read during the lift only (a leg whose pad was silent as its lift began is not judged).", ParamValue{int64_t{0}}},
+        {"lm_source",     ParamMutability::HotMutable, "The learned margin's error (2026-11-25): 0 = the fall of the lifted corner (IMU, lift to landing); 1 = the lifted toe's own pad release -- the commanded rise at which its pad let go, against lm_release_ok_m, read during the lift only (a leg whose pad was silent as its lift began is not judged); 2 = the step energy (2026-11-27) -- per closed step window of the forward-acceleration energy, e = (back - base)/(back + base), the step's backward mean-square against the stance's own backward level, and the leg's margin moves by lm_gain x e (lm_gain in metres per step at full error).", ParamValue{int64_t{0}}},
         {"lm_release_ok_m", ParamMutability::HotMutable, "lm_source 1: a toe whose pad lets go within this commanded rise (m) was lifted clean; its leg's learned margin shrinks by gain x the shortfall.", ParamValue{0.012}},
         {"yank_ratio",    ParamMutability::HotMutable, "THE YANK (2026-11-24): while a toe swings, the body's attitude change since the swing began, against yank_ratio x the running median of free swings' peaks (never under yank_min_deg), held yank_ticks -- or a stall-current episode on the moving leg -- is a toe caught on something: the toe backs off yank_back_m toward its lift-off, rises yank_up_m and swings again (at most yank_max times a step), and a touch is latched on touch_topic for the terrain memory (diag yank). 0 = off (byte-identical).", ParamValue{0.0}},
         {"yank_min_deg",  ParamMutability::HotMutable, "The yank's threshold never falls under this (deg).", ParamValue{3.0}},
@@ -453,7 +453,7 @@ void PoseSequencer::on_param_change(std::string_view key, ParamValue const& valu
     else if (k == "lm_fall_ok_m")     lm_.fall_ok_m_ = std::max(0.0, get_double(value, k));
     else if (k == "lm_max_m")         { lm_.max_m_ = std::max(0.0, get_double(value, k)); for (auto& e : floor_.leg_extra_) e = std::min(e, lm_.max_m_); }
     else if (k == "lm_ticks")         lm_.ticks_ = std::max(1, int(get_double(value, k)));
-    else if (k == "lm_source")        { lm_.source_ = std::clamp(int(get_double(value, k)), 0, 1); lm_.drop(); }
+    else if (k == "lm_source")        { lm_.source_ = std::clamp(int(get_double(value, k)), 0, 2); lm_.drop(); }
     else if (k == "lm_release_ok_m")  lm_.release_ok_m_ = std::max(0.0, get_double(value, k));
     else if (k == "yank_ratio")       { executor_.yank_.ratio_ = std::max(0.0, get_double(value, k)); if (!executor_.yank_.on()) { executor_.yank_.drop(); executor_.catch_latch_ = {}; } }
     else if (k == "yank_min_deg")     executor_.yank_.min_deg_ = std::max(0.0, get_double(value, k));
@@ -562,6 +562,10 @@ void PoseSequencer::tick(uint64_t tick_id) {
     if (in_.have_imu_ && in_.have_up_) {   // the forward-acceleration energy per step (reads only)
         const Phase ph = executor_.phase_;
         energy_.observe(double(in_.imu_[2]), double(in_.up_[2]), ph == Phase::Lift || ph == Phase::Swing || ph == Phase::Lower, executor_.leg_, executor_.dt_);
+        if (energy_.steps_ != energy_steps_fed_) {   // a step window closed: the step-energy margin learns from it (lm_source 2)
+            energy_steps_fed_ = energy_.steps_;
+            if (lm_.on()) lm_.energy(energy_.last_leg_, energy_.last_back_, energy_.base_back_, floor_.leg_extra_);
+        }
     }
     if (!odom_out_topic_.empty()) {   // the odometry: the sequencer's own while engaged, the body's passed through otherwise
         if (executor_.phase_ == Phase::Idle || !odom_anchored_) { if (in_.have_odom_in_) { executor_.px_ = in_.odom_in_[0]; executor_.py_ = in_.odom_in_[1]; } odom_anchored_ = in_.have_odom_in_; }
@@ -633,9 +637,9 @@ nlohmann::json PoseSequencer::diag_snapshot() const {
         if (executor_.stall_toe_ > 0.0)   // the stepping toe's stall (2026-11-23): [responses, in a lift, in a swing, in a lowering, thirds left alone, of them set down where the toe stood (never free), metres the target went back]
             out["stall_toe"] = {double(executor_.st_n_), double(executor_.st_lift_), double(executor_.st_swing_), double(executor_.st_lower_), double(executor_.st_left_), double(executor_.st_stood_), executor_.st_dist_};
     }
-    if (energy_.seen())   // [last leg, last mean-square, its backward share, its ticks, steps, baseline, per-leg means x4] (m^2/s^4)
+    if (energy_.seen())   // [last leg, last mean-square, its backward share, its ticks, steps, baseline, per-leg means x4, the baseline's backward share] (m^2/s^4)
         out["acc_e"] = {double(energy_.last_leg_), energy_.last_ms_, energy_.last_back_, double(energy_.last_n_), double(energy_.steps_), energy_.base_ms_,
-                        energy_.leg_ms_[0], energy_.leg_ms_[1], energy_.leg_ms_[2], energy_.leg_ms_[3]};
+                        energy_.leg_ms_[0], energy_.leg_ms_[1], energy_.leg_ms_[2], energy_.leg_ms_[3], energy_.base_back_};
     if (executor_.yank_.on()) {   // the yank (2026-11-24), only when it is on: [yanks per leg x4, by the attitude, by the current, re-lifts spent, the free swings' median (deg), the threshold now (deg), free swings learned]
         const auto& y = executor_.yank_;
         out["yank"] = {double(executor_.yanks_[0]), double(executor_.yanks_[1]), double(executor_.yanks_[2]), double(executor_.yanks_[3]), double(executor_.yank_by_imu_), double(executor_.yank_by_cur_), double(executor_.yank_gave_up_), y.med_, y.threshold(), double(y.n_)};
@@ -647,7 +651,7 @@ nlohmann::json PoseSequencer::diag_snapshot() const {
     }
     if (executor_.lift_path_ > 0.0) out["lift_path"] = {double(executor_.path_raises_), executor_.path_raises_ > 0 ? executor_.path_raise_sum_ / double(executor_.path_raises_) : 0.0};   // [lifts raised by the path, their mean raise (m)]
     if (lm_.on()) {   // the learned per-leg margin (2026-11-24), only when it is on; per leg, flat keys: [extra over margin_min_m (m), steps learned, of them over fall_ok, summed fall (m), last fall (m)]
-        out["lm_extra"] = floor_.leg_extra_; out["lm_waived"] = executor_.lm_waived_; out["lm_n"] = lm_.n_; out["lm_tipped"] = lm_.tipped_; out["lm_sum"] = lm_.sum_; out["lm_last"] = lm_.last_; if (lm_.source_ == 1) { out["lm_source"] = 1; out["lm_silent"] = lm_.silent_; }
+        out["lm_extra"] = floor_.leg_extra_; out["lm_waived"] = executor_.lm_waived_; out["lm_n"] = lm_.n_; out["lm_tipped"] = lm_.tipped_; out["lm_sum"] = lm_.sum_; out["lm_last"] = lm_.last_; if (lm_.source_ == 1) { out["lm_source"] = 1; out["lm_silent"] = lm_.silent_; } else if (lm_.source_ == 2) out["lm_source"] = 2;
     }
     if (executor_.sag_.on()) {   // the planted corner's sag in shadow (2026-11-23), only when it is on; per leg, flat keys
         const auto& g = executor_.sag_;

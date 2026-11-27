@@ -1,6 +1,6 @@
 #pragma once
 // ============================================================================
-// StepEnergy — the energy in the body's forward acceleration, per step (an instrument: nothing reads it)
+// StepEnergy — the energy in the body's forward acceleration, per step (read by LiftMargin source 2 when it is on)
 // ============================================================================
 // Operator, 2026-11-26: "the error our stepper needs to reduce is the energy in this acceleration" -- a perfect rear step
 // is almost noise-free; a backward yank (a rear leg failing to clear) and a backward tilt (the weight not forward enough
@@ -26,7 +26,7 @@ struct StepEnergy {
     // last closed window, per-leg running means (EMA 0.2), counts, and the baseline (EMA 0.01 over the stance's ticks)
     int last_leg_ = -1; double last_ms_ = 0.0, last_back_ = 0.0; int64_t last_n_ = 0, steps_ = 0;
     std::array<double, 4> leg_ms_{}; std::array<int64_t, 4> leg_n_{};
-    double base_ms_ = 0.0; int64_t base_n_ = 0;
+    double base_ms_ = 0.0, base_back_ = 0.0; int64_t base_n_ = 0;   // the stance level, and its backward share (like with like for a consumer of last_back_)
 
     bool seen() const { return n_in_ > 0; }
 
@@ -45,7 +45,8 @@ struct StepEnergy {
             if (air) tail_left_ = int(std::lround(tail_s_ / dt));
             else { landed_ = true; if (--tail_left_ <= 0) close(); }
         } else {
-            ++base_n_; base_ms_ += (base_n_ == 1 ? 1.0 : 0.01) * (y * y - base_ms_);
+            ++base_n_; const double w = base_n_ == 1 ? 1.0 : 0.01;
+            base_ms_ += w * (y * y - base_ms_); base_back_ += w * ((y < 0.0 ? y * y : 0.0) - base_back_);
         }
     }
 
