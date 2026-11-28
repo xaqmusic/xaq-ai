@@ -63,14 +63,58 @@
 #include <sys/resource.h>
 #include "ogma/hw/AsyncStdout.hpp"
 #include <time.h>
+#include <vector>
+#include <stdexcept>
+#include <iterator>
+#include <unistd.h>
+#include <fcntl.h>
 
 namespace {
 
 std::atomic<bool> g_run{true};
 void on_sig(int) { g_run = false; }
 
+// ---- brain persistence (2026-11-28) -----------------------------------------------------------------------
+// A saved brain is an envelope around OgmaInstance::snapshot_state(): what it was saved under (the config's
+// FNV-1a hash and path, this binary's git sha), when, and at which brain tick.  A restore under another config
+// is refused: module state is only meaningful against the graph that made it (the snapshot holds no config).
+// A different binary is allowed and noted: a module whose state format moved refuses in its own restore.
+std::string fnv1a_hex(std::string const& bytes) {
+    uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : bytes) { h ^= c; h *= 1099511628211ULL; }
+    char buf[17]; std::snprintf(buf, sizeof buf, "%016llx", (unsigned long long)h);
+    return buf;
+}
+std::string file_bytes(std::string const& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot read " + path);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+// Written to path.tmp, fsynced, renamed over path, the directory fsynced: a power cut leaves the old file or the
+// new one, never half of one.
+void write_atomic(std::string const& path, std::string const& data) {
+    const std::string tmp = path + ".tmp";
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) throw std::runtime_error("open " + tmp + ": " + std::strerror(errno));
+    size_t off = 0;
+    while (off < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+        if (n < 0) { if (errno == EINTR) continue; ::close(fd); throw std::runtime_error("write " + tmp + ": " + std::strerror(errno)); }
+        off += size_t(n);
+    }
+    if (::fsync(fd) != 0) { ::close(fd); throw std::runtime_error("fsync " + tmp + ": " + std::strerror(errno)); }
+    ::close(fd);
+    if (::rename(tmp.c_str(), path.c_str()) != 0) throw std::runtime_error("rename " + tmp + ": " + std::strerror(errno));
+    const std::string dir = path.find('/') == std::string::npos ? "." : path.substr(0, path.rfind('/'));
+    const int dfd = ::open(dir.empty() ? "/" : dir.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dfd >= 0) { ::fsync(dfd); ::close(dfd); }
+}
+
 struct Args {
     std::string config;
+    std::string restore;          // --restore FILE: a saved brain to resume (instance_snapshot's envelope)
+    std::string restore_drop;     // --restore-drop a,b: modules whose saved state is NOT loaded (they start fresh)
+    std::string restore_mode = "exact";   // --restore-mode learned: each module's persist.episode is dropped (a new run, the body moved)
     double  hz         = 50.0;
     long    max_ticks  = 0;       // 0 = forever
     bool    realtime   = false;   // SCHED_FIFO
@@ -163,6 +207,9 @@ void usage() {
         "  --dump-actions prints the brain's raw action targets every tick (u and target us, before benchd's slew)\n"
         "  --feet-jac publishes each leg's lift gain [d depth/d hip2, d depth/d knee] x 4 on reality.proprio.feet_jac\n"
         "  --feet-xz publishes each toe's [x, z] (m, chassis frame, commanded pose) x 4 on reality.proprio.feet_xz\n"
+        "  --restore FILE [--restore-drop id,id] resumes a brain saved by the instance_snapshot verb; refused (exit 3) when the\n"
+        "      file was saved under a different config; --restore-drop leaves those modules fresh (e.g. maps at a new start pose);\n"
+        "      --restore-mode learned (default exact) drops each module's persist.episode: what the body was doing when saved\n"
         "  --toe-y [--toe-calib pi_host/calib/toe_height_calib.json] publishes each toe TIP's height along gravity (m, body origin,\n"
         "    commanded pose, the per-leg floor calibration applied) x 4 on reality.proprio.toe_y -- the touch modules' height\n"
         "  --leg-model publishes the body's leg model (116 floats: FK anchors, axes, toe offsets, the action-to-angle map)\n"
@@ -227,6 +274,9 @@ int main(int argc, char** argv) {
         else if (v == "--toe-y")                       a.toe_y = true;
         else if (v == "--leg-model")                   a.leg_model = true;
         else if (v == "--toe-calib" && i + 1 < argc)   a.toe_calib = argv[++i];
+        else if (v == "--restore" && i + 1 < argc)     a.restore = argv[++i];
+        else if (v == "--restore-drop" && i + 1 < argc) a.restore_drop = argv[++i];
+        else if (v == "--restore-mode" && i + 1 < argc) a.restore_mode = argv[++i];
         else { usage(); return 2; }
     }
     if (a.config.empty() || a.hz <= 0.0) { usage(); return 2; }
@@ -271,6 +321,55 @@ int main(int argc, char** argv) {
         auto cfg = ogma::GraphConfig::load_from_file(a.config);
         auto instance = std::make_unique<ogma::OgmaInstance>(
             std::move(cfg), std::make_unique<ogma::InProcessBus>());
+        const std::string config_hash = fnv1a_hex(file_bytes(a.config));
+        nlohmann::json restored_from = nullptr;   // the envelope's header, for the status verb and the log
+        if (!a.restore.empty()) {
+            try {
+                nlohmann::json env = nlohmann::json::parse(file_bytes(a.restore));
+                if (env.value("format", std::string()) != "ogma_brain_snapshot" || env.value("version", 0) != 1)
+                    throw std::runtime_error("not an ogma_brain_snapshot v1");
+                if (env.value("config_hash", std::string()) != config_hash)
+                    throw std::runtime_error("saved under config " + env.value("config_path", std::string("?")) + " (hash "
+                        + env.value("config_hash", std::string("?")) + "), this run's config hashes " + config_hash
+                        + ": a saved brain is disposable when the config changes -- start a new lineage");
+                nlohmann::json st = env.at("state");
+                std::vector<std::string> dropped;
+                for (size_t p = 0; !a.restore_drop.empty() && p != std::string::npos; ) {
+                    const size_t q = a.restore_drop.find(',', p);
+                    const std::string id = a.restore_drop.substr(p, q == std::string::npos ? q : q - p);
+                    if (!id.empty()) {
+                        if (!instance->module(id)) throw std::runtime_error("--restore-drop: no module " + id);
+                        if (st.contains("modules")) st["modules"].erase(id);
+                        dropped.push_back(id);
+                    }
+                    p = q == std::string::npos ? q : q + 1;
+                }
+                // learned: a new run at a new pose.  Modules keep what describes the current episode (where the
+                // step is, the phase machine, held targets) under persist.episode; restoring it after the body was
+                // moved would replay the old episode (a recovery that restores state restores the fault).
+                if (a.restore_mode != "exact" && a.restore_mode != "learned")
+                    throw std::runtime_error("--restore-mode: exact or learned");
+                size_t episodes = 0;
+                if (a.restore_mode == "learned" && st.contains("modules"))
+                    for (auto& [id, ms] : st["modules"].items())
+                        if (ms.is_object() && ms.contains("persist") && ms["persist"].is_object() && ms["persist"].erase("episode")) ++episodes;
+                instance->restore_state(st);
+                restored_from = env;
+                restored_from["mode"] = a.restore_mode;
+                restored_from["episodes_dropped"] = episodes;
+                restored_from.erase("state");
+                restored_from["path"] = a.restore;
+                restored_from["dropped"] = dropped;
+                std::fprintf(stderr, "ogma_host: RESTORED brain from %s (tick %llu, saved by %s%s), %zu module(s) left fresh\n",
+                             a.restore.c_str(), (unsigned long long)instance->tick_count(),
+                             env.value("git_sha", std::string("?")).c_str(),
+                             env.value("git_sha", std::string()) == OGMA_HOST_GIT_SHA ? "" : " -- NOT this binary",
+                             dropped.size());
+            } catch (std::exception const& e) {
+                std::fprintf(stderr, "ogma_host: RESTORE REFUSED (%s): %s\n", a.restore.c_str(), e.what());
+                return 3;
+            }
+        }
 
         // Sensors start BEFORE the loop so a failure is a startup error the operator
         // sees, not a channel that is quietly dead for the whole run.
@@ -393,7 +492,7 @@ int main(int argc, char** argv) {
         control.start();
         control.set_command_handler(
             [&](nlohmann::json const& req) -> nlohmann::json {
-                std::lock_guard<std::mutex> lk(inst_mtx);
+                std::unique_lock<std::mutex> lk(inst_mtx);   // unique: instance_snapshot lets go before its file work
                 const std::string verb = req.value("verb", std::string());
                 if (verb == "ping")
                     return {{"status","ok"}, {"engine","ogma_host"}, {"ticks", instance->tick_count()}};
@@ -402,6 +501,35 @@ int main(int argc, char** argv) {
                     for (auto* m : instance->modules())
                         mods.push_back({{"id", std::string(m->id())}, {"type", std::string(m->type_name())}});
                     return {{"status","ok"}, {"modules", mods}};
+                }
+                if (verb == "instance_snapshot") {
+                    // The whole brain to `path`, between ticks (this handler holds inst_mtx).  `meta` is stored as
+                    // given (the harness's lineage, run id, reason).  Reports the bytes and the two costs, so a
+                    // save that stalls the loop is seen: the tick waits for this lock.
+                    const std::string path = req.value("path", std::string());
+                    if (path.empty()) return {{"status","error"},{"message","instance_snapshot requires 'path'"}};
+                    // Only the in-memory snapshot is taken under the lock: the brain's tick waits for it, and benchd
+                    // freezes the robot 200 ms after the brain goes quiet.  The text and the file come after.
+                    const auto t0 = std::chrono::steady_clock::now();
+                    nlohmann::json state = instance->snapshot_state();
+                    const uint64_t at_tick = instance->tick_count();
+                    lk.unlock();
+                    const auto tl = std::chrono::steady_clock::now();
+                    nlohmann::json env = {{"format","ogma_brain_snapshot"}, {"version",1},
+                                          {"config_path", a.config}, {"config_hash", config_hash}, {"config_name", cfg_name},
+                                          {"git_sha", OGMA_HOST_GIT_SHA}, {"tick", at_tick},
+                                          {"saved_unix", double(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::system_clock::now().time_since_epoch()).count()) / 1000.0},
+                                          {"restored_from", restored_from}, {"meta", req.value("meta", nlohmann::json())},
+                                          {"state", std::move(state)}};
+                    const std::string text = env.dump();
+                    const auto t1 = std::chrono::steady_clock::now();
+                    try { write_atomic(path, text); }
+                    catch (std::exception const& e) { return {{"status","error"},{"message", e.what()}}; }
+                    const auto t2 = std::chrono::steady_clock::now();
+                    auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+                    return {{"status","ok"}, {"path", path}, {"bytes", text.size()}, {"tick", at_tick},
+                            {"lock_ms", ms(tl - t0)}, {"serialise_ms", ms(t1 - tl)}, {"write_ms", ms(t2 - t1)}};
                 }
                 if (verb == "module_snapshot") {
                     const std::string id = req.value("id", std::string());
@@ -479,6 +607,7 @@ int main(int argc, char** argv) {
                         mods.push_back({{"id", std::string(m->id())}, {"type", std::string(m->type_name())}});
                     return {{"status","ok"},
                             {"git_sha", OGMA_HOST_GIT_SHA},
+                            {"restored_from", restored_from}, {"config_hash", config_hash},
                             {"binary", {{"path", exe_path}, {"stat", stat_of(exe_path)}}},
                             {"config", {{"path", a.config}, {"stat", stat_of(a.config)},
                                         {"name", cfg_name}, {"phase_tag", cfg_phase}}},

@@ -17,6 +17,15 @@ Pure Python, no numpy or zmq: the robot's exp_session imports it with the system
                                                                   within heading_deg of its turn target for hold_s (a turn in place),
                     {"odom_m": 0.6}                               or once its own odometry has gone this far from where it began
                                                                   (one leg of the loop); either or both, the first to arrive ends it
+      "brain":      "fresh" | "carry:<lineage>",                  default fresh (a newborn brain).  carry: load the lineage's latest
+                                                                  saved brain at the start (none yet = a newborn that founds it) and
+                                                                  save it at the end, however the run ends, while the brain lives
+      "brain_mode": "learned" | "exact",                          default learned: each module's persist.episode is not loaded (the
+                                                                  body was moved since the save); exact continues the saved episode
+      "brain_drop": ["terrain_memory", ...],                      modules left fresh on a carry; default the maps (TerrainMemory,
+                                                                  TouchMemory, ProxMemory: they live in the last run's odometry frame)
+      "save_every_s": 0,                                          also save every N s during the run (0 = only at the end; the save
+                                                                  holds the brain's lock, so measure it on the robot before using it)
       "scene":      "block 35 mm at 20 cm, robot square to it",   free text, for the record
       "note":       "..."                                         free text
     }
@@ -30,7 +39,8 @@ ROBOT_MAX_S = 200.0          # the robot's own cap; pi_host/calib/mission.json {
 DEFAULT_ABORT = ["cmd_frozen", "stall_on", "at_limit", "hat_reset", "vbat_dip", "gap", "zone_dead"]
 STEPPER_ID = "pose_sequencer"
 KEYS = {"id", "config", "walker", "duration_s", "pose", "params", "schedule", "end", "tilt_deg", "i_stop_a",
-        "i_stop_s", "abort", "until", "scene", "note"}
+        "i_stop_s", "abort", "until", "scene", "note", "brain", "brain_mode", "brain_drop", "save_every_s"}
+MAP_MODULES = ["terrain_memory", "touch_memory", "prox_memory"]   # brain_drop's default: odometry-frame maps
 
 
 class SpecError(ValueError):
@@ -76,6 +86,23 @@ def normalise(spec: dict, max_s: float = ROBOT_MAX_S) -> dict:
     }
     if out["end"] not in ("stand", "frozen"):
         raise SpecError("end: 'stand' or 'frozen'")
+    # The brain's lineage (2026-11-28): learning over experience needs one brain kept across runs.
+    brain = spec.get("brain", "fresh")
+    if brain != "fresh":
+        name = brain[6:] if isinstance(brain, str) and brain.startswith("carry:") else ""
+        if not (1 <= len(name) <= 40 and all(c.isalnum() or c in "_-" for c in name)):
+            raise SpecError("brain: 'fresh' or 'carry:<lineage>' (letters, digits, _ and -, up to 40)")
+    out["brain"] = brain
+    out["brain_mode"] = spec.get("brain_mode", "learned")
+    if out["brain_mode"] not in ("learned", "exact"):
+        raise SpecError("brain_mode: 'learned' or 'exact'")
+    drop = spec.get("brain_drop", MAP_MODULES)
+    if not (isinstance(drop, list) and all(isinstance(d, str) for d in drop)):
+        raise SpecError("brain_drop: a list of module ids")
+    out["brain_drop"] = list(drop)
+    out["save_every_s"] = _num(spec.get("save_every_s", 0), "save_every_s", 0.0, 600.0)
+    if out["save_every_s"] and brain == "fresh":
+        raise SpecError("save_every_s saves a lineage: it needs brain 'carry:<lineage>'")
     params = []
     for p in spec.get("params", []) or []:
         if not (isinstance(p, (list, tuple)) and len(p) == 3 and isinstance(p[0], str) and isinstance(p[1], str)):

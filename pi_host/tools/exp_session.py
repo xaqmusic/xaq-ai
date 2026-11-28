@@ -79,6 +79,7 @@ class Session:
                  max_s: Optional[float] = None, ready_extra_s: float = 4.0, poll_s: float = 0.1):
         self.io, self._emit, self.find_config = io, emit, find_config
         self.max_s = robot_max_s() if max_s is None else max_s
+        self.brains_dir = dash_run.LOG_DIR / "brains"   # the lineages of saved brains (_brain_plan)
         self.ready_extra_s, self.poll_s = ready_extra_s, poll_s
         self.state = "closed"          # closed opening open running ending stowing stowed
         self.alive_t = io.now()
@@ -357,8 +358,13 @@ class Session:
         (rec / "spec.json").write_text(json.dumps(spec, indent=1))
         feed = self.io.start_feed(rec / "feed.jsonl")
         log_path = rec / "host.log"
+        exp["brain"] = brain = self._brain_plan(spec, cfg)
+        if brain["mode"] == "carry":
+            self.log(f"brain: lineage {brain['lineage']}, " + (f"resuming {Path(brain['restore']).name} ({brain['restore_mode']}, "
+                     f"fresh: {', '.join(brain['drop']) or 'none'})" if brain["restore"] else "no saved brain yet: a newborn founds it"))
         # The brain dies with this process (PR_SET_PDEATHSIG), so the envelope held here cannot be outlived by it.
-        self._host = host = self.io.spawn_host(cfg.path, log_path, cfg.host_flags, die_with_parent=True)
+        self._host = host = self.io.spawn_host(cfg.path, log_path, tuple(cfg.host_flags) + tuple(brain["flags"]),
+                                               die_with_parent=True)
         try:
             ids = [m["id"] for m in json.loads(Path(cfg.path).read_text()).get("modules", [])
                    if m.get("type") in DIAG_TYPES]
@@ -368,7 +374,11 @@ class Session:
 
         def ready() -> bool:
             if host.poll() is not None:
-                raise RuntimeError(f"ogma_host exited during start (see {log_path})")
+                try:
+                    refused = [l for l in log_path.read_text(errors="replace").splitlines() if "RESTORE REFUSED" in l]
+                except OSError:
+                    refused = []
+                raise RuntimeError(refused[-1].strip() if refused else f"ogma_host exited during start (see {log_path})")
             try:
                 return "ACTUATION ON" in log_path.read_text(errors="replace")
             except OSError:
@@ -408,6 +418,62 @@ class Session:
         why = self._watch(spec, exp, host, t_res)
         self._finish(exp, why, host, feed, bdiag, moved=True)
 
+    # ---- the brain's lineage (2026-11-28) -------------------------------------------------------------------------
+    # pi_host/log/brains/<lineage>/: one file per save (ogma_host's instance_snapshot envelope) and `latest`, the name
+    # of the newest, rewritten atomically after each good save.  The laptop copies the directory after each run.
+    KEEP_SAVES = 30
+
+    def _brain_plan(self, spec: dict, cfg) -> dict:
+        if spec["brain"] == "fresh":
+            return {"mode": "fresh", "flags": []}
+        lineage = spec["brain"][len("carry:"):]
+        d = self.brains_dir / lineage
+        d.mkdir(parents=True, exist_ok=True)
+        restore = None
+        try:
+            name = (d / "latest").read_text().strip()
+            restore = str(d / name) if name and (d / name).exists() else None
+        except OSError:
+            pass
+        try:
+            ids = {m["id"] for m in json.loads(Path(cfg.path).read_text()).get("modules", [])}
+        except (OSError, ValueError, KeyError):
+            ids = set()
+        drop = [m for m in spec["brain_drop"] if m in ids]   # a module this config lacks has nothing to leave fresh
+        flags = []
+        if restore:
+            flags = ["--restore", restore, "--restore-mode", spec["brain_mode"]]
+            if drop:
+                flags += ["--restore-drop", ",".join(drop)]
+        return {"mode": "carry", "lineage": lineage, "dir": str(d), "restore": restore, "restore_mode": spec["brain_mode"],
+                "drop": drop, "flags": flags, "saves": [], "next_save": self.io.now() + (spec["save_every_s"] or 0.0)}
+
+    def _save_brain(self, exp: dict, why: str) -> bool:
+        b = exp["brain"]
+        d = Path(b["dir"])
+        name = f"{time.strftime('%Y%m%d_%H%M%S')}_{exp['id']}_{why}.json"
+        r = self.io.brain_call("instance_snapshot", timeout=15.0, path=str(d / name),
+                               meta={"lineage": b["lineage"], "exp": exp["id"], "why": why, "rec_dir": exp["rec_dir"],
+                                     "restored_from": b["restore"], "config": exp["config"]})
+        ok = bool(r and r.get("status") == "ok")
+        rec = {"why": why, "file": name if ok else None, "ok": ok}
+        if ok:
+            rec.update({k: r.get(k) for k in ("bytes", "tick", "lock_ms", "serialise_ms", "write_ms")})
+            tmp = d / "latest.tmp"
+            tmp.write_text(name + "\n")
+            os.replace(tmp, d / "latest")
+            saves = sorted(p for p in d.glob("*.json"))
+            for old in saves[:-self.KEEP_SAVES]:
+                try:
+                    old.unlink()
+                except OSError:
+                    pass
+            self.log(f"brain saved: {name} (tick {r.get('tick')}, {r.get('bytes')} B, lock {r.get('lock_ms', 0):.0f} ms)")
+        else:
+            self.log(f"brain save FAILED ({why}): {(r or {}).get('message', 'no reply')}")
+        b["saves"].append(rec)
+        return ok
+
     def _watch(self, spec: dict, exp: dict, host, t_res: float) -> str:
         sched = list(spec["schedule"])
         hat0 = None
@@ -434,6 +500,9 @@ class Session:
                 self.log(f"t={t:.1f}s schedule {mod}.{key}={val} {'ok' if ok else 'REFUSED'}")
             if host.poll() is not None:
                 return f"brain exited ({host.returncode})"
+            if exp.get("brain", {}).get("mode") == "carry" and spec["save_every_s"] and now >= exp["brain"]["next_save"]:
+                exp["brain"]["next_save"] = now + spec["save_every_s"]
+                self._save_brain(exp, "interval")
             st = self._status()
             if st:
                 hr = st.get("hat_resets")
@@ -506,6 +575,10 @@ class Session:
             self._freeze()
         exp["t_stop_ms"] = mono_ms(self.io)
         self.io.sleep(0.5)                                   # the freeze itself, on the recording
+        if host is not None and host.poll() is None and exp.get("brain", {}).get("mode") == "carry":
+            # However the run ended: reset the body, not the learner.  A brain that crashed saves nothing, and the
+            # lineage keeps its last save (a fatal event leaves no experience to learn from).
+            self._save_brain(exp, "end")
         self._kill_brain(host)
         landed = None
         if moved and exp["spec"]["end"] == "stand" and not external and self.opened:

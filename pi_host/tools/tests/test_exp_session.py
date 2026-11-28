@@ -298,3 +298,80 @@ def test_a_leg_ends_when_its_odometry_has_gone_far_enough(tmp_path, monkeypatch)
     assert drive(s, lambda: ended(events) is not None, t=3.0)
     e = ended(events)
     assert e["why"].startswith("arrived: odometry") and e["odom_m"] >= 0.5 and e["end"] == "stand"
+
+
+class BrainRobot(Robot):
+    """The fake robot with ogma_host's instance_snapshot verb, and the host flags of every spawn."""
+    def __init__(self, tmp, **kw):
+        super().__init__(tmp, **kw)
+        self.spawn_flags = []
+        self.saves = []
+
+    def brain_call(self, verb, port=7400, **kw):
+        if verb == "instance_snapshot":
+            Path(kw["path"]).write_text('{"format": "ogma_brain_snapshot"}')
+            self.saves.append((kw["path"], kw.get("meta"), kw.get("timeout")))
+            return {"status": "ok", "bytes": 33, "tick": 100 * len(self.saves), "lock_ms": 4.0}
+        return super().brain_call(verb, port, **kw)
+
+    def spawn_host(self, cfg, log_path, extra=(), die_with_parent=False):
+        self.spawn_flags.append(list(extra))
+        return super().spawn_host(cfg, log_path, extra, die_with_parent)
+
+
+def brain_session(tmp_path, monkeypatch):
+    monkeypatch.setattr(dash_run, "LOG_DIR", tmp_path)
+    monkeypatch.setattr(exp_session, "END_FILE", tmp_path / "crawl_end_run")
+    robot = BrainRobot(tmp_path)
+    events = []
+    c = cfg()
+    s = exp_session.Session(robot, lambda d: events.append(d) or True, {c.file: c}.get, max_s=60.0,
+                            ready_extra_s=0.0, poll_s=0.01)
+    return robot, s, events, c
+
+
+def test_brain_spec_fields():
+    sp = normalise({"config": "x.json"})
+    assert sp["brain"] == "fresh" and sp["save_every_s"] == 0 and sp["brain_mode"] == "learned"
+    sp = normalise({"config": "x.json", "brain": "carry:lap-1", "save_every_s": 60})
+    assert sp["brain"] == "carry:lap-1" and sp["brain_drop"] == ["terrain_memory", "touch_memory", "prox_memory"]
+    for bad in ({"config": "x.json", "brain": "carry:"}, {"config": "x.json", "brain": "carry:a/b"},
+                {"config": "x.json", "brain": "keep"}, {"config": "x.json", "save_every_s": 30},
+                {"config": "x.json", "brain": "carry:a", "brain_mode": "half"}):
+        with pytest.raises(SpecError):
+            normalise(bad)
+
+
+def test_a_fresh_run_neither_loads_nor_saves_a_brain(tmp_path, monkeypatch):
+    robot, s, events, c = brain_session(tmp_path, monkeypatch)
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 1.0}})
+    assert drive(s, lambda: ended(events) is not None)
+    assert robot.spawn_flags == [list(c.host_flags)] and robot.saves == []
+    assert ended(events)["brain"]["mode"] == "fresh"
+
+
+def test_a_lineage_is_founded_saved_at_the_end_and_resumed_by_the_next_run(tmp_path, monkeypatch):
+    robot, s, events, c = brain_session(tmp_path, monkeypatch)
+    spec = {"config": c.file, "duration_s": 1.0, "brain": "carry:lap"}
+    s.handle({"op": "run", "spec": spec})
+    assert drive(s, lambda: ended(events) is not None)
+    d = tmp_path / "brains" / "lap"
+    assert "--restore" not in robot.spawn_flags[0]               # the first run founds the lineage with a newborn
+    assert len(robot.saves) == 1 and robot.saves[0][1]["why"] == "end" and robot.saves[0][2] >= 10
+    first = (d / "latest").read_text().strip()
+    assert (d / first).exists() and ended(events)["brain"]["saves"][0]["ok"] is True
+    s.handle({"op": "run", "spec": spec})
+    assert drive(s, lambda: len([x for x in events if x["ev"] == "exp_end"]) == 2)
+    f = robot.spawn_flags[1]
+    assert f[f.index("--restore") + 1] == str(d / first) and f[f.index("--restore-mode") + 1] == "learned"
+    assert "--restore-drop" not in f or all(m in ("terrain_memory", "touch_memory", "prox_memory")
+                                            for m in f[f.index("--restore-drop") + 1].split(","))
+    assert len(robot.saves) == 2 and (d / "latest").read_text().strip() != first
+
+
+def test_interval_saves_during_a_carried_run(tmp_path, monkeypatch):
+    robot, s, events, c = brain_session(tmp_path, monkeypatch)
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 1.5, "brain": "carry:iv", "save_every_s": 0.4}})
+    assert drive(s, lambda: ended(events) is not None)
+    whys = [m["why"] for _, m, _ in robot.saves]
+    assert whys.count("interval") >= 2 and whys[-1] == "end"

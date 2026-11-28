@@ -390,12 +390,13 @@ class RobotIo:
         """A second control socket, for the UI thread (REQ sockets are single-threaded)."""
         return Rpc(CTL_PORT)
 
-    def brain_call(self, verb: str, port: int = BRAIN_PORT, **kw: Any) -> Optional[dict]:
+    def brain_call(self, verb: str, port: int = BRAIN_PORT, timeout: float = 1.5, **kw: Any) -> Optional[dict]:
         """One request to ogma_host's inspector control port (newline JSON over TCP), on a fresh
-        connection so the UI thread never shares a socket with the brain-diag poller."""
+        connection so the UI thread never shares a socket with the brain-diag poller.  `timeout` is not
+        sent: a whole-brain save (instance_snapshot) takes longer than a diag read."""
         import socket
         try:
-            with socket.create_connection(("127.0.0.1", port), timeout=1.5) as sock:
+            with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
                 sock.sendall((json.dumps({"verb": verb, **kw}) + "\n").encode())
                 buf = b""
                 while b"\n" not in buf:

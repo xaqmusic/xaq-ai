@@ -184,6 +184,18 @@ class Mission:
                 err = f"{type(e).__name__}: {e}"
             if err:
                 end["copy_error"] = err
+        # The brains this run saved (a carried lineage, exp_session._save_brain): copied home beside the record, so a
+        # lineage survives the robot's SD card and every run keeps the brain it ended with.
+        b = end.get("brain") or {}
+        for sv in b.get("saves") or []:
+            if sv.get("ok") and sv.get("file") and b.get("dir"):
+                (Path(cur["dir"]) / "brain").mkdir(exist_ok=True)
+                try:
+                    err = self.fetch(f"{b['dir']}/{sv['file']}", Path(cur["dir"]) / "brain" / sv["file"])
+                except Exception as e:
+                    err = f"{type(e).__name__}: {e}"
+                if err:
+                    end.setdefault("brain_copy_errors", []).append(f"{sv['file']}: {err}")
         try:
             from .card import build_card
             cur["card"] = str(build_card(Path(cur["dir"]), cur["spec"], end, tap=lambda q: tap_ask(q, self.tap_port)))
