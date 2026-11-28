@@ -691,4 +691,136 @@ void StepExecutor::record_outcome(bool tracked, bool touched, double h_touch, co
     o.moves = tracked ? reloc_vec_ : std::array<std::array<double, 2>, RelN>{};
 }
 
+
+// ---- the snapshot (2026-11-28, brain persistence; see the header) ----
+namespace {
+using nlohmann::json;
+// a lift track: its ring holds the last min(n, N) samples; only those can be read again (stop() leaves the rest stale)
+json put_track(const StepExecutor::LiftTrack& t) {
+    using pio::put;
+    json j{{"on", t.on}, {"fired", t.fired}, {"n", t.n}, {"run", t.run}, {"rise", put(t.rise)}, {"up0", put(t.up0)}};
+    const int m = std::min(t.n, StepExecutor::LiftTrack::N);
+    json pose = json::array(), val = json::array(), r = json::array();
+    for (int k = 0; k < m; ++k) { pose.push_back(put(t.pose[size_t(k)])); val.push_back(put(t.val[size_t(k)])); r.push_back(put(t.r[size_t(k)])); }
+    j["pose"] = pose; j["val"] = val; j["r"] = r;
+    return j;
+}
+void get_track(const json& j, StepExecutor::LiftTrack& t) {
+    if (!j.is_object()) return;
+    pio::get_if(j, "on", t.on); pio::get_if(j, "fired", t.fired); pio::get_if(j, "n", t.n); pio::get_if(j, "run", t.run); pio::get_if(j, "rise", t.rise); pio::get_if(j, "up0", t.up0);
+    auto slots = [&](const char* key, auto& arr) {
+        auto it = j.find(key); if (it == j.end() || !it->is_array()) return;
+        for (size_t k = 0; k < it->size() && k < arr.size(); ++k) pio::get((*it)[k], arr[k]);
+    };
+    slots("pose", t.pose); slots("val", t.val); slots("r", t.r);
+}
+json put_outcome(const StepOutcome& o) {
+    using pio::put;
+    return json{{"seq", o.seq}, {"leg", o.leg}, {"kind", o.kind}, {"touched", o.touched}, {"hang", o.hang}, {"ticks", o.ticks},
+                {"from", put(o.from)}, {"land", put(o.land)}, {"h_pred", put(o.h_pred)}, {"h_touch", put(o.h_touch)}, {"moves", put(o.moves)}};
+}
+void get_outcome(const json& j, StepOutcome& o) {
+    pio::get_if(j, "seq", o.seq); pio::get_if(j, "leg", o.leg); pio::get_if(j, "kind", o.kind); pio::get_if(j, "touched", o.touched); pio::get_if(j, "hang", o.hang);
+    pio::get_if(j, "ticks", o.ticks); pio::get_if(j, "from", o.from); pio::get_if(j, "land", o.land); pio::get_if(j, "h_pred", o.h_pred); pio::get_if(j, "h_touch", o.h_touch);
+    pio::get_if(j, "moves", o.moves);
+}
+} // namespace
+
+void StepExecutor::save(nlohmann::json& keep, nlohmann::json& ep) const {
+    SP_PUT(keep, land_err_ms_); SP_PUT(keep, lift_rise_pad_ema_); SP_PUT(keep, a_lin_z_ema_); SP_PUT(keep, ik_err_ema_); SP_PUT(keep, lm_waived_);
+    SP_PUT(keep, yank_stall_seen_); SP_PUT(keep, yanks_); SP_PUT(keep, yank_by_imu_); SP_PUT(keep, yank_by_cur_); SP_PUT(keep, yank_gave_up_);
+    SP_PUT(keep, path_raises_); SP_PUT(keep, path_raise_sum_); SP_PUT(keep, rl_armed_n_); SP_PUT(keep, rl_released_n_); SP_PUT(keep, rl_raised_n_);
+    SP_PUT(keep, rl_rising_ticks_); SP_PUT(keep, rl_capped_n_); SP_PUT(keep, rl_rise_sum_); SP_PUT(keep, rl_raise_sum_); SP_PUT(keep, obstacle_hits_);
+    SP_PUT(keep, heading_room_skips_); SP_PUT(keep, land_h_rejected_); SP_PUT(keep, settle_ticks_); SP_PUT(keep, turns_passed_);
+    SP_PUT(keep, shift_blocked_); SP_PUT(keep, retreats_); SP_PUT(keep, steps_no_advance_); SP_PUT(keep, hold_silent_ticks_);
+    SP_PUT(keep, lift_touches_); SP_PUT(keep, lift_creep_touches_); SP_PUT(keep, lift_pad_first_); SP_PUT(keep, lift_shadow_fires_);
+    SP_PUT(keep, lift_shadow_first_); SP_PUT(keep, lift_shadow_sunk_); SP_PUT(keep, lift_shadow_creep_); SP_PUT(keep, lift_rise_last_);
+    SP_PUT(keep, lift_back_last_); SP_PUT(keep, deadlock_ticks_); SP_PUT(keep, land_err_last_); SP_PUT(keep, landings_); SP_PUT(keep, missed_);
+    SP_PUT(keep, fast_ticks_); SP_PUT(keep, slow_ticks_); SP_PUT(keep, edge_moves_); SP_PUT(keep, edge_stuck_); SP_PUT(keep, creep_load_ticks_);
+    SP_PUT(keep, advance_yields_); SP_PUT(keep, relief_steps_); SP_PUT(keep, relief_none_); SP_PUT(keep, lower_fold_ticks_); SP_PUT(keep, hangs_);
+    SP_PUT(keep, hangs_by_contact_); SP_PUT(keep, hangs_by_drag_); SP_PUT(keep, reloc_n_); SP_PUT(keep, reloc_sum_); SP_PUT(keep, reloc_top_);
+    SP_PUT(keep, reloc_off_); SP_PUT(keep, reloc_resid_); SP_PUT(keep, clips_); SP_PUT(keep, null_steps_); SP_PUT(keep, depth_caps_);
+    SP_PUT(keep, reseeds_); SP_PUT(keep, returns_); SP_PUT(keep, return_ticks_); SP_PUT(keep, return_timeouts_); SP_PUT(keep, return_lowered_);
+    SP_PUT(keep, crouch_ticks_); SP_PUT(keep, plan_reached_); SP_PUT(keep, steps_); SP_PUT(keep, cycles_); SP_PUT(keep, shift_exhausted_);
+    SP_PUT(keep, shift_ticks_); SP_PUT(keep, lower_sunk_); SP_PUT(keep, phase_timeouts_); SP_PUT(keep, sb_seen_); SP_PUT(keep, sb_backs_);
+    SP_PUT(keep, sb_from_shift_); SP_PUT(keep, sb_from_lift_); SP_PUT(keep, sb_stood_down_); SP_PUT(keep, sb_other_); SP_PUT(keep, sb_went_);
+    SP_PUT(keep, sb_ticks_); SP_PUT(keep, sb_dist_); SP_PUT(keep, st_n_); SP_PUT(keep, st_lift_); SP_PUT(keep, st_swing_); SP_PUT(keep, st_lower_);
+    SP_PUT(keep, st_left_); SP_PUT(keep, st_stood_); SP_PUT(keep, st_dist_); SP_PUT(keep, outcome_seq_);
+    SP_PUT(ep, phase_); SP_PUT(ep, leg_); SP_PUT(ep, angles_); SP_PUT(ep, toe_tgt_); SP_PUT(ep, neutral_); SP_PUT(ep, ground_h_);
+    SP_PUT(ep, shift_acc_); SP_PUT(ep, lift_h_); SP_PUT(ep, land_h_); SP_PUT(ep, lift_dy_); SP_PUT(ep, land_); SP_PUT(ep, phase_ticks_);
+    SP_PUT(ep, engaged_at_); SP_PUT(ep, tick_now_); SP_PUT(ep, yank_step_n_); SP_PUT(ep, catch_latch_); SP_PUT(ep, rl_armed_);
+    SP_PUT(ep, rl_released_); SP_PUT(ep, rl_off_run_); SP_PUT(ep, rl_cap_); SP_PUT(ep, left_ground_); SP_PUT(ep, obstacle_run_); SP_PUT(ep, px_);
+    SP_PUT(ep, py_); SP_PUT(ep, yaw_ref_); SP_PUT(ep, yaw_err_); SP_PUT(ep, blocked_leg_); SP_PUT(ep, blocked_toe_); SP_PUT(ep, fwd_acc_);
+    SP_PUT(ep, fwd_blocked_); SP_PUT(ep, still_ticks_); SP_PUT(ep, centre_off_); SP_PUT(ep, bear_); SP_PUT(ep, bearing_); SP_PUT(ep, touch_run_);
+    SP_PUT(ep, lt_back_); SP_PUT(ep, lt_back_ticks_); SP_PUT(ep, lt_back_pose_); SP_PUT(ep, lift_latch_); SP_PUT(ep, hold_); SP_PUT(ep, creep_);
+    SP_PUT(ep, air_ticks_); SP_PUT(ep, last_step_tick_); SP_PUT(ep, shift_dx_); SP_PUT(ep, shift_dz_); SP_PUT(ep, elev_); SP_PUT(ep, elev_landed_);
+    SP_PUT(ep, land_sigma_); SP_PUT(ep, relief_for_); SP_PUT(ep, relief_pending_); SP_PUT(ep, relief_land_); SP_PUT(ep, hang_run_);
+    SP_PUT(ep, free_pending_); SP_PUT(ep, free_retract_left_); SP_PUT(ep, hang_count_); SP_PUT(ep, swing_v_fwd_); SP_PUT(ep, swing_d_fwd_);
+    SP_PUT(ep, free_out_dx_); SP_PUT(ep, free_out_dy_); SP_PUT(ep, unload_shift_only_); SP_PUT(ep, reloc_active_); SP_PUT(ep, reloc_planned_);
+    SP_PUT(ep, reloc_switched_); SP_PUT(ep, reloc_hang_); SP_PUT(ep, reloc_plan_leg_); SP_PUT(ep, reloc_from_); SP_PUT(ep, reloc_vec_);
+    SP_PUT(ep, clip_run_); SP_PUT(ep, lower_retreats_); SP_PUT(ep, miss_count_); SP_PUT(ep, lift_from_); SP_PUT(ep, front_drop_);
+    SP_PUT(ep, pinned_ticks_); SP_PUT(ep, reseeding_); SP_PUT(ep, crouch_); SP_PUT(ep, ret_h_); SP_PUT(ep, ret_h_goal_m_); SP_PUT(ep, ret_place_);
+    SP_PUT(ep, plan_active_); SP_PUT(ep, plan_pending_); SP_PUT(ep, plan_land_); SP_PUT(ep, plan_sx_); SP_PUT(ep, plan_sz_); SP_PUT(ep, plan_done_x_);
+    SP_PUT(ep, plan_done_z_); SP_PUT(ep, plan_score_); SP_PUT(ep, sb_backing_); SP_PUT(ep, sb_after_); SP_PUT(ep, sb_x_); SP_PUT(ep, sb_z_);
+    SP_PUT(ep, sb_left_x_); SP_PUT(ep, sb_left_z_); SP_PUT(ep, sb_count_); SP_PUT(ep, st_free_); SP_PUT(ep, st_prev_); SP_PUT(ep, st_free_low_);
+    SP_PUT(ep, st_prev_low_); SP_PUT(ep, st_run_); SP_PUT(ep, st_done_); SP_PUT(ep, st_landing_); SP_PUT(ep, st_step_); SP_PUT(ep, st_count_);
+    SP_PUT(ep, go_tick_);
+    ep["lt_"] = put_track(lt_);
+    { json a = json::array(); for (auto const& c : ct_) a.push_back(put_track(c)); ep["ct_"] = a; }
+    ep["outcome_"] = put_outcome(outcome_);
+    json sk = json::object(), se = json::object(); stall_.save(sk, se); keep["stall_"] = sk; ep["stall_"] = se;
+    json gk = json::object(), ge = json::object(); sag_.save(gk, ge); keep["sag_"] = gk; ep["sag_"] = ge;
+    json yk = json::object(), ye = json::object(); yank_.save(yk, ye); keep["yank_"] = yk; ep["yank_"] = ye;
+}
+
+void StepExecutor::load(const nlohmann::json& keep, const nlohmann::json* ep) {
+    SP_GET(keep, land_err_ms_); SP_GET(keep, lift_rise_pad_ema_); SP_GET(keep, a_lin_z_ema_); SP_GET(keep, ik_err_ema_); SP_GET(keep, lm_waived_);
+    SP_GET(keep, yank_stall_seen_); SP_GET(keep, yanks_); SP_GET(keep, yank_by_imu_); SP_GET(keep, yank_by_cur_); SP_GET(keep, yank_gave_up_);
+    SP_GET(keep, path_raises_); SP_GET(keep, path_raise_sum_); SP_GET(keep, rl_armed_n_); SP_GET(keep, rl_released_n_); SP_GET(keep, rl_raised_n_);
+    SP_GET(keep, rl_rising_ticks_); SP_GET(keep, rl_capped_n_); SP_GET(keep, rl_rise_sum_); SP_GET(keep, rl_raise_sum_); SP_GET(keep, obstacle_hits_);
+    SP_GET(keep, heading_room_skips_); SP_GET(keep, land_h_rejected_); SP_GET(keep, settle_ticks_); SP_GET(keep, turns_passed_);
+    SP_GET(keep, shift_blocked_); SP_GET(keep, retreats_); SP_GET(keep, steps_no_advance_); SP_GET(keep, hold_silent_ticks_);
+    SP_GET(keep, lift_touches_); SP_GET(keep, lift_creep_touches_); SP_GET(keep, lift_pad_first_); SP_GET(keep, lift_shadow_fires_);
+    SP_GET(keep, lift_shadow_first_); SP_GET(keep, lift_shadow_sunk_); SP_GET(keep, lift_shadow_creep_); SP_GET(keep, lift_rise_last_);
+    SP_GET(keep, lift_back_last_); SP_GET(keep, deadlock_ticks_); SP_GET(keep, land_err_last_); SP_GET(keep, landings_); SP_GET(keep, missed_);
+    SP_GET(keep, fast_ticks_); SP_GET(keep, slow_ticks_); SP_GET(keep, edge_moves_); SP_GET(keep, edge_stuck_); SP_GET(keep, creep_load_ticks_);
+    SP_GET(keep, advance_yields_); SP_GET(keep, relief_steps_); SP_GET(keep, relief_none_); SP_GET(keep, lower_fold_ticks_); SP_GET(keep, hangs_);
+    SP_GET(keep, hangs_by_contact_); SP_GET(keep, hangs_by_drag_); SP_GET(keep, reloc_n_); SP_GET(keep, reloc_sum_); SP_GET(keep, reloc_top_);
+    SP_GET(keep, reloc_off_); SP_GET(keep, reloc_resid_); SP_GET(keep, clips_); SP_GET(keep, null_steps_); SP_GET(keep, depth_caps_);
+    SP_GET(keep, reseeds_); SP_GET(keep, returns_); SP_GET(keep, return_ticks_); SP_GET(keep, return_timeouts_); SP_GET(keep, return_lowered_);
+    SP_GET(keep, crouch_ticks_); SP_GET(keep, plan_reached_); SP_GET(keep, steps_); SP_GET(keep, cycles_); SP_GET(keep, shift_exhausted_);
+    SP_GET(keep, shift_ticks_); SP_GET(keep, lower_sunk_); SP_GET(keep, phase_timeouts_); SP_GET(keep, sb_seen_); SP_GET(keep, sb_backs_);
+    SP_GET(keep, sb_from_shift_); SP_GET(keep, sb_from_lift_); SP_GET(keep, sb_stood_down_); SP_GET(keep, sb_other_); SP_GET(keep, sb_went_);
+    SP_GET(keep, sb_ticks_); SP_GET(keep, sb_dist_); SP_GET(keep, st_n_); SP_GET(keep, st_lift_); SP_GET(keep, st_swing_); SP_GET(keep, st_lower_);
+    SP_GET(keep, st_left_); SP_GET(keep, st_stood_); SP_GET(keep, st_dist_); SP_GET(keep, outcome_seq_);
+    const json none = json::object();
+    auto sub = [](const json& o, const char* k) -> const json* { if (!o.is_object()) return nullptr; auto it = o.find(k); return it == o.end() ? nullptr : &*it; };
+    { const json* e = ep ? sub(*ep, "stall_") : nullptr; const json* k = sub(keep, "stall_"); stall_.load(k ? *k : none, e); }
+    { const json* e = ep ? sub(*ep, "sag_") : nullptr; const json* k = sub(keep, "sag_"); sag_.load(k ? *k : none, e); }
+    { const json* e = ep ? sub(*ep, "yank_") : nullptr; const json* k = sub(keep, "yank_"); yank_.load(k ? *k : none, e); }
+    if (!ep) return;
+    const json& e = *ep;
+    SP_GET(e, phase_); SP_GET(e, leg_); SP_GET(e, angles_); SP_GET(e, toe_tgt_); SP_GET(e, neutral_); SP_GET(e, ground_h_); SP_GET(e, shift_acc_);
+    SP_GET(e, lift_h_); SP_GET(e, land_h_); SP_GET(e, lift_dy_); SP_GET(e, land_); SP_GET(e, phase_ticks_); SP_GET(e, engaged_at_);
+    SP_GET(e, tick_now_); SP_GET(e, yank_step_n_); SP_GET(e, catch_latch_); SP_GET(e, rl_armed_); SP_GET(e, rl_released_); SP_GET(e, rl_off_run_);
+    SP_GET(e, rl_cap_); SP_GET(e, left_ground_); SP_GET(e, obstacle_run_); SP_GET(e, px_); SP_GET(e, py_); SP_GET(e, yaw_ref_); SP_GET(e, yaw_err_);
+    SP_GET(e, blocked_leg_); SP_GET(e, blocked_toe_); SP_GET(e, fwd_acc_); SP_GET(e, fwd_blocked_); SP_GET(e, still_ticks_); SP_GET(e, centre_off_);
+    SP_GET(e, bear_); SP_GET(e, bearing_); SP_GET(e, touch_run_); SP_GET(e, lt_back_); SP_GET(e, lt_back_ticks_); SP_GET(e, lt_back_pose_);
+    SP_GET(e, lift_latch_); SP_GET(e, hold_); SP_GET(e, creep_); SP_GET(e, air_ticks_); SP_GET(e, last_step_tick_); SP_GET(e, shift_dx_);
+    SP_GET(e, shift_dz_); SP_GET(e, elev_); SP_GET(e, elev_landed_); SP_GET(e, land_sigma_); SP_GET(e, relief_for_); SP_GET(e, relief_pending_);
+    SP_GET(e, relief_land_); SP_GET(e, hang_run_); SP_GET(e, free_pending_); SP_GET(e, free_retract_left_); SP_GET(e, hang_count_);
+    SP_GET(e, swing_v_fwd_); SP_GET(e, swing_d_fwd_); SP_GET(e, free_out_dx_); SP_GET(e, free_out_dy_); SP_GET(e, unload_shift_only_);
+    SP_GET(e, reloc_active_); SP_GET(e, reloc_planned_); SP_GET(e, reloc_switched_); SP_GET(e, reloc_hang_); SP_GET(e, reloc_plan_leg_);
+    SP_GET(e, reloc_from_); SP_GET(e, reloc_vec_); SP_GET(e, clip_run_); SP_GET(e, lower_retreats_); SP_GET(e, miss_count_); SP_GET(e, lift_from_);
+    SP_GET(e, front_drop_); SP_GET(e, pinned_ticks_); SP_GET(e, reseeding_); SP_GET(e, crouch_); SP_GET(e, ret_h_); SP_GET(e, ret_h_goal_m_);
+    SP_GET(e, ret_place_); SP_GET(e, plan_active_); SP_GET(e, plan_pending_); SP_GET(e, plan_land_); SP_GET(e, plan_sx_); SP_GET(e, plan_sz_);
+    SP_GET(e, plan_done_x_); SP_GET(e, plan_done_z_); SP_GET(e, plan_score_); SP_GET(e, sb_backing_); SP_GET(e, sb_after_); SP_GET(e, sb_x_);
+    SP_GET(e, sb_z_); SP_GET(e, sb_left_x_); SP_GET(e, sb_left_z_); SP_GET(e, sb_count_); SP_GET(e, st_free_); SP_GET(e, st_prev_);
+    SP_GET(e, st_free_low_); SP_GET(e, st_prev_low_); SP_GET(e, st_run_); SP_GET(e, st_done_); SP_GET(e, st_landing_); SP_GET(e, st_step_);
+    SP_GET(e, st_count_); SP_GET(e, go_tick_);
+    if (const json* p = sub(e, "lt_")) get_track(*p, lt_);
+    if (const json* p = sub(e, "ct_"); p && p->is_array()) for (size_t i = 0; i < p->size() && i < ct_.size(); ++i) get_track((*p)[i], ct_[i]);
+    if (const json* p = sub(e, "outcome_")) get_outcome(*p, outcome_);
+}
+
 } // namespace ogma::stepper

@@ -1,4 +1,6 @@
 #include "ogma/modules/EPM.hpp"
+#include "v3/ordered_replay.hpp"
+#include "ogma/MessageJson.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -1072,6 +1074,17 @@ nlohmann::json EPM::snapshot_state() const {
         for (auto const& [dst, cnt] : succ) m[std::to_string(dst)] = cnt;
         trans[std::to_string(src)] = std::move(m);
     }
+    // The same counts in their hash order, with bucket counts, and the rest of the running state
+    // (2026-11-28, brain persistence: the shadow check found these lost or reordered on restore).
+    // transition_logprob_surprise() sums a row in iteration order, so the order is behaviour.
+    nlohmann::json trans_ord = nlohmann::json::array();
+    for (auto const& [src, succ] : transition_counts_) {
+        nlohmann::json row = nlohmann::json::array();
+        for (auto const& [dst, cnt] : succ) row.push_back({dst, cnt});
+        trans_ord.push_back({src, succ.bucket_count(), std::move(row)});
+    }
+    nlohmann::json wins = nlohmann::json::array();
+    for (auto const& [id, n] : winner_counts_) wins.push_back({id, n});
     nlohmann::json out = nlohmann::json{
         {"version",                       1},
         {"gng",                           gng_json},
@@ -1088,7 +1101,19 @@ nlohmann::json EPM::snapshot_state() const {
         {"min_insertion_error_scale",     min_insertion_error_scale_},
         {"mitosis_threshold_scale",       mitosis_threshold_scale_},
         {"novelty_threshold_scale",       novelty_threshold_scale_},
+        {"transition_order",              trans_ord},
+        {"transition_bkt",                transition_counts_.bucket_count()},
+        {"winner_counts",                 wins},
+        {"winner_bkt",                    winner_counts_.bucket_count()},
+        {"qe_ema",                        {qe_mean_ema_, qe_sq_ema_, qe_lag1_ema_, prev_qe_}},
+        {"has_prev_qe",                   has_prev_qe_},
+        {"sub_rate_tick_count",           sub_rate_tick_count_},
+        {"last_just_mitosis",             last_just_mitosis_},
     };
+    if (frozen_last_input_.size() > 0)
+        out["frozen_last_input"] = std::vector<float>(frozen_last_input_.data(), frozen_last_input_.data() + frozen_last_input_.size());
+    if (last_published_token_)   // the sub-rate EPM republishes it on the ticks it skips
+        out["last_token"] = message_to_json(*last_published_token_);
     // Commissioning state.  Emitted ONLY when the feature is enabled, so every
     // config that leaves dim_autocal_ticks at 0 produces a byte-identical
     // snapshot to before this feature existed (the gain-0 guard extends to the
@@ -1130,12 +1155,10 @@ void EPM::restore_state(nlohmann::json const& s) {
                                  std::to_string(version));
     }
     if (gng_ && s.contains("gng") && !s["gng"].is_null()) {
-        *gng_ = ami_ogma::v3::GNG::from_json(s["gng"]);
-        // from_json builds a fresh Config; the learning switch is this
-        // instance's param, not snapshot state, so re-apply it.  Without this a
-        // restore (or clone) of a frozen EPM would silently resume learning.
-        gng_->set_learning_enabled(learning_enabled_);
-        gng_->set_bake_min_entries(bake_min_entries_);   // likewise this instance's param
+        // State into the configured GNG (2026-11-28): replacing it with GNG::from_json rebuilt the
+        // config from the file, so every rate the file does not carry (epsilon_b, epsilon_n, alpha,
+        // beta, max_nodes, bake_gate, mitosis) came back at its default.
+        gng_->load_state(s["gng"]);
     }
     has_prev_prototype_ = s.value("has_prev_prototype", false);
     if (has_prev_prototype_ && s.contains("prev_winner_prototype") &&
@@ -1154,7 +1177,14 @@ void EPM::restore_state(nlohmann::json const& s) {
     if (s.contains("history_trace") && s["history_trace"].is_array())
         for (auto const& v : s["history_trace"]) history_trace_.push_back(v.get<int>());
     transition_counts_.clear();
-    if (s.contains("transition_counts") && s["transition_counts"].is_object()) {
+    if (s.contains("transition_order") && s["transition_order"].is_array()) {
+        ami_ogma::detail::replay_ordered(transition_counts_, s.value("transition_bkt", size_t(0)), s["transition_order"],
+            [](auto& m, nlohmann::json const& r) {
+                auto& row = m[r.at(0).get<int>()];
+                ami_ogma::detail::replay_ordered(row, r.at(1).get<size_t>(), r.at(2),
+                    [](auto& rr, nlohmann::json const& e) { rr[e.at(0).get<int>()] = e.at(1).get<int>(); });
+            });
+    } else if (s.contains("transition_counts") && s["transition_counts"].is_object()) {
         for (auto const& [src_str, succ] : s["transition_counts"].items()) {
             int src = std::stoi(src_str);
             for (auto const& [dst_str, cnt] : succ.items()) {
@@ -1168,6 +1198,31 @@ void EPM::restore_state(nlohmann::json const& s) {
     min_insertion_error_scale_ = s.value("min_insertion_error_scale", min_insertion_error_scale_);
     mitosis_threshold_scale_   = s.value("mitosis_threshold_scale",   mitosis_threshold_scale_);
     novelty_threshold_scale_   = s.value("novelty_threshold_scale",   novelty_threshold_scale_);
+    if (s.contains("winner_counts") && s["winner_counts"].is_array())
+        ami_ogma::detail::replay_ordered(winner_counts_, s.value("winner_bkt", size_t(0)), s["winner_counts"],
+            [](auto& m, nlohmann::json const& e) { m[e.at(0).get<int>()] = e.at(1).get<int>(); });
+    if (s.contains("qe_ema") && s["qe_ema"].is_array() && s["qe_ema"].size() == 4) {
+        qe_mean_ema_ = s["qe_ema"][0].get<float>(); qe_sq_ema_ = s["qe_ema"][1].get<float>();
+        qe_lag1_ema_ = s["qe_ema"][2].get<float>(); prev_qe_   = s["qe_ema"][3].get<float>();
+    }
+    has_prev_qe_         = s.value("has_prev_qe", has_prev_qe_);
+    sub_rate_tick_count_ = s.value("sub_rate_tick_count", sub_rate_tick_count_);
+    last_just_mitosis_   = s.value("last_just_mitosis", last_just_mitosis_);
+    if (s.contains("frozen_last_input") && s["frozen_last_input"].is_array()) {
+        auto f = s["frozen_last_input"].get<std::vector<float>>();
+        frozen_last_input_ = Eigen::Map<const Eigen::VectorXf>(f.data(), Eigen::Index(f.size()));
+    }
+    if (s.contains("last_token")) {
+        auto m = message_from_json(s["last_token"]);
+        auto r = std::dynamic_pointer_cast<const RealityToken>(m);
+        last_published_token_ = r ? std::make_shared<RealityToken>(*r) : nullptr;
+    }
+    // Inputs are consumed and cleared every tick, and a snapshot is taken at a tick's end: none is held.
+    pending_image_.reset(); pending_audio_.reset(); pending_proprio_.reset();
+    pending_reality_.reset(); pending_consensus_.reset();
+    // The neuromodulated GNG settings are pushed by apply_neuro_scaling() when a NeuroState arrives;
+    // push the restored scales now so the first tick after a restore runs with them.
+    apply_neuro_scaling();
 
     // Commissioning state.  Absent from snapshots taken with the feature off,
     // and from every pre-feature snapshot — in both cases the defaults set by

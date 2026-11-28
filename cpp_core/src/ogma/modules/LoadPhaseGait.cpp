@@ -7,6 +7,8 @@
 #include <cmath>
 #include <stdexcept>
 #include <typeindex>
+#include <type_traits>
+#include "ogma/PersistJson.hpp"
 
 namespace ogma {
 
@@ -480,14 +482,64 @@ void LoadPhaseGait::tick(uint64_t tick_id) {
     }
 }
 
+// Brain persistence (2026-11-28): every field a tick carries forward goes under "persist".  Not saved:
+// contact_, load_, toe_x_/toe_z_, lift_margin_, belly_, track_ratio_ and the have_* flags -- latest copies
+// of input messages, refilled by the clone's bus replay before restore_state.
 nlohmann::json LoadPhaseGait::snapshot_state() const {
-    return nlohmann::json{{"version", 1}, {"phase", phase_}, {"ticks", ticks_}};
+    nlohmann::json p{
+        {"period_eff", ogma::persist::jnum(period_eff_)},
+        {"share", share_}, {"omega_eff", omega_eff_}, {"load_ref", load_ref_},
+        {"prev_contact", std::vector<int>(prev_contact_.begin(), prev_contact_.end())},
+        {"td_c", td_c_}, {"td_s", td_s_}, {"lo_c", lo_c_}, {"lo_s", lo_s_}, {"td_n", td_n_}, {"lo_n", lo_n_},
+        {"pair_c", pair_c_}, {"pair_s", pair_s_},
+        {"retro_ema", retro_ema_}, {"agree_ema", agree_ema_}, {"swing_ema", swing_ema_},
+        {"touchdowns", touchdowns_},
+        {"theta", theta_}, {"hold_n", hold_n_}, {"watch_left", watch_left_},
+        {"watch_ref", watch_ref_}, {"watch_min", watch_min_},
+        {"sg", {sg_holds_, sg_hold_ticks_, sg_released_, sg_liftoffs_, sg_dips_, sg_learned_}},
+        {"sg_margin_ema", sg_margin_ema_},
+        {"mg", {mg_holds_, mg_hold_ticks_, mg_released_, mg_liftoffs_, mg_max_hold_, mg_all_held_ticks_}},
+        {"mg_margin_ema", mg_margin_ema_},
+    };
+    return nlohmann::json{{"version", 1}, {"phase", phase_}, {"ticks", ticks_}, {"persist", std::move(p)}};
 }
 void LoadPhaseGait::restore_state(nlohmann::json const& s) {
     if (s.is_null() || s.empty() || s.value("version", 0) != 1) return;
     auto ph = s.value("phase", std::vector<float>{});
     if (ph.size() == phase_.size()) phase_ = ph;
     ticks_ = s.value("ticks", int64_t{0});
+    if (!s.contains("persist") || !s["persist"].is_object()) return;
+    auto const& p = s["persist"];
+    auto ld = [&](const char* key, auto& dst) {          // same-length vectors only (sized by n_legs at setup)
+        if (!p.contains(key)) return;
+        auto v = p[key].get<std::decay_t<decltype(dst)>>();
+        if (v.size() == dst.size()) dst = std::move(v);
+    };
+    if (p.contains("period_eff")) period_eff_ = ogma::persist::num(p["period_eff"]);
+    ld("share", share_); ld("omega_eff", omega_eff_); ld("load_ref", load_ref_);
+    if (p.contains("prev_contact")) {
+        auto v = p["prev_contact"].get<std::vector<int>>();
+        for (size_t i = 0; i < prev_contact_.size() && i < v.size(); ++i) prev_contact_[i] = uint8_t(v[i]);
+    }
+    ld("td_c", td_c_); ld("td_s", td_s_); ld("lo_c", lo_c_); ld("lo_s", lo_s_); ld("td_n", td_n_); ld("lo_n", lo_n_);
+    ld("pair_c", pair_c_); ld("pair_s", pair_s_);
+    retro_ema_  = p.value("retro_ema", retro_ema_);
+    agree_ema_  = p.value("agree_ema", agree_ema_);
+    swing_ema_  = p.value("swing_ema", swing_ema_);
+    touchdowns_ = p.value("touchdowns", touchdowns_);
+    ld("theta", theta_); ld("hold_n", hold_n_); ld("watch_left", watch_left_);
+    ld("watch_ref", watch_ref_); ld("watch_min", watch_min_);
+    if (p.contains("sg") && p["sg"].size() == 6) {
+        auto const& g = p["sg"];
+        sg_holds_ = g[0]; sg_hold_ticks_ = g[1]; sg_released_ = g[2]; sg_liftoffs_ = g[3]; sg_dips_ = g[4]; sg_learned_ = g[5];
+    }
+    sg_margin_ema_ = p.value("sg_margin_ema", sg_margin_ema_);
+    if (p.contains("mg") && p["mg"].size() == 6) {
+        auto const& g = p["mg"];
+        mg_holds_ = g[0]; mg_hold_ticks_ = g[1]; mg_released_ = g[2]; mg_liftoffs_ = g[3]; mg_max_hold_ = g[4];
+        mg_all_held_ticks_ = g[5];
+    }
+    mg_margin_ema_ = p.value("mg_margin_ema", mg_margin_ema_);
 }
 nlohmann::json LoadPhaseGait::diag_snapshot() const {
     const size_t n = size_t(n_legs_);

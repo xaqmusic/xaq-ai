@@ -2,6 +2,7 @@
 // StuckSense.cpp  --  see the header
 // =============================================================================
 #include "ogma/modules/StuckSense.hpp"
+#include "ogma/PersistJson.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -255,11 +256,49 @@ void StuckSense::tick(uint64_t tick_id) {
 }
 
 nlohmann::json StuckSense::snapshot_state() const {
-    return nlohmann::json{{"version", 1}, {"score", score_}, {"measurements", measurements_}};
+    using ogma::persist::jnum;
+    // The running state (2026-11-28, brain persistence: the shadow check found cmd_ema diverging after a restore).
+    nlohmann::json ring = nlohmann::json::array();
+    for (auto const& q : ring_) ring.push_back({jnum(q.r), q.valid, jnum(q.vfwd), jnum(q.cmd)});
+    nlohmann::json yr = nlohmann::json::array();
+    for (double y : yaw_ring_) yr.push_back(jnum(y));
+    nlohmann::json persist = {
+        {"ring",        ring},
+        {"yaw_ring",    yr},
+        {"yaw_rate",    jnum(yaw_rate_)},
+        {"cmd_ema",     jnum(cmd_ema_)},
+        {"deficit",     deficit_},
+        {"measured",    measured_},
+        {"v_ema",       jnum(v_ema_)},
+        {"v_ref",       jnum(v_ref_)},
+        {"stall",       stall_},
+        {"range_score", range_score_},
+        {"expected",    jnum(expected_)},
+        {"observed",    jnum(observed_)},
+    };
+    return nlohmann::json{{"version", 1}, {"score", score_}, {"measurements", measurements_}, {"persist", persist}};
 }
 void StuckSense::restore_state(nlohmann::json const& s) {
+    using ogma::persist::num;
     if (s.is_null() || s.empty() || s.value("version", 0) != 1) return;
     score_ = s.value("score", 0.0f); measurements_ = s.value("measurements", int64_t{0});
+    if (!s.contains("persist") || !s["persist"].is_object()) return;
+    auto const& pr = s["persist"];
+    ring_.clear();
+    for (auto const& q : pr.value("ring", nlohmann::json::array()))
+        if (q.is_array() && q.size() == 4) ring_.push_back(Sample{num(q[0]), q[1].get<bool>(), num(q[2]), num(q[3])});
+    yaw_ring_.clear();
+    for (auto const& y : pr.value("yaw_ring", nlohmann::json::array())) yaw_ring_.push_back(num(y));
+    if (pr.contains("yaw_rate")) yaw_rate_ = num(pr["yaw_rate"]);
+    if (pr.contains("cmd_ema"))  cmd_ema_  = num(pr["cmd_ema"]);
+    deficit_     = pr.value("deficit", deficit_);
+    measured_    = pr.value("measured", measured_);
+    if (pr.contains("v_ema"))    v_ema_    = num(pr["v_ema"]);
+    if (pr.contains("v_ref"))    v_ref_    = num(pr["v_ref"]);
+    stall_       = pr.value("stall", stall_);
+    range_score_ = pr.value("range_score", range_score_);
+    if (pr.contains("expected")) expected_ = num(pr["expected"]);
+    if (pr.contains("observed")) observed_ = num(pr["observed"]);
 }
 nlohmann::json StuckSense::diag_snapshot() const {
     return nlohmann::json{{"score", score_}, {"stall", stall_}, {"range_score", range_score_},

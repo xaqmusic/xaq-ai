@@ -179,6 +179,7 @@ add_library(ogma_core
     src/ogma/ModuleRegistry.cpp
     src/ogma/Scheduler.cpp
     src/ogma/OgmaInstance.cpp
+    src/ogma/MessageJson.cpp
     src/ogma/GraphConfig.cpp
     src/ogma/LiveGraph.cpp
     src/ogma/PayloadTypeName.cpp

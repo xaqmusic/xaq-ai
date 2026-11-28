@@ -46,6 +46,10 @@ public:
     double plan_model_margin_ = 0.0; int64_t model_bias_n_ = 0; double model_bias_sum_ = 0.0;
     void check_drift(double cx, double cz, double need);
     void diagnose_block(int leg, double cx, double cz, double need);
+    // snapshot (2026-11-28, brain persistence): `keep` gets the instruments' books; `ep` the EPISODE -- the wave's position, the
+    // drift prediction for the next leg, the hold's home, the overdue/escape/jump latches (load with ep == nullptr leaves them fresh)
+    void save(nlohmann::json& keep, nlohmann::json& ep) const;
+    void load(const nlohmann::json& keep, const nlohmann::json* ep);
 
     const StepperInputs& in_; const SupportFloor& floor_; LoadBook& book_; const body::LegSolver& kin_; uint32_t& rng_; const StepExecutor& ex_;
 

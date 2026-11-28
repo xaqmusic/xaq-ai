@@ -2,6 +2,7 @@
 // BearingToIntent.cpp  --  see the header
 // =============================================================================
 #include "ogma/modules/BearingToIntent.hpp"
+#include "ogma/PersistJson.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -200,11 +201,27 @@ void BearingToIntent::tick(uint64_t tick_id) {
 }
 
 nlohmann::json BearingToIntent::snapshot_state() const {
-    return nlohmann::json{{"version", 1}, {"ref_yaw", ref_yaw_}, {"ref_set", ref_set_}, {"msgs", msgs_}};
+    // The rest of the running state (2026-11-28, brain persistence): the override counter and the last output.
+    nlohmann::json persist = {
+        {"override_msgs", override_msgs_},
+        {"active", active_},
+        {"vx", ogma::persist::jnum(vx_)}, {"vy", ogma::persist::jnum(vy_)},
+        {"speed", ogma::persist::jnum(speed_)}, {"err", ogma::persist::jnum(err_)},
+    };
+    return nlohmann::json{{"version", 1}, {"ref_yaw", ogma::persist::jnum(ref_yaw_)}, {"ref_set", ref_set_}, {"msgs", msgs_},
+                          {"persist", persist}};
 }
 void BearingToIntent::restore_state(nlohmann::json const& s) {
     if (s.is_null() || s.empty() || s.value("version", 0) != 1) return;
-    ref_yaw_ = s.value("ref_yaw", 0.0); ref_set_ = s.value("ref_set", false); msgs_ = s.value("msgs", int64_t{0});
+    ref_yaw_ = s.contains("ref_yaw") ? ogma::persist::num(s["ref_yaw"]) : 0.0;
+    ref_set_ = s.value("ref_set", false); msgs_ = s.value("msgs", int64_t{0});
+    if (s.contains("persist") && s["persist"].is_object()) {
+        auto const& pr = s["persist"];
+        override_msgs_ = pr.value("override_msgs", override_msgs_);
+        active_ = pr.value("active", active_);
+        auto f = [&](char const* k, float& v) { if (pr.contains(k)) v = float(ogma::persist::num(pr[k])); };
+        f("vx", vx_); f("vy", vy_); f("speed", speed_); f("err", err_);
+    }
 }
 nlohmann::json BearingToIntent::diag_snapshot() const {
     return nlohmann::json{{"active", active_}, {"err", err_}, {"vx", vx_}, {"vy", vy_}, {"speed", speed_},

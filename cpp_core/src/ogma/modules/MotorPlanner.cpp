@@ -6,6 +6,10 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cmath>
+#include <type_traits>
+
+#include "ogma/PersistJson.hpp"
+#include "v3/ordered_replay.hpp"
 
 namespace ogma {
 
@@ -30,6 +34,55 @@ std::vector<std::string> svget(ParamMap const& p, std::string const& k) {
     return {};
 }
 constexpr float kTwoPi = 6.28318530718f;
+
+// ---- persistence helpers (brain persistence, 2026-11-28) ----
+using nlohmann::json;
+template <class T, size_t N> json ja(std::array<T, N> const& a) {
+    json o = json::array();
+    for (auto const& x : a) {
+        if constexpr (std::is_integral_v<T>) o.push_back(x);
+        else o.push_back(ogma::persist::jnum(double(x)));
+    }
+    return o;
+}
+template <class T, size_t N> void ga(json const& j, std::array<T, N>& a) {
+    if (!j.is_array() || j.size() != N) return;
+    for (size_t i = 0; i < N; ++i) {
+        if constexpr (std::is_integral_v<T>) a[i] = j[i].get<T>();
+        else a[i] = T(ogma::persist::num(j[i]));
+    }
+}
+template <class T, size_t M, size_t N> json ja2(std::array<std::array<T, M>, N> const& a) {
+    json o = json::array();
+    for (auto const& r : a) o.push_back(ja(r));
+    return o;
+}
+template <class T, size_t M, size_t N> void ga2(json const& j, std::array<std::array<T, M>, N>& a) {
+    if (!j.is_array() || j.size() != N) return;
+    for (size_t i = 0; i < N; ++i) ga(j[i], a[i]);
+}
+// An unordered int->float map in its iteration order, with its bucket count (ordered_replay.hpp).
+json jdist(std::unordered_map<int, float> const& d) {
+    json e = json::array();
+    for (auto const& [k, v] : d) e.push_back({k, ogma::persist::jnum(v)});
+    return json{{"bc", d.bucket_count()}, {"e", std::move(e)}};
+}
+void gdist(json const& j, std::unordered_map<int, float>& d) {
+    d.clear();
+    if (!j.is_object() || !j.contains("e")) return;
+    ami_ogma::detail::replay_ordered(d, j.value("bc", size_t(0)), j["e"],
+        [](auto& m, json const& e) { m[e.at(0).get<int>()] = float(ogma::persist::num(e.at(1))); });
+}
+json jvecf(std::vector<float> const& v) {
+    json o = json::array();
+    for (float x : v) o.push_back(ogma::persist::jnum(x));
+    return o;
+}
+void gvecf(json const& j, std::vector<float>& v) {
+    if (!j.is_array()) return;
+    v.clear();
+    for (auto const& x : j) v.push_back(float(ogma::persist::num(x)));
+}
 } // namespace
 
 constexpr std::array<int, MotorPlanner::kNumProbes> MotorPlanner::kProbes;
@@ -887,7 +940,7 @@ void MotorPlanner::author_judge_trial() {
     }
 }
 
-nlohmann::json MotorPlanner::snapshot_state() const {
+nlohmann::json MotorPlanner::module_json() const {
     nlohmann::json mod;
     nlohmann::json d = nlohmann::json::array(), t1 = nlohmann::json::array(),
                    tk = nlohmann::json::array(), ms = nlohmann::json::array(),
@@ -1018,17 +1071,195 @@ nlohmann::json MotorPlanner::snapshot_state() const {
                            {"override", plan_gate_override_ >= 0.5 ? 1 : 0},
                            {"distress", std::round(distress_ * 1000.0f) / 1000.0f}};
     }
-    return nlohmann::json{{"version", 1}, {"module", mod}};
+    return mod;
 }
 
-void MotorPlanner::restore_state(nlohmann::json const&) {}
+// Brain persistence (2026-11-28).  The "module" block is derived (ratios, rounded readouts) and cannot
+// be restored from; the raw state goes under "persist".  Not saved: cur_tok_, phi_, phi_seen_, cur_pose_,
+// pose_seen_, distress_ -- latest copies of input messages, refilled by the clone's bus replay (omega_ IS
+// saved: the rhythm handler integrates it).  Every unordered map is saved in iteration order with its
+// bucket count and rebuilt with replay_ordered: the cone's float sums, argmax ties and beam truncation
+// all iterate them.
+nlohmann::json MotorPlanner::snapshot_state() const {
+    using ogma::persist::jnum;
+    json p;
+    p["omega"] = omega_;
+    p["prev_tok"] = prev_tok_; p["prev_bin"] = prev_bin_;
+    p["n_obs"] = n_obs_;
+    {
+        json e = json::array();
+        for (auto const& [k, row] : trans_) e.push_back({k, jdist(row)});
+        p["trans"] = {{"bc", trans_.bucket_count()}, {"e", std::move(e)}};
+    }
+    {
+        json e = json::array();
+        for (auto const& [k, a] : tok_phase_) e.push_back({k, ja(a)});
+        p["tok_phase"] = {{"bc", tok_phase_.bucket_count()}, {"e", std::move(e)}};
+    }
+    {
+        json e = json::array();
+        for (auto const& [k, ps] : tok_pose_) e.push_back({k, ja(ps.mean), ja(ps.m2), ps.n});
+        p["tok_pose"] = {{"bc", tok_pose_.bucket_count()}, {"e", std::move(e)}};
+    }
+    {
+        json e = json::array();
+        for (auto const& pd : pending_)
+            e.push_back({{"due", pd.due}, {"depth", pd.depth}, {"tok0", pd.tok0}, {"dist", jdist(pd.dist)},
+                         {"pp", ja(pd.pred_pose)}, {"ppr", ja(pd.pred_pose_raw)}, {"ppb", ja(pd.pred_pose_base)},
+                         {"pose0", ja(pd.pose0)}, {"trial", pd.trial}});
+        p["pending"] = std::move(e);
+    }
+    p["acc_top1"] = ja(acc_top1_); p["acc_mass"] = ja(acc_mass_); p["acc_ent"] = ja(acc_ent_);
+    p["acc_topk"] = ja(acc_topk_); p["acc_pers"] = ja(acc_pers_); p["acc_n"] = ja(acc_n_);
+    p["acc_jerr"] = ja2(acc_jerr_); p["acc_jpers"] = ja2(acc_jpers_); p["acc_jerr_raw"] = ja2(acc_jerr_raw_);
+    p["marg_top1"] = jnum(marg_top1_); p["marg_n"] = marg_n_;
+    p["marginal"] = jdist(marginal_);
+    p["masked_out"] = masked_out_; p["mask_saturated"] = mask_saturated_;
+    p["roll_mean"] = jvecf(roll_mean_); p["roll_sd"] = jvecf(roll_sd_);
+    p["roll_raw_mean"] = jvecf(roll_raw_mean_); p["roll_raw_sd"] = jvecf(roll_raw_sd_);
+    p["mask_applied"] = mask_applied_; p["roll_len"] = roll_len_;
+    p["past"] = ja2(past_); p["past_head"] = past_head_; p["past_n"] = past_n_;
+    p["plan_pose"] = ja(plan_pose_); p["plan_w"] = ja(plan_w_); p["plan_tug"] = ja(plan_tug_);
+    p["plan_pose_valid"] = plan_pose_valid_; p["plan_published"] = plan_published_;
+    // The mask params the author writes at run time (also HotMutable params; saved here so the
+    // author's live trial is restored even if the params block is not applied).
+    p["mask"] = {jnum(mask_joint_), jnum(mask_joints_), jnum(mask_val_lo_), jnum(mask_val_hi_),
+                 jnum(mask_depth_lo_), jnum(mask_depth_hi_), jnum(mask_strength_)};
+    p["rng_state"] = rng_state_;
+    p["author_phase"] = author_phase_; p["author_t"] = author_t_;
+    p["trial_serial"] = trial_serial_; p["trials_done"] = trials_done_;
+    auto jspec = [](MaskSpec const& m) {
+        return json{m.joint, ogma::persist::jnum(m.lo), ogma::persist::jnum(m.hi), m.dlo, m.dhi};
+    };
+    p["cand"] = jspec(cand_); p["cand_guided"] = cand_guided_;
+    p["last_ratio_all"] = jnum(last_ratio_all_); p["last_ratio_tgt"] = jnum(last_ratio_tgt_);
+    {
+        json e = json::array();
+        for (auto const& k : kept_)
+            e.push_back({jspec(k.spec), jnum(k.ratio_all), jnum(k.ratio_tgt), k.n, k.trial, k.guided});
+        p["kept"] = std::move(e);
+    }
+    p["kept_masked_out"] = kept_masked_out_; p["kept_cap_hit"] = kept_cap_hit_;
+    p["tacc_jerr"] = ja2(tacc_jerr_); p["tacc_jerr_base"] = ja2(tacc_jerr_base_); p["tacc_n"] = ja(tacc_n_);
+    p["res_mean"] = ja2(res_mean_); p["res_m2"] = ja2(res_m2_); p["res_n"] = ja2(res_n_);
+    p["tried"] = ja(tried_); p["tried_n"] = tried_n_;
+    return nlohmann::json{{"version", 1}, {"module", module_json()}, {"persist", std::move(p)}};
+}
+
+void MotorPlanner::restore_state(nlohmann::json const& s) {
+    using ogma::persist::num;
+    if (!s.contains("persist") || !s["persist"].is_object()) return;
+    auto const& p = s["persist"];
+    omega_    = p.value("omega", omega_);
+    prev_tok_ = p.value("prev_tok", prev_tok_);
+    prev_bin_ = p.value("prev_bin", prev_bin_);
+    n_obs_    = p.value("n_obs", n_obs_);
+    if (p.contains("trans")) {
+        trans_.clear();
+        ami_ogma::detail::replay_ordered(trans_, p["trans"].value("bc", size_t(0)), p["trans"].at("e"),
+            [](auto& m, json const& r) { gdist(r.at(1), m[r.at(0).get<int>()]); });
+    }
+    if (p.contains("tok_phase")) {
+        tok_phase_.clear();
+        ami_ogma::detail::replay_ordered(tok_phase_, p["tok_phase"].value("bc", size_t(0)), p["tok_phase"].at("e"),
+            [](auto& m, json const& r) { ga(r.at(1), m[r.at(0).get<int>()]); });
+    }
+    if (p.contains("tok_pose")) {
+        tok_pose_.clear();
+        ami_ogma::detail::replay_ordered(tok_pose_, p["tok_pose"].value("bc", size_t(0)), p["tok_pose"].at("e"),
+            [](auto& m, json const& r) {
+                auto& ps = m[r.at(0).get<int>()];
+                ga(r.at(1), ps.mean); ga(r.at(2), ps.m2); ps.n = r.at(3).get<long>();
+            });
+    }
+    if (p.contains("pending")) {
+        pending_.clear();
+        for (auto const& e : p["pending"]) {
+            Pending pd{e.at("due").get<uint64_t>(), e.at("depth").get<int>(), e.at("tok0").get<int>(), {},
+                       {}, {}, {}, {}, e.value("trial", 0)};
+            gdist(e.at("dist"), pd.dist);
+            ga(e.at("pp"), pd.pred_pose); ga(e.at("ppr"), pd.pred_pose_raw);
+            ga(e.at("ppb"), pd.pred_pose_base); ga(e.at("pose0"), pd.pose0);
+            pending_.push_back(std::move(pd));
+        }
+    }
+    if (p.contains("acc_top1")) ga(p["acc_top1"], acc_top1_);
+    if (p.contains("acc_mass")) ga(p["acc_mass"], acc_mass_);
+    if (p.contains("acc_ent"))  ga(p["acc_ent"],  acc_ent_);
+    if (p.contains("acc_topk")) ga(p["acc_topk"], acc_topk_);
+    if (p.contains("acc_pers")) ga(p["acc_pers"], acc_pers_);
+    if (p.contains("acc_n"))    ga(p["acc_n"],    acc_n_);
+    if (p.contains("acc_jerr"))     ga2(p["acc_jerr"],     acc_jerr_);
+    if (p.contains("acc_jpers"))    ga2(p["acc_jpers"],    acc_jpers_);
+    if (p.contains("acc_jerr_raw")) ga2(p["acc_jerr_raw"], acc_jerr_raw_);
+    if (p.contains("marg_top1")) marg_top1_ = num(p["marg_top1"]);
+    marg_n_ = p.value("marg_n", marg_n_);
+    if (p.contains("marginal")) gdist(p["marginal"], marginal_);
+    masked_out_     = p.value("masked_out", masked_out_);
+    mask_saturated_ = p.value("mask_saturated", mask_saturated_);
+    if (p.contains("roll_mean"))     gvecf(p["roll_mean"],     roll_mean_);
+    if (p.contains("roll_sd"))       gvecf(p["roll_sd"],       roll_sd_);
+    if (p.contains("roll_raw_mean")) gvecf(p["roll_raw_mean"], roll_raw_mean_);
+    if (p.contains("roll_raw_sd"))   gvecf(p["roll_raw_sd"],   roll_raw_sd_);
+    mask_applied_ = p.value("mask_applied", mask_applied_);
+    roll_len_     = p.value("roll_len", roll_len_);
+    if (p.contains("past")) ga2(p["past"], past_);
+    past_head_ = p.value("past_head", past_head_);
+    past_n_    = p.value("past_n", past_n_);
+    if (p.contains("plan_pose")) ga(p["plan_pose"], plan_pose_);
+    if (p.contains("plan_w"))    ga(p["plan_w"],    plan_w_);
+    if (p.contains("plan_tug"))  ga(p["plan_tug"],  plan_tug_);
+    plan_pose_valid_ = p.value("plan_pose_valid", plan_pose_valid_);
+    plan_published_  = p.value("plan_published", plan_published_);
+    if (p.contains("mask") && p["mask"].is_array() && p["mask"].size() == 7) {
+        auto const& m = p["mask"];
+        mask_joint_    = num(m[0]); mask_joints_   = num(m[1]);
+        mask_val_lo_   = num(m[2]); mask_val_hi_   = num(m[3]);
+        mask_depth_lo_ = num(m[4]); mask_depth_hi_ = num(m[5]);
+        mask_strength_ = num(m[6]);
+    }
+    rng_state_    = p.value("rng_state", rng_state_);
+    author_phase_ = p.value("author_phase", author_phase_);
+    author_t_     = p.value("author_t", author_t_);
+    trial_serial_ = p.value("trial_serial", trial_serial_);
+    trials_done_  = p.value("trials_done", trials_done_);
+    auto gspec = [](json const& j, MaskSpec& m) {
+        if (!j.is_array() || j.size() != 5) return;
+        m.joint = j[0].get<int>(); m.lo = float(ogma::persist::num(j[1])); m.hi = float(ogma::persist::num(j[2]));
+        m.dlo = j[3].get<int>(); m.dhi = j[4].get<int>();
+    };
+    if (p.contains("cand")) gspec(p["cand"], cand_);
+    cand_guided_ = p.value("cand_guided", cand_guided_);
+    if (p.contains("last_ratio_all")) last_ratio_all_ = num(p["last_ratio_all"]);
+    if (p.contains("last_ratio_tgt")) last_ratio_tgt_ = num(p["last_ratio_tgt"]);
+    if (p.contains("kept")) {
+        kept_.clear();
+        for (auto const& e : p["kept"]) {
+            Kept k{};
+            gspec(e.at(0), k.spec);
+            k.ratio_all = num(e.at(1)); k.ratio_tgt = num(e.at(2));
+            k.n = e.at(3).get<long>(); k.trial = e.at(4).get<int>(); k.guided = e.at(5).get<bool>();
+            kept_.push_back(k);
+        }
+    }
+    kept_masked_out_ = p.value("kept_masked_out", kept_masked_out_);
+    kept_cap_hit_    = p.value("kept_cap_hit", kept_cap_hit_);
+    if (p.contains("tacc_jerr"))      ga2(p["tacc_jerr"],      tacc_jerr_);
+    if (p.contains("tacc_jerr_base")) ga2(p["tacc_jerr_base"], tacc_jerr_base_);
+    if (p.contains("tacc_n"))         ga(p["tacc_n"],          tacc_n_);
+    if (p.contains("res_mean")) ga2(p["res_mean"], res_mean_);
+    if (p.contains("res_m2"))   ga2(p["res_m2"],   res_m2_);
+    if (p.contains("res_n"))    ga2(p["res_n"],    res_n_);
+    if (p.contains("tried"))    ga(p["tried"],     tried_);
+    tried_n_ = p.value("tried_n", tried_n_);
+}
 
 nlohmann::json MotorPlanner::diag_snapshot() const {
     // The piano-roll payload: everything snapshot_state carries, plus this tick's
     // decoded cone (roll_mean/roll_sd, roll_len × 12) and the past-pose ring —
     // shipped WHOLE, not accumulated client-side (DiagPublisher throttles to the
     // subscription hz; a client accumulator would alias, the gait-raster lesson).
-    nlohmann::json mod = snapshot_state()["module"];
+    nlohmann::json mod = module_json();
     mod["joints"]   = kJoints;
     mod["horizon"]  = int(horizon_);
     mod["roll_len"] = roll_len_;

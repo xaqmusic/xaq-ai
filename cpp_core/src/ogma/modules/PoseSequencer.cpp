@@ -667,16 +667,69 @@ nlohmann::json PoseSequencer::diag_snapshot() const {
     return out;
 }
 
+// THE SNAPSHOT (2026-11-28, brain persistence).  "lo" / "at": the learned layers' models, each while it is on (as before).
+// "persist": the rest of the run-time state, by component -- what is learned, the running statistics and the instruments' books
+// (restored always) -- and under persist.episode what describes the body and the step NOW (the phase machine, the held targets,
+// the plan, the odometry and the heading reference, the engage ramp, the timers and latches), restored only when present: a
+// snapshot with the episode stripped loads as a carried brain on a freshly placed body.  The sensor caches are not saved (the
+// bus replay refills them before restore).
 nlohmann::json PoseSequencer::snapshot_state() const {
-    if (!offset_.on() && !after_.on()) return Module::snapshot_state();
-    nlohmann::json j{{"version", 1}};
+    using nlohmann::json;
+    json j{{"version", 1}};
     if (offset_.on()) j["lo"] = offset_.snapshot();
     if (after_.on()) j["at"] = after_.snapshot();
+    json p = json::object(), ep = json::object();
+    {   // the shell's own
+        json k = json::object(), e = json::object();
+        SP_PUT(k, follow_sets_); SP_PUT(k, resets_seen_); SP_PUT(k, pose_mean_); SP_PUT(k, pose_n_); SP_PUT(k, disengaged_tilt_); SP_PUT(k, fk_err_ema_); SP_PUT(k, ticks_engaged_);
+        SP_PUT(k, rng_); SP_PUT(k, energy_steps_fed_); SP_PUT(k, lm_waived_fed_); SP_PUT(k, outcome_published_);
+        SP_PUT(e, engage_); SP_PUT(e, odom_anchored_); SP_PUT(e, engage_level_);
+        p["mod"] = k; ep["mod"] = e;
+    }
+    { json k = json::object(), e = json::object(); executor_.save(k, e); p["exec"] = k; ep["exec"] = e; }
+    { json k = json::object(), e = json::object(); planner_.save(k, e); p["plan"] = k; ep["plan"] = e; }
+    { json e = json::object(); book_.save(e); ep["book"] = e; }
+    { json k = json::object(); floor_.save(k); p["floor"] = k; }
+    { json k = json::object(), e = json::object(); lm_.save(k, e); p["lm"] = k; ep["lm"] = e; }
+    { json k = json::object(), e = json::object(); energy_.save(k, e); p["energy"] = k; ep["energy"] = e; }
+    if (!offset_.on()) p["lo_model"] = offset_.snapshot();   // the model kept while the layer is off (it may have learned before)
+    if (!after_.on()) p["at_model"] = after_.snapshot();
+    { json k = json::object(), e = json::object(); offset_.save_extra(k, e); p["lo"] = k; ep["lo"] = e; }
+    { json k = json::object(), e = json::object(); after_.save_extra(k, e); p["at"] = k; ep["at"] = e; }
+    p["kin"] = kin_.snapshot();
+    p["episode"] = ep;
+    j["persist"] = p;
     return j;
 }
 void PoseSequencer::restore_state(nlohmann::json const& s) {
-    if (offset_.on() && s.is_object() && s.contains("lo")) offset_.restore(s.at("lo"));
-    if (after_.on() && s.is_object() && s.contains("at")) after_.restore(s.at("at"));
+    using nlohmann::json;
+    if (!s.is_object()) return;
+    auto sub = [](const json* o, const char* k) -> const json* { if (!o || !o->is_object()) return nullptr; auto it = o->find(k); return it == o->end() ? nullptr : &*it; };
+    const json* p = sub(&s, "persist");
+    // the models: "lo" / "at" (written while on) into a layer that is on, as before (a carried model is ignored while the layer
+    // is off); a snapshot taken with the layer off carries its model as persist.lo_model / at_model instead
+    if (s.contains("lo")) { if (offset_.on()) offset_.restore(s.at("lo")); } else if (const json* m = sub(p, "lo_model")) offset_.restore(*m);
+    if (s.contains("at")) { if (after_.on()) after_.restore(s.at("at")); } else if (const json* m = sub(p, "at_model")) after_.restore(*m);
+    if (!p) return;   // a snapshot from before 2026-11-28: the models only
+    const json none = json::object();
+    const json* ep = sub(p, "episode");
+    auto keep_of = [&](const char* k) -> const json& { const json* q = sub(p, k); return q ? *q : none; };
+    auto ep_of = [&](const char* k) -> const json* { if (!ep) return nullptr; const json* q = sub(ep, k); return q ? q : &none; };
+    {
+        const json& k = keep_of("mod");
+        SP_GET(k, follow_sets_); SP_GET(k, resets_seen_); SP_GET(k, pose_mean_); SP_GET(k, pose_n_); SP_GET(k, disengaged_tilt_); SP_GET(k, fk_err_ema_); SP_GET(k, ticks_engaged_);
+        SP_GET(k, rng_); SP_GET(k, energy_steps_fed_); SP_GET(k, lm_waived_fed_); SP_GET(k, outcome_published_);
+        if (const json* e = ep_of("mod")) { SP_GET(*e, engage_); SP_GET(*e, odom_anchored_); SP_GET(*e, engage_level_); }
+    }
+    executor_.load(keep_of("exec"), ep_of("exec"));
+    planner_.load(keep_of("plan"), ep_of("plan"));
+    if (const json* e = ep_of("book")) book_.load(*e);
+    floor_.load(keep_of("floor"));
+    lm_.load(keep_of("lm"), ep_of("lm"));
+    energy_.load(keep_of("energy"), ep_of("energy"));
+    offset_.load_extra(keep_of("lo"), ep_of("lo"));
+    after_.load_extra(keep_of("at"), ep_of("at"));
+    kin_.restore(keep_of("kin"));
 }
 
 } // namespace ogma

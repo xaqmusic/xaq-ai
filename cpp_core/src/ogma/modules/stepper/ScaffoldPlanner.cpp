@@ -350,4 +350,33 @@ bool ScaffoldPlanner::plan_relief(int stuck, double cx, double cz, int bearing, 
     return leg_out >= 0 && best >= floor_.margin_min_m_ + floor_.margin_extra_m_;
 }
 
+
+// ---- the snapshot (2026-11-28, brain persistence; see the header) ----
+void ScaffoldPlanner::save(nlohmann::json& keep, nlohmann::json& ep) const {
+    SP_PUT(keep, face_penalties_); SP_PUT(keep, unload_shifts_); SP_PUT(keep, land_r_rejects_); SP_PUT(keep, ext_rejects_);
+    SP_PUT(keep, ext_lift_rejects_); SP_PUT(keep, overdue_rejects_); SP_PUT(keep, overdue_decisions_); SP_PUT(keep, urgent_jumps_);
+    SP_PUT(keep, urgent_fails_); SP_PUT(keep, skip_nomargin_); SP_PUT(keep, skip_noland_); SP_PUT(keep, skip_miss_); SP_PUT(keep, block_);
+    SP_PUT(keep, block_d_); SP_PUT(keep, block_short_); SP_PUT(keep, inner_room_n_); SP_PUT(keep, inner_room_tight_); SP_PUT(keep, inner_room_sum_);
+    SP_PUT(keep, escape_n_); SP_PUT(keep, escape_next_); SP_PUT(keep, next_lift_); SP_PUT(keep, drift_); SP_PUT(keep, drift_cause_);
+    SP_PUT(keep, drift_mag_); SP_PUT(keep, drift_mag_all_); SP_PUT(keep, miss_skips_); SP_PUT(keep, plans_); SP_PUT(keep, plan_skips_);
+    SP_PUT(keep, plan_none_); SP_PUT(keep, model_bias_n_); SP_PUT(keep, model_bias_sum_);
+    SP_PUT(ep, order_pos_); SP_PUT(ep, score_); SP_PUT(ep, last_plan_skips_); SP_PUT(ep, protect_); SP_PUT(ep, jumped_); SP_PUT(ep, escape_pending_);
+    SP_PUT(ep, pred_leg_); SP_PUT(ep, pred_step_); SP_PUT(ep, pred_m_); SP_PUT(ep, pred_cx_); SP_PUT(ep, pred_cz_); SP_PUT(ep, pred_toes_);
+    SP_PUT(ep, hold_set_); SP_PUT(ep, hold_hx_); SP_PUT(ep, hold_hy_); SP_PUT(ep, hold_ex_); SP_PUT(ep, hold_ez_);
+}
+void ScaffoldPlanner::load(const nlohmann::json& keep, const nlohmann::json* ep) {
+    SP_GET(keep, face_penalties_); SP_GET(keep, unload_shifts_); SP_GET(keep, land_r_rejects_); SP_GET(keep, ext_rejects_);
+    SP_GET(keep, ext_lift_rejects_); SP_GET(keep, overdue_rejects_); SP_GET(keep, overdue_decisions_); SP_GET(keep, urgent_jumps_);
+    SP_GET(keep, urgent_fails_); SP_GET(keep, skip_nomargin_); SP_GET(keep, skip_noland_); SP_GET(keep, skip_miss_); SP_GET(keep, block_);
+    SP_GET(keep, block_d_); SP_GET(keep, block_short_); SP_GET(keep, inner_room_n_); SP_GET(keep, inner_room_tight_); SP_GET(keep, inner_room_sum_);
+    SP_GET(keep, escape_n_); SP_GET(keep, escape_next_); SP_GET(keep, next_lift_); SP_GET(keep, drift_); SP_GET(keep, drift_cause_);
+    SP_GET(keep, drift_mag_); SP_GET(keep, drift_mag_all_); SP_GET(keep, miss_skips_); SP_GET(keep, plans_); SP_GET(keep, plan_skips_);
+    SP_GET(keep, plan_none_); SP_GET(keep, model_bias_n_); SP_GET(keep, model_bias_sum_);
+    if (!ep) return;
+    const nlohmann::json& e = *ep;
+    SP_GET(e, order_pos_); SP_GET(e, score_); SP_GET(e, last_plan_skips_); SP_GET(e, protect_); SP_GET(e, jumped_); SP_GET(e, escape_pending_);
+    SP_GET(e, pred_leg_); SP_GET(e, pred_step_); SP_GET(e, pred_m_); SP_GET(e, pred_cx_); SP_GET(e, pred_cz_); SP_GET(e, pred_toes_);
+    SP_GET(e, hold_set_); SP_GET(e, hold_hx_); SP_GET(e, hold_hy_); SP_GET(e, hold_ex_); SP_GET(e, hold_ez_);
+}
+
 } // namespace ogma::stepper

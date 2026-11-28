@@ -3,6 +3,7 @@
  */
 
 #include "v3/gng.hpp"
+#include "v3/ordered_replay.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
@@ -803,10 +804,33 @@ nlohmann::json GNG::to_json() const {
     }
     j["edges"] = edges_arr;
 
+    // The rest of the state, and the hash containers' bucket counts and adjacency order, so load_state()
+    // rebuilds an identical graph (2026-11-28, brain persistence; v3/ordered_replay.hpp).
+    j["bkt_nodes"] = nodes_.bucket_count();
+    j["bkt_edges"] = edges_.bucket_count();
+    j["bkt_adj"]   = adj_.bucket_count();
+    nlohmann::json adj_arr = nlohmann::json::array();
+    for (const auto& [id, set] : adj_) adj_arr.push_back({id, set.bucket_count(), std::vector<int>(set.begin(), set.end())});
+    j["adj"] = std::move(adj_arr);
+    j["bootstrapped"] = bootstrapped_;
+    if (!bootstrap_buf_.empty()) {
+        nlohmann::json bb = nlohmann::json::array();
+        for (auto const& v : bootstrap_buf_) bb.push_back(std::vector<float>(v.data(), v.data() + v.size()));
+        j["bootstrap_buf"] = std::move(bb);
+    }
+    j["neuro_min_insertion_scale"] = neuro_min_insertion_scale_;
+    j["last_pruned_ids"] = last_pruned_ids_;
+    // drift_count and prev_winner stay where they were, emitted only while their features are on: neither is
+    // read with the feature off.
+
     return j;
 }
 
 GNG GNG::from_json(const nlohmann::json& j) {
+    // A GNG built from a file alone: the config fields the file carries, then the state.  A module that
+    // owns a configured GNG restores into it with load_state() instead, keeping its own config (a
+    // config rebuilt from the file falls back to defaults for every rate the file does not carry:
+    // epsilon_b, epsilon_n, alpha, beta, max_nodes, bake_gate, mitosis -- found 2026-11-28).
     GNG::Config cfg;
     cfg.dim                 = j.value("dim",                 128);
     cfg.baking_threshold    = j.value("baking_threshold",    100);
@@ -822,83 +846,122 @@ GNG GNG::from_json(const nlohmann::json& j) {
     cfg.max_age             = j.value("max_age",             88);
     cfg.stale_prune_enabled = j.value("stale_prune_enabled", true);
     cfg.stale_window_factor = j.value("stale_window_factor", 3.0f);
-
-    GNG gng(cfg);
-    gng.step_          = j.value("step",          0);
-    gng.next_id_       = j.value("next_id",       0);
-    gng.mitosis_count_ = j.value("mitosis_count", 0);
-    gng.cfg_.drift_ratio = j.value("drift_ratio", 0.0f);
-    gng.cfg_.drift_gain  = j.value("drift_gain",  1.0f);
-    gng.drift_count_     = j.value("drift_count", 0);
-    gng.autotune_value_ = j.value("autotune_value", -1.0f);
-    gng.cfg_.bake_min_entries = j.value("bake_min_entries", 0);
-    gng.prev_winner_          = j.value("prev_winner", -1);
+    cfg.drift_ratio         = j.value("drift_ratio", 0.0f);
+    cfg.drift_gain          = j.value("drift_gain",  1.0f);
+    cfg.bake_min_entries    = j.value("bake_min_entries", 0);
     if (j.contains("health") && j["health"].is_object()) {
         auto const& h = j["health"];
         Config d{};
-        gng.cfg_.health_death_spares_baked = h.value("spares_baked",    d.health_death_spares_baked);
-        gng.cfg_.health_boost              = h.value("boost",           d.health_boost);
-        gng.cfg_.health_base_decay         = h.value("base_decay",      d.health_base_decay);
-        gng.cfg_.health_resilience_k       = h.value("resilience_k",    d.health_resilience_k);
-        gng.cfg_.health_death_threshold    = h.value("death_threshold", d.health_death_threshold);
-        gng.cfg_.health_death_min_nodes    = h.value("death_min_nodes", d.health_death_min_nodes);
-        gng.cfg_.death_cooldown_steps      = h.value("death_cooldown",  d.death_cooldown_steps);
-        gng.cfg_.max_deaths_per_tick       = h.value("max_deaths",      d.max_deaths_per_tick);
-        gng.cfg_.near_baked_fraction       = h.value("near_baked",      d.near_baked_fraction);
+        cfg.health_death_spares_baked = h.value("spares_baked",    d.health_death_spares_baked);
+        cfg.health_boost              = h.value("boost",           d.health_boost);
+        cfg.health_base_decay         = h.value("base_decay",      d.health_base_decay);
+        cfg.health_resilience_k       = h.value("resilience_k",    d.health_resilience_k);
+        cfg.health_death_threshold    = h.value("death_threshold", d.health_death_threshold);
+        cfg.health_death_min_nodes    = h.value("death_min_nodes", d.health_death_min_nodes);
+        cfg.death_cooldown_steps      = h.value("death_cooldown",  d.death_cooldown_steps);
+        cfg.max_deaths_per_tick       = h.value("max_deaths",      d.max_deaths_per_tick);
+        cfg.near_baked_fraction       = h.value("near_baked",      d.near_baked_fraction);
     }
+    GNG gng(cfg);
+    gng.load_state(j);
+    return gng;
+}
+
+void GNG::load_state(const nlohmann::json& j) {
+    // The state of a to_json() payload into THIS GNG; cfg_ is left as configured.  Hash containers are
+    // rebuilt in their saved iteration order at their saved bucket counts (v3/ordered_replay.hpp), so the
+    // restored graph ticks on byte-identically.  A payload from before 2026-11-28 carries no bucket
+    // counts or adjacency order: it loads with the content right and the order fresh, as before.
+    step_          = j.value("step",          0);
+    next_id_       = j.value("next_id",       0);
+    mitosis_count_ = j.value("mitosis_count", 0);
+    drift_count_   = j.value("drift_count",   0);
+    // The retention settings are written into the file on purpose (to_json: a restored GNG must not fall back to
+    // the default forgetting rules), so they are the one part of the config loaded here.  The saved values are the
+    // source's own, so loading them cannot split a restored graph from the one it continues.
+    if (j.contains("health") && j["health"].is_object()) {
+        auto const& h = j["health"];
+        cfg_.health_death_spares_baked = h.value("spares_baked",    cfg_.health_death_spares_baked);
+        cfg_.health_boost              = h.value("boost",           cfg_.health_boost);
+        cfg_.health_base_decay         = h.value("base_decay",      cfg_.health_base_decay);
+        cfg_.health_resilience_k       = h.value("resilience_k",    cfg_.health_resilience_k);
+        cfg_.health_death_threshold    = h.value("death_threshold", cfg_.health_death_threshold);
+        cfg_.health_death_min_nodes    = h.value("death_min_nodes", cfg_.health_death_min_nodes);
+        cfg_.death_cooldown_steps      = h.value("death_cooldown",  cfg_.death_cooldown_steps);
+        cfg_.max_deaths_per_tick       = h.value("max_deaths",      cfg_.max_deaths_per_tick);
+        cfg_.near_baked_fraction       = h.value("near_baked",      cfg_.near_baked_fraction);
+    }
+    autotune_value_ = j.value("autotune_value", -1.0f);
+    prev_winner_    = j.value("prev_winner", -1);
+    autotune_hist_.clear();
     if (j.contains("autotune_hist") && j["autotune_hist"].is_array()) {
         auto h = j["autotune_hist"].get<std::vector<double>>();
-        gng.autotune_hist_.assign(h.begin(), h.end());
+        autotune_hist_.assign(h.begin(), h.end());
     }
-    gng.bootstrapped_  = true;
-    // Schema-3 additions (Phase 6.5.4); fall back to defaults when reading
-    // older snapshots so existing on-disk artifacts still load.
-    gng.running_mean_error_ = j.value("running_mean_error", 1.0f);
-    gng.last_step_baked_    = j.value("last_step_baked",    false);
-    gng.last_death_step_    = j.value("last_death_step",    -1000000);
-    if (j.contains("history") && j["history"].is_array()) {
-        gng.history_ = j["history"].get<std::vector<int>>();
-    }
+    bootstrapped_       = j.value("bootstrapped", true);
+    bootstrap_buf_.clear();
+    if (j.contains("bootstrap_buf") && j["bootstrap_buf"].is_array())
+        for (auto const& v : j["bootstrap_buf"]) {
+            auto f = v.get<std::vector<float>>();
+            bootstrap_buf_.push_back(Eigen::Map<const Eigen::VectorXf>(f.data(), Eigen::Index(f.size())));
+        }
+    neuro_min_insertion_scale_ = j.value("neuro_min_insertion_scale", neuro_min_insertion_scale_);
+    running_mean_error_ = j.value("running_mean_error", 1.0f);
+    last_step_baked_    = j.value("last_step_baked",    false);
+    last_death_step_    = j.value("last_death_step",    -1000000);
+    history_.clear();
+    if (j.contains("history") && j["history"].is_array()) history_ = j["history"].get<std::vector<int>>();
+    last_pruned_ids_.clear();
+    if (j.contains("last_pruned_ids") && j["last_pruned_ids"].is_array())
+        last_pruned_ids_ = j["last_pruned_ids"].get<std::vector<int>>();
+    last_x_.reset();
     if (j.contains("last_x") && !j["last_x"].is_null()) {
         auto lx_vec = j["last_x"].get<std::vector<float>>();
-        gng.last_x_ = Eigen::Map<const Eigen::VectorXf>(lx_vec.data(), lx_vec.size());
+        last_x_ = Eigen::Map<const Eigen::VectorXf>(lx_vec.data(), Eigen::Index(lx_vec.size()));
     }
 
-    for (const auto& nj : j.at("nodes")) {
-        int id = nj.at("id").get<int>();
-        GNGNode& node = gng.nodes_[id];
-        auto proto_vec = nj.at("prototype").get<std::vector<float>>();
-        node.prototype = Eigen::Map<const Eigen::VectorXf>(proto_vec.data(),
-                                                            proto_vec.size());
-        node.error             = nj.value("error",             0.0);
-        node.ema_error         = nj.value("ema_error",         0.0);
-        node.visits            = nj.value("visits",            0);
-        node.last_visited_step = nj.value("last_visited_step", 0);
-        node.bake_checked      = nj.value("bake_checked",      false);
-        node.post_bake_visits  = nj.value("post_bake_visits",  0);
-        node.post_bake_error   = nj.value("post_bake_error",   0.0);
-        node.entries           = nj.value("entries",           0);
-        if (nj.contains("post_bake_resid_sum") && nj["post_bake_resid_sum"].is_array()) {
-            auto rs = nj["post_bake_resid_sum"].get<std::vector<float>>();
-            node.post_bake_resid_sum = Eigen::Map<const Eigen::VectorXf>(rs.data(), rs.size());
+    const float p0 = cfg_.kalman_p0;
+    detail::replay_ordered(nodes_, j.value("bkt_nodes", size_t(0)), j.at("nodes"),
+        [p0](auto& m, nlohmann::json const& nj) {
+            GNGNode& node = m[nj.at("id").get<int>()];
+            auto proto_vec = nj.at("prototype").get<std::vector<float>>();
+            node.prototype = Eigen::Map<const Eigen::VectorXf>(proto_vec.data(), Eigen::Index(proto_vec.size()));
+            node.error             = nj.value("error",             0.0);
+            node.ema_error         = nj.value("ema_error",         0.0);
+            node.visits            = nj.value("visits",            0);
+            node.last_visited_step = nj.value("last_visited_step", 0);
+            node.bake_checked      = nj.value("bake_checked",      false);
+            node.post_bake_visits  = nj.value("post_bake_visits",  0);
+            node.post_bake_error   = nj.value("post_bake_error",   0.0);
+            node.entries           = nj.value("entries",           0);
+            if (nj.contains("post_bake_resid_sum") && nj["post_bake_resid_sum"].is_array()) {
+                auto rs = nj["post_bake_resid_sum"].get<std::vector<float>>();
+                node.post_bake_resid_sum = Eigen::Map<const Eigen::VectorXf>(rs.data(), Eigen::Index(rs.size()));
+            }
+            node.health            = nj.value("health",            1.0f);
+            node.p                 = nj.value("p",                 p0);
+        });
+    detail::replay_ordered(edges_, j.value("bkt_edges", size_t(0)), j.at("edges"),
+        [this](auto& m, nlohmann::json const& ej) {
+            auto positions = ej.at("positions").get<std::vector<int>>();
+            if (positions.size() == 2) m[edge_key(positions[0], positions[1])] = ej.value("age", 0);
+        });
+    if (j.contains("adj") && j["adj"].is_array()) {
+        // [[id, bucket_count, [neighbours in order]], ...] in adj_'s own order
+        detail::replay_ordered(adj_, j.value("bkt_adj", size_t(0)), j["adj"],
+            [](auto& m, nlohmann::json const& aj) {
+                auto& set = m[aj.at(0).get<int>()];
+                detail::replay_ordered(set, aj.at(1).get<size_t>(), aj.at(2).get<std::vector<int>>(),
+                    [](auto& st, int nb) { st.insert(nb); });
+            });
+    } else {   // an older payload: adjacency from the edges, every node with an entry
+        adj_.clear();
+        for (auto const& [id, _] : nodes_) adj_[id];
+        for (auto const& [ek, _] : edges_) {
+            int a = int(ek >> 32), b = int(ek & 0xFFFFFFFFu);
+            adj_[a].insert(b); adj_[b].insert(a);
         }
-        node.health            = nj.value("health",            1.0f);
-        node.p                 = nj.value("p",                 cfg.kalman_p0);
-        gng.adj_[id];   // ensure adjacency entry
     }
-
-    for (const auto& ej : j.at("edges")) {
-        auto positions = ej.at("positions").get<std::vector<int>>();
-        int age = ej.value("age", 0);
-        if (positions.size() == 2) {
-            int a = positions[0], b = positions[1];
-            gng.edges_[gng.edge_key(a, b)] = age;
-            gng.adj_[a].insert(b);
-            gng.adj_[b].insert(a);
-        }
-    }
-
-    return gng;
 }
 
 } // namespace v3

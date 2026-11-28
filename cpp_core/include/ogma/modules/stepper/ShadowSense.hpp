@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdint>
 #include "ogma/modules/stepper/StepperCommon.hpp"
+#include "ogma/modules/stepper/StepperPersist.hpp"
 
 namespace ogma::stepper {
 
@@ -52,6 +53,19 @@ struct StallSense {
         if (++run_ < ticks_) return;
         on_ = true; ++episodes_; ticks_on_ += run_; ep_ticks_ = run_; peak_last_ = i_f_; last_leg_ = run_leg_; last_ph_ = run_ph_;
         if (run_leg_ >= 0 && run_leg_ < 4) { if (run_ph_ >= 1 && run_ph_ <= 3) ++by_[size_t(3 * run_leg_ + run_ph_ - 1)]; else ++shift_[size_t(run_leg_)]; }
+    }
+    // snapshot (2026-11-28): the free-move median is learned, the episode books are kept; the current filter and a run or an
+    // episode under way are the episode (the latest sample is refilled by the bus replay)
+    void save(nlohmann::json& keep, nlohmann::json& ep) const {
+        SP_PUT(keep, med_); SP_PUT(keep, n_);
+        SP_PUT(keep, by_); SP_PUT(keep, shift_); SP_PUT(keep, episodes_); SP_PUT(keep, ticks_on_); SP_PUT(keep, relearns_); SP_PUT(keep, peak_last_); SP_PUT(keep, last_leg_); SP_PUT(keep, last_ph_);
+        SP_PUT(ep, have_); SP_PUT(ep, i_); SP_PUT(ep, i_f_); SP_PUT(ep, run_); SP_PUT(ep, run_leg_); SP_PUT(ep, run_ph_); SP_PUT(ep, on_); SP_PUT(ep, ep_ticks_);
+    }
+    void load(const nlohmann::json& keep, const nlohmann::json* ep) {
+        SP_GET(keep, med_); SP_GET(keep, n_);
+        SP_GET(keep, by_); SP_GET(keep, shift_); SP_GET(keep, episodes_); SP_GET(keep, ticks_on_); SP_GET(keep, relearns_); SP_GET(keep, peak_last_); SP_GET(keep, last_leg_); SP_GET(keep, last_ph_);
+        if (!ep) return;
+        SP_GET(*ep, have_); SP_GET(*ep, i_); SP_GET(*ep, i_f_); SP_GET(*ep, run_); SP_GET(*ep, run_leg_); SP_GET(*ep, run_ph_); SP_GET(*ep, on_); SP_GET(*ep, ep_ticks_);
     }
 };
 
@@ -119,6 +133,20 @@ struct SagSense {
         leg_ = -1;
     }
     void drop() { active_ = false; leg_ = -1; }   // the stepper went idle mid-step: the observation is not booked
+    // snapshot (2026-11-28): the books are kept; the attitude filter and the step under observation are the episode
+    void save(nlohmann::json& keep, nlohmann::json& ep) const {
+        SP_PUT(keep, n_pad_); SP_PUT(keep, n_sil_); SP_PUT(keep, fire_pad_); SP_PUT(keep, fire_sil_); SP_PUT(keep, woke_sil_); SP_PUT(keep, fire_woke_); SP_PUT(keep, n_lift_);
+        SP_PUT(keep, sum_pad_); SP_PUT(keep, sum_sil_); SP_PUT(keep, max_pad_); SP_PUT(keep, max_sil_); SP_PUT(keep, sum_lift_); SP_PUT(keep, max_lift_);
+        SP_PUT(keep, hist_pad_); SP_PUT(keep, hist_sil_); SP_PUT(keep, hist_lift_);
+        SP_PUT(ep, active_); SP_PUT(ep, have_up_); SP_PUT(ep, leg_); SP_PUT(ep, up_f_); SP_PUT(ep, up0_); SP_PUT(ep, x_); SP_PUT(ep, z_); SP_PUT(ep, sag_); SP_PUT(ep, peak_); SP_PUT(ep, pad_); SP_PUT(ep, woke_);
+    }
+    void load(const nlohmann::json& keep, const nlohmann::json* ep) {
+        SP_GET(keep, n_pad_); SP_GET(keep, n_sil_); SP_GET(keep, fire_pad_); SP_GET(keep, fire_sil_); SP_GET(keep, woke_sil_); SP_GET(keep, fire_woke_); SP_GET(keep, n_lift_);
+        SP_GET(keep, sum_pad_); SP_GET(keep, sum_sil_); SP_GET(keep, max_pad_); SP_GET(keep, max_sil_); SP_GET(keep, sum_lift_); SP_GET(keep, max_lift_);
+        SP_GET(keep, hist_pad_); SP_GET(keep, hist_sil_); SP_GET(keep, hist_lift_);
+        if (!ep) return;
+        SP_GET(*ep, active_); SP_GET(*ep, have_up_); SP_GET(*ep, leg_); SP_GET(*ep, up_f_); SP_GET(*ep, up0_); SP_GET(*ep, x_); SP_GET(*ep, z_); SP_GET(*ep, sag_); SP_GET(*ep, peak_); SP_GET(*ep, pad_); SP_GET(*ep, woke_);
+    }
 };
 
 } // namespace ogma::stepper

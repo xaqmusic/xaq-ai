@@ -54,6 +54,8 @@ public:
     void tick(uint64_t tick_id) override;
     void on_param_change(std::string_view key, ParamValue const& value) override;
     nlohmann::json diag_snapshot() const override;
+    nlohmann::json snapshot_state() const override;   // the running state under "persist" (brain persistence, 2026-11-28)
+    void           restore_state(nlohmann::json const& s) override;
 
     int64_t events() const { return events_; }
     std::array<float, kDim> const& last() const { return last_; }

@@ -19,6 +19,7 @@
 
 namespace ogma {
 class LiveGraph;
+struct Message;
 class OgmaInstance;
 class DiagPublisher;
 }
@@ -266,6 +267,17 @@ public:
 private:
     std::unique_ptr<ogma::OgmaInstance> instance_;
     std::unique_ptr<ogma::LiveGraph>    live_graph_;   // the live graph as a document, for the builder's verbs
+
+    // THE SHADOW (2026-11-28, the persistence gate): OGMA_SHADOW_AT=N clones the brain after tick N
+    // through the text path a saved snapshot takes; the clone gets every host publish and ticks beside
+    // the source, and every OGMA_SHADOW_EVERY ticks (25) each module's snapshot_state and diag_snapshot
+    // are compared, one JSON line `shadow_check` on stdout.  A module whose state does not round-trip
+    // diverges and is named.  Off (unset) = no clone, the host as before.
+    std::unique_ptr<ogma::OgmaInstance> shadow_;
+    int64_t shadow_at_ = -1, shadow_every_ = 25, shadow_n_ = 0;
+    bool    shadow_patched_ = false;   // a hot patch reached the source after the clone: the source moved alone
+    void    pub(std::string const& topic, std::shared_ptr<const ogma::Message> m);
+    void    shadow_check();
 
     // UI-dev W2 — inspector control surface.
     // ControlServer hosts the JSON-RPC command verbs (list_modules,

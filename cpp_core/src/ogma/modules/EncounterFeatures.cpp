@@ -2,6 +2,7 @@
 // EncounterFeatures.cpp  --  see the header
 // =============================================================================
 #include "ogma/modules/EncounterFeatures.hpp"
+#include "ogma/PersistJson.hpp"
 #include <variant>
 
 #include <algorithm>
@@ -214,6 +215,74 @@ nlohmann::json EncounterFeatures::diag_snapshot() const {
                           {"recent", recent}, {"position_relative", position_relative_},
                           {"have", {{"contact", have_contact_}, {"xz", have_xz_}, {"y", have_y_}, {"current", have_cur_}, {"belly", have_belly_}, {"upright", have_up_}}},
                           {"names", {"h_plane_m", "fwd_m", "lat_m", "load_peak", "i_rise_pre_a", "i_rise_post_a", "belly_rise_m", "lean_rise_rad", "range_m", "vert_frac"}}};
+}
+
+// ---- brain persistence (2026-11-28): the running state, so a restored module ticks on exactly as the saved one ----
+// The inputs are the bus's last messages, replayed before this runs; feet_y_ is saved too because its handler adds the
+// leg_y_offset params, which may have moved since the message arrived.  Floats go through jnum/num (a NaN reading).
+namespace {
+using ogma::persist::jnum; using ogma::persist::num;
+template <class A> nlohmann::json ef_f(A const& a) { nlohmann::json j = nlohmann::json::array(); for (float x : a) j.push_back(jnum(double(x))); return j; }
+template <size_t N> bool ef_getf(nlohmann::json const& p, char const* k, std::array<float, N>& a) {
+    if (!p.contains(k) || !p[k].is_array() || p[k].size() != N) return false;
+    for (size_t i = 0; i < N; ++i) a[i] = float(num(p[k][i]));
+    return true;
+}
+template <class T> void ef_i(nlohmann::json const& p, char const* k, T& x) { if (p.contains(k)) x = p[k].template get<T>(); }
+} // namespace
+
+nlohmann::json EncounterFeatures::snapshot_state() const {
+    nlohmann::json pre = nlohmann::json::array();
+    for (auto const& smp : pre_) pre.push_back({{"cur", jnum(smp.cur)}, {"belly", jnum(smp.belly)}, {"lean", jnum(smp.lean)}, {"xz", ef_f(smp.xz)}, {"y", ef_f(smp.y)}});
+    nlohmann::json win = nlohmann::json::array();
+    for (auto const& w : win_)
+        win.push_back({{"open", w.open}, {"t_on", w.t_on}, {"ticks", w.ticks},
+                       {"f", ef_f(std::array<float, 15>{w.h, w.fwd, w.lat, w.i_pre, w.i0, w.belly0, w.lean0, w.range, w.vert,
+                                                        w.fwd_rel, w.lat_rel, w.load_peak, w.i_max, w.belly_max, w.lean_max})}});
+    nlohmann::json pm = nlohmann::json::array(); for (auto const& m : pos_mean_) pm.push_back({jnum(m[0]), jnum(m[1])});
+    nlohmann::json rec = nlohmann::json::array(); for (auto const& r : recent_) rec.push_back(ef_f(r));
+    nlohmann::json p{{"feet_y", ef_f(feet_y_)}, {"prev_contact", ef_f(prev_contact_)}, {"plane_y", jnum(plane_y_)}, {"have_plane", have_plane_},
+                     {"pre", pre}, {"win", win}, {"last", ef_f(last_)}, {"last_leg", last_leg_}, {"events", events_}, {"last_tick", last_tick_},
+                     {"pos_mean", pm}, {"pos_n", pos_n_}, {"recent", rec}};
+    return nlohmann::json{{"version", 1}, {"persist", p}};
+}
+
+void EncounterFeatures::restore_state(nlohmann::json const& s) {
+    if (!s.is_object() || !s.contains("persist") || !s["persist"].is_object()) return;
+    auto const& p = s["persist"];
+    ef_getf(p, "feet_y", feet_y_); ef_getf(p, "prev_contact", prev_contact_);
+    if (p.contains("plane_y")) plane_y_ = num(p["plane_y"], plane_y_);
+    ef_i(p, "have_plane", have_plane_);
+    if (p.contains("pre") && p["pre"].is_array()) {
+        pre_.clear();
+        for (auto const& e : p["pre"]) {
+            Sample smp{}; smp.cur = float(num(e.at("cur"))); smp.belly = float(num(e.at("belly"))); smp.lean = float(num(e.at("lean")));
+            ef_getf(e, "xz", smp.xz); ef_getf(e, "y", smp.y); pre_.push_back(smp);
+        }
+    }
+    if (p.contains("win") && p["win"].is_array() && p["win"].size() == 4)
+        for (size_t i = 0; i < 4; ++i) {
+            auto const& e = p["win"][i]; Window w;
+            w.open = e.at("open").get<bool>(); w.t_on = e.at("t_on").get<uint64_t>(); w.ticks = e.at("ticks").get<int>();
+            std::array<float, 15> f{};
+            if (ef_getf(e, "f", f)) {
+                w.h = f[0]; w.fwd = f[1]; w.lat = f[2]; w.i_pre = f[3]; w.i0 = f[4]; w.belly0 = f[5]; w.lean0 = f[6]; w.range = f[7]; w.vert = f[8];
+                w.fwd_rel = f[9]; w.lat_rel = f[10]; w.load_peak = f[11]; w.i_max = f[12]; w.belly_max = f[13]; w.lean_max = f[14];
+            }
+            win_[i] = w;
+        }
+    ef_getf(p, "last", last_); ef_i(p, "last_leg", last_leg_); ef_i(p, "events", events_); ef_i(p, "last_tick", last_tick_);
+    if (p.contains("pos_mean") && p["pos_mean"].size() == 4)
+        for (size_t i = 0; i < 4; ++i) { pos_mean_[i][0] = num(p["pos_mean"][i].at(0)); pos_mean_[i][1] = num(p["pos_mean"][i].at(1)); }
+    if (p.contains("pos_n") && p["pos_n"].size() == 4) for (size_t i = 0; i < 4; ++i) pos_n_[i] = p["pos_n"][i].get<int>();
+    if (p.contains("recent") && p["recent"].is_array()) {
+        recent_.clear();
+        for (auto const& row : p["recent"]) {
+            std::array<float, kDim + 2> r{};
+            for (size_t k = 0; k < r.size() && k < row.size(); ++k) r[k] = float(num(row[k]));
+            recent_.push_back(r);
+        }
+    }
 }
 
 } // namespace ogma

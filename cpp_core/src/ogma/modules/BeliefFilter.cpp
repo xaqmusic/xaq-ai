@@ -1,4 +1,5 @@
 #include "ogma/modules/BeliefFilter.hpp"
+#include "ogma/PersistJson.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -336,6 +337,26 @@ nlohmann::json BeliefFilter::snapshot_state() const {
         nlohmann::json w = nlohmann::json::array(); for (auto const& v : wss_) w.push_back(vecd(v));
         s["wss"] = w; s["wT"] = wT_;
     }
+    // Brain persistence (2026-11-28): the rest of the running state, so a restored filter ticks on exactly as the saved one.
+    // The open visit is carried in persist.episode (see below); the input flags are saved
+    // because the observation and the label are the bus's last messages, replayed before restore, and whether they were
+    // already consumed depends on the tick order; the outputs and the diagnostics' counters are carried too.
+    using ogma::persist::jnum; using ogma::persist::jvec;
+    nlohmann::json p{{"obs_fresh", obs_fresh_}, {"winner_fresh", winner_fresh_},
+                     {"est", jvec(est_)}, {"map", map_}, {"map_p", jnum(map_p_)}, {"entropy", jnum(entropy_)}, {"surprise", jnum(surprise_)},
+                     {"ticks", ticks_}, {"corrected", corrected_}, {"agree", agree_}, {"compared", compared_},
+                     {"nis", jnum(nis_)}, {"nis_ema", jnum(nis_ema_)}, {"nis_sum", jnum(nis_sum_)}, {"nis_n", nis_n_},
+                     {"head_nis", jnum(head_nis_)}, {"head_nis_sum", jnum(head_nis_sum_)}, {"head_nis_n", head_nis_n_},
+                     {"prev_map", prev_map_}, {"prev_winner", prev_winner_}, {"map_switches", map_switches_}, {"winner_switches", winner_switches_}};
+    if (!head_visits_) {   // the within-visit sums outside "visits" mode (zeros unless the mode was switched at run time)
+        nlohmann::json w = nlohmann::json::array(); for (auto const& v : wss_) w.push_back(jvec(v));
+        nlohmann::json t = nlohmann::json::array(); for (double x : wT_) t.push_back(jnum(x));
+        p["wss"] = w; p["wT"] = t;
+    }
+    // The open visit is episode state: a learned-only restore (a new run, the body moved; ogma_host --restore-mode
+    // learned) drops persist.episode and the filter starts with no open visit, as the design above intends.
+    p["episode"] = {{"vis_j", vis_j_}, {"vis_len", jnum(vis_len_)}, {"vis_sum", jvec(vis_sum_)}, {"vis_ss", jvec(vis_ss_)}};
+    s["persist"] = p;
     return s;
 }
 
@@ -353,6 +374,32 @@ void BeliefFilter::restore_state(nlohmann::json const& s) {
     if (s.contains("wss")) { for (auto const& v : s.at("wss")) wss_.push_back(vecf(v)); wT_ = s.at("wT").get<std::vector<double>>(); }
     else wss_.assign(ids_.size(), Eigen::VectorXf::Zero(dim_));
     vis_j_ = -1; vis_len_ = 0.0;
+    if (s.contains("persist") && s["persist"].is_object()) {   // brain persistence (2026-11-28): see snapshot_state
+        using ogma::persist::num;
+        auto const& p = s["persist"];
+        if (!s.contains("wss") && p.contains("wss") && p.contains("wT")) {
+            wss_.clear(); for (auto const& v : p["wss"]) wss_.push_back(ogma::persist::vecf(v));
+            wT_.clear(); for (auto const& x : p["wT"]) wT_.push_back(num(x));
+        }
+        obs_fresh_ = p.value("obs_fresh", false); winner_fresh_ = p.value("winner_fresh", false);
+        if (p.contains("episode") && p["episode"].is_object()) {
+            auto const& e = p["episode"];
+            vis_j_ = e.value("vis_j", -1); vis_len_ = num(e.value("vis_len", nlohmann::json(0.0)));
+            if (e.contains("vis_sum")) vis_sum_ = ogma::persist::vecd(e["vis_sum"]);
+            if (e.contains("vis_ss"))  vis_ss_  = ogma::persist::vecd(e["vis_ss"]);
+        }
+        if (p.contains("est")) est_ = ogma::persist::vecf(p["est"]);
+        map_ = p.value("map", -1); map_p_ = num(p.value("map_p", nlohmann::json(0.0)));
+        entropy_ = num(p.value("entropy", nlohmann::json(0.0))); surprise_ = num(p.value("surprise", nlohmann::json(0.0)));
+        ticks_ = p.value("ticks", int64_t{0}); corrected_ = p.value("corrected", int64_t{0});
+        agree_ = p.value("agree", int64_t{0}); compared_ = p.value("compared", int64_t{0});
+        nis_ = num(p.value("nis", nlohmann::json(0.0))); nis_ema_ = num(p.value("nis_ema", nlohmann::json(0.0)));
+        nis_sum_ = num(p.value("nis_sum", nlohmann::json(0.0))); nis_n_ = p.value("nis_n", int64_t{0});
+        head_nis_ = num(p.value("head_nis", nlohmann::json(0.0))); head_nis_sum_ = num(p.value("head_nis_sum", nlohmann::json(0.0)));
+        head_nis_n_ = p.value("head_nis_n", int64_t{0});
+        prev_map_ = p.value("prev_map", -1); prev_winner_ = p.value("prev_winner", -1);
+        map_switches_ = p.value("map_switches", int64_t{0}); winner_switches_ = p.value("winner_switches", int64_t{0});
+    }
     if (wss_.size() != ids_.size() || wT_.size() != ids_.size()) throw std::invalid_argument("BeliefFilter::restore_state: inconsistent visit sizes");
     if (mu_.size() != ids_.size() || var_.size() != ids_.size() || n_.size() != ids_.size() || C_.size() != ids_.size() || b_.size() != ids_.size())
         throw std::invalid_argument("BeliefFilter::restore_state: inconsistent sizes");

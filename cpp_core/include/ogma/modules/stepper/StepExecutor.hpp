@@ -40,6 +40,12 @@ public:
     void shadow_sense();                 // the shadow instruments' tick: the stall sense and the planted corner's sag (they read only)
     void decide_next(uint64_t tick_id);  // the plan's state cleared, the tag's abandoned step counted, then the next intent applied
     void apply(const StepIntent& in);
+    // snapshot (2026-11-28, brain persistence): `keep` gets what is learned (the landing error's running mean square, the lift
+    // touch's rise, the IMU's forward bias, the IK's error, the stall and yank medians) and the instruments' books and cursors;
+    // `ep` the EPISODE -- the phase machine, the held targets and stance, the step plan, the odometry and the heading reference,
+    // the timers and latches -- restored only for an exact continuation (load with ep == nullptr leaves them fresh)
+    void save(nlohmann::json& keep, nlohmann::json& ep) const;
+    void load(const nlohmann::json& keep, const nlohmann::json* ep);
     bool bearing(int i) const { return bearing_[size_t(i)]; }
 
     // the seams: who chooses the next step, who finds a relief step, and whether a fixed order exists (a spent shift passes the turn)

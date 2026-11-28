@@ -68,6 +68,10 @@ public:
     nlohmann::json diag() const;
     nlohmann::json snapshot() const;
     void restore(const nlohmann::json& s);
+    // the rest of the run-time state (2026-11-28, brain persistence): `keep` the instruments, the last records and the outcome
+    // cursor; `ep` the EPISODE (the decision awaiting its outcome, the distress of the last outcome) -- load with ep == nullptr leaves those fresh.  Call after restore().
+    void save_extra(nlohmann::json& keep, nlohmann::json& ep) const;
+    void load_extra(const nlohmann::json& keep, const nlohmann::json* ep);
 
     // config (HotMutable through PoseSequencer's lo_* params)
     double gain_ = 0.0, learn_ = 0.0, max_m_ = 0.03, cell_m_ = 0.01, p0_ = 1.0;

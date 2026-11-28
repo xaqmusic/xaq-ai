@@ -17,6 +17,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include "ogma/modules/stepper/StepperPersist.hpp"
 
 namespace ogma::stepper {
 
@@ -60,6 +61,16 @@ struct YankSense {
         med_ *= peak_ > med_ ? 1.0 + eta_ : 1.0 - eta_;
     }
     void drop() { active_ = false; }
+    // snapshot (2026-11-28): the free swings' median is learned; the swing under way is the episode
+    void save(nlohmann::json& keep, nlohmann::json& ep) const {
+        SP_PUT(keep, med_); SP_PUT(keep, n_);
+        SP_PUT(ep, active_); SP_PUT(ep, have_up_); SP_PUT(ep, fired_); SP_PUT(ep, up_f_); SP_PUT(ep, up0_); SP_PUT(ep, now_deg_); SP_PUT(ep, peak_); SP_PUT(ep, run_);
+    }
+    void load(const nlohmann::json& keep, const nlohmann::json* ep) {
+        SP_GET(keep, med_); SP_GET(keep, n_);
+        if (!ep) return;
+        SP_GET(*ep, active_); SP_GET(*ep, have_up_); SP_GET(*ep, fired_); SP_GET(*ep, up_f_); SP_GET(*ep, up0_); SP_GET(*ep, now_deg_); SP_GET(*ep, peak_); SP_GET(*ep, run_);
+    }
 };
 
 } // namespace ogma::stepper

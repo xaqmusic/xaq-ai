@@ -43,6 +43,7 @@
 #include <cmath>
 #include <cstdint>
 #include "ogma/modules/stepper/StepperCommon.hpp"
+#include "ogma/modules/stepper/StepperPersist.hpp"
 
 namespace ogma::stepper {
 
@@ -129,6 +130,20 @@ struct LiftMargin {
         if (active_ && (!air || leg_ != leg)) finish(extra);
         if (air && !active_) start(leg, toes[size_t(leg)]);
         if (active_) push();
+    }
+
+    // snapshot (2026-11-28): the per-leg books are kept (the margins themselves live in SupportFloor::leg_extra_); the attitude
+    // filter and the lift under observation are the episode
+    void save(nlohmann::json& keep, nlohmann::json& ep) const {
+        SP_PUT(keep, n_); SP_PUT(keep, tipped_); SP_PUT(keep, sum_); SP_PUT(keep, last_); SP_PUT(keep, silent_); SP_PUT(keep, held_);
+        SP_PUT(ep, pad_armed_); SP_PUT(ep, pad_done_); SP_PUT(ep, off_run_); SP_PUT(ep, y0_); SP_PUT(ep, rise_rel_); SP_PUT(ep, rise_max_);
+        SP_PUT(ep, active_); SP_PUT(ep, have_up_); SP_PUT(ep, leg_); SP_PUT(ep, up_f_); SP_PUT(ep, up0_); SP_PUT(ep, x_); SP_PUT(ep, z_); SP_PUT(ep, peak_);
+    }
+    void load(const nlohmann::json& keep, const nlohmann::json* ep) {
+        SP_GET(keep, n_); SP_GET(keep, tipped_); SP_GET(keep, sum_); SP_GET(keep, last_); SP_GET(keep, silent_); SP_GET(keep, held_);
+        if (!ep) return;
+        SP_GET(*ep, pad_armed_); SP_GET(*ep, pad_done_); SP_GET(*ep, off_run_); SP_GET(*ep, y0_); SP_GET(*ep, rise_rel_); SP_GET(*ep, rise_max_);
+        SP_GET(*ep, active_); SP_GET(*ep, have_up_); SP_GET(*ep, leg_); SP_GET(*ep, up_f_); SP_GET(*ep, up0_); SP_GET(*ep, x_); SP_GET(*ep, z_); SP_GET(*ep, peak_);
     }
 };
 

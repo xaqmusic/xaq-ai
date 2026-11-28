@@ -11,6 +11,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <type_traits>
+#include "ogma/PersistJson.hpp"
+
 namespace ogma {
 
 // Oscillation amplitude a leg must exceed before its phase is admitted to the inter-leg
@@ -44,6 +47,78 @@ std::vector<double> get_double_vec(ParamValue const& v, std::string const& key) 
     if (auto p = std::get_if<std::vector<double>>(&v)) return *p;
     throw std::invalid_argument("MotorEPMv2 param '" + key + "' must be numeric array");
 }
+
+
+// ---- persistence helpers (brain persistence, 2026-11-28) ----
+// One generic put/get pair over every member type the module holds, so the "persist" block is a plain
+// list of member names (MEPM_PERSIST_FIELDS below).  Floats and doubles go through jnum/num (NaN/inf
+// safe, exact; a JSON null reads back as NaN); Eigen dense objects carry their shape; containers recurse.
+namespace persist_io {
+using J = nlohmann::json;
+template <class T> struct is_vector : std::false_type {};
+template <class T, class A> struct is_vector<std::vector<T, A>> : std::true_type {};
+template <class T> struct is_stdarray : std::false_type {};
+template <class T, size_t N> struct is_stdarray<std::array<T, N>> : std::true_type {};
+template <class T> struct is_pair : std::false_type {};
+template <class A, class B> struct is_pair<std::pair<A, B>> : std::true_type {};
+
+template <class T> J put(T const& v);
+template <class T> void get(J const& j, T& v);
+
+template <class T> J put(T const& v) {
+    if constexpr (std::is_same_v<T, bool>) return J(v);
+    else if constexpr (std::is_floating_point_v<T>) return ogma::persist::jnum(double(v));
+    else if constexpr (std::is_integral_v<T>) return J(int64_t(v));
+    else if constexpr (std::is_same_v<T, std::string>) return J(v);
+    else if constexpr (std::is_array_v<T> || is_vector<T>::value || is_stdarray<T>::value) {
+        J a = J::array();
+        for (auto const& x : v) a.push_back(put(x));
+        return a;
+    } else if constexpr (is_pair<T>::value) {
+        return J::array({put(v.first), put(v.second)});
+    } else {   // Eigen dense: [rows, cols, column-major data]
+        J d = J::array();
+        for (Eigen::Index i = 0; i < v.size(); ++i) d.push_back(ogma::persist::jnum(double(v.data()[i])));
+        return J::array({int64_t(v.rows()), int64_t(v.cols()), std::move(d)});
+    }
+}
+template <class T> void get(J const& j, T& v) {
+    if constexpr (std::is_same_v<T, bool>) { if (j.is_boolean()) v = j.get<bool>(); }
+    else if constexpr (std::is_floating_point_v<T>) {
+        if (j.is_null()) v = std::numeric_limits<T>::quiet_NaN();
+        else v = T(ogma::persist::num(j, double(v)));
+    }
+    else if constexpr (std::is_integral_v<T>) { if (j.is_number()) v = T(j.get<int64_t>()); }
+    else if constexpr (std::is_same_v<T, std::string>) { if (j.is_string()) v = j.get<std::string>(); }
+    else if constexpr (std::is_array_v<T> || is_stdarray<T>::value) {
+        if (!j.is_array()) return;
+        size_t i = 0;
+        for (auto& x : v) { if (i >= j.size()) break; get(j[i++], x); }
+    } else if constexpr (is_vector<T>::value) {
+        if (!j.is_array()) return;
+        T out(j.size());
+        for (size_t i = 0; i < j.size(); ++i) {
+            typename T::value_type x{};
+            get(j[i], x);
+            out[i] = std::move(x);
+        }
+        v.swap(out);
+    } else if constexpr (is_pair<T>::value) {
+        if (j.is_array() && j.size() == 2) { get(j[0], v.first); get(j[1], v.second); }
+    } else {   // Eigen dense
+        if (!j.is_array() || j.size() != 3) return;
+        const Eigen::Index r = j[0].get<int64_t>(), c = j[1].get<int64_t>();
+        if constexpr (T::SizeAtCompileTime != Eigen::Dynamic) {
+            if (r != v.rows() || c != v.cols()) return;
+        } else {
+            v.resize(r, c);
+        }
+        auto const& d = j[2];
+        for (Eigen::Index i = 0; i < v.size() && i < Eigen::Index(d.size()); ++i)
+            v.data()[i] = typename T::Scalar(ogma::persist::num(d[size_t(i)]));
+    }
+}
+}  // namespace persist_io
 
 } // namespace
 
@@ -7378,6 +7453,47 @@ float MotorEPMv2::outmag_ema_mean() const {
 }
 
 // ---- snapshot / restore (determinism contract) ----
+// ---- brain persistence (2026-11-28) ----
+// The shadow check (OGMA_SHADOW_AT) found a clone diverging after one tick: the snapshot dropped most of
+// what a tick carries forward.  These lists are every member a tick (or a deriving handler) writes that the
+// keys above do not already hold; they travel under "persist" and are restored LAST, after the bus replay
+// and the applied-gains replay, so every replay side effect on them is undone.  Not listed: params, topic
+// names, and the latest copies of input messages (the clone's bus replay refills those).
+#define MEPM_PERSIST_FIELDS(X) \
+    X(heading_trim_) X(gb_msgs_) X(speed_msgs_) X(sat_clip_leg_) X(sat_pre_leg_) X(cw_spr_acc_) X(cw_n_) \
+    X(rhythm_scale_) X(coupling_eff_) X(homeo_leak_eff_) X(leak_amp_) X(leak_h_) X(flow_quality_diag_) \
+    X(height_rest_frac_) X(cur_amp_) X(foot_y_ema_) X(in_swing_) X(ticks_since_plant_) X(cruse_bias_acc_) \
+    X(cruse_bias_n_) X(foot_y_mad_) X(swing_reach_held_) X(wshift_u_ema_) X(reach_ref_) X(conf_support_ema_) \
+    X(conf_eff_ema_) X(trk_prev_) X(trk_mean_) X(trk_amp_) X(trk_lag_) X(swing_touch_run_) X(swing_touch_n_) \
+    X(swing_mid_n_) X(belly_seen_) X(tuck_init_) X(belly_tick_) X(tuck_tick_) X(tuck_learn_ticks_) \
+    X(tuck_ticks_) X(selfcol_capped_) X(selfcol_n_) X(conf_ou_) X(conf_low_ticks_) X(stuck_seen_) \
+    X(current_seen_) X(tilt_mag_ema_) X(tilt_r_ref_) X(sc_ema_) X(stroke_level_ema_) X(swingload_ema_) \
+    X(level_acc_) X(ext_lift_acc_) X(ext_lift_n_) X(ga_con_iv_sum_) X(ga_con_iv_sq_) X(ga_con_iv_n_) \
+    X(ga_bout_run_) X(ga_bout_state_) X(ga_st_bout_sum_) X(ga_st_bout_n_) X(ga_st_bout_short_) \
+    X(ga_sw_bout_sum_) X(ga_sw_bout_n_) X(ga_sw_bout_short_) X(ga_rs_iv_sum_) X(ga_rs_iv_sq_) X(ga_rs_iv_n_) \
+    X(ga_rs_last_) X(ga_prev_yaw_rate_) X(ga_yaw_prev_init_) X(stroke_gate_) X(step_load_ema_) X(raster_) \
+    X(raster_head_) X(raster_n_) X(swing_tuck_hits_) X(swing_tuck_ticks_) X(sat_clip_hits_) X(sat_pre_abs_) \
+    X(sat_pre_max_) X(sat_hk_abs_) X(sat_n_) X(hk_agree_) X(hk_agree_n_) X(Aw_) X(Cw_) X(bw_) X(hw_) X(Xw_) \
+    X(prevXw_) X(prevYw_) X(Zw_) X(Cdepw_) X(prevPrevYw_) X(wb_ready_) X(wb_have_prev_) X(plv_cos_) \
+    X(plv_sin_) X(plv_pair_n_) X(plv_n_) X(plv_win_cos_) X(plv_win_sin_) X(plv_win_sup_) X(prop_credit_mean_) \
+    X(yaw_rate_ema_) X(cog_steer_msgs_) X(cog_thrust_msgs_) X(sr_released_) X(sr_was_stance_) X(sr_prev_dh1_) \
+    X(sr_stance_ticks_) X(sr_release_ticks_) X(resp_ema_) X(resp_seen_) X(pending_gains_) \
+    X(reset_hit_this_tick_) X(phase_vel_ema_) X(phase_pos_ema_) X(phase_sym_init_) X(shA_amp_) X(shA_period_) \
+    X(shA_omega_) X(shA_phi_) X(shA_tsu_) X(shA_below_) X(shB_phi_) X(shC_pos_) X(shC_vel_) X(shC_init_) \
+    X(shC_phi_) X(shA_prev_) X(shB_prev_) X(shC_prev_) X(sh_prev_init_) X(ctd_cos_) X(ctd_sin_) X(ctd_n_) \
+    X(ctd_prev_con_) X(ccv_dev_sum_) X(ccv_dev_n_) X(dh1_ema_) X(swd_age_) X(swd_dur_) X(swd_air_) \
+    X(swd_assisted_) X(td_off_) X(td_ref_cos_) X(td_ref_sin_) X(intent_msgs_) X(err_run_ema_) X(la_dev_ema_) \
+    X(gate_mean_) X(state_prior_calm_indices_) X(state_prior_step_norm_) X(state_prior_isolate_kept_) \
+    X(prior_col_keep_) X(reach_lw_last_) X(bank_switches_) X(state_prior_applied_) X(calm_mult_) \
+    X(fwd_profile_) X(fwd_profile_n_) X(rhythm_spread_ema_) X(rhythm_dev_diag_) X(res_x_) X(res_y_) X(res_w_) \
+    X(res_amp_ema_) X(res_in_spread_) X(res_lock_cos_) X(res_lock_sin_) X(couple_R_diag_) X(phase_freq_diag_) \
+    X(phase_retro_diag_) X(ev_spread_ema_) X(ew_spread_ema_) X(commit_prec_diag_)
+// Per-leg fields the "legs" entries do not carry (restore_state rebuilds every leg from Leg{}).
+#define MEPM_LEG_PERSIST_FIELDS(X) \
+    X(pulse_x0) X(pulse_motor) X(pulse_sign) X(pulse_dplus) X(pulse_dplus_motor) X(prior_step) X(prev_phi_ctx) \
+    X(x) X(prev_prev_y) X(Cdep) X(gate_fast) X(gate_slow) X(gate_var) X(gate_g) X(tgate_var) X(tgate) X(fresh) \
+    X(noise_ou) X(phase) X(phase_prev)
+
 nlohmann::json MotorEPMv2::snapshot_state() const {
     nlohmann::json legs = nlohmann::json::array();
     for (auto const& L : legs_) {
@@ -7919,7 +8035,21 @@ nlohmann::json MotorEPMv2::snapshot_state() const {
     mod["stroke_gate_spread"] = stroke_gate_spread_;
     mod["stroke_load_ema"]    = stroke_load_ema_;
     // wb_steps: the whole-body babble counter (2026-09-29) -- a restored brain must not babble again
-    return nlohmann::json{{"version", 2}, {"legs", legs}, {"module", mod}, {"wb_steps", wb_steps_}};
+    nlohmann::json persist;
+#define MEPM_PUT(f) persist[#f] = persist_io::put(f);
+    MEPM_PERSIST_FIELDS(MEPM_PUT)
+#undef MEPM_PUT
+    nlohmann::json plegs = nlohmann::json::array();
+    for (auto const& L : legs_) {
+        nlohmann::json pl;
+#define MEPM_PUT_LEG(f) pl[#f] = persist_io::put(L.f);
+        MEPM_LEG_PERSIST_FIELDS(MEPM_PUT_LEG)
+#undef MEPM_PUT_LEG
+        plegs.push_back(std::move(pl));
+    }
+    persist["legs"] = std::move(plegs);
+    return nlohmann::json{{"version", 2}, {"legs", legs}, {"module", mod}, {"wb_steps", wb_steps_},
+                          {"persist", std::move(persist)}};
 }
 
 // The high-rate payload (xaq_voice at up to 60 Hz).  Every field is an already-computed
@@ -8694,6 +8824,77 @@ void MotorEPMv2::restore_state(nlohmann::json const& s) {
         if (mod.contains("ga_knee_above"))  ga_knee_above_  = mod["ga_knee_above"].get<std::vector<char>>();
         if (mod.contains("ga_prev_contact"))ga_prev_contact_= mod["ga_prev_contact"].get<std::vector<char>>();
         if (mod.contains("ga_prev_swing"))  ga_prev_swing_  = mod["ga_prev_swing"].get<std::vector<char>>();
+        // Written under "module" all along but never restored (2026-11-28).  The keys hold the member
+        // itself (no rounding); persist_io::get maps a null (a NaN nlohmann wrote) back to NaN.
+        if (mod.contains("upright")) persist_io::get(mod["upright"], upright_);
+        if (mod.contains("stance_depth_u")) persist_io::get(mod["stance_depth_u"], stance_depth_u_);
+        if (mod.contains("press_cap")) persist_io::get(mod["press_cap"], press_cap_);
+        if (mod.contains("wshift_a")) persist_io::get(mod["wshift_a"], wshift_a_);
+        if (mod.contains("reach_e")) persist_io::get(mod["reach_e"], reach_e_);
+        if (mod.contains("reach_n")) persist_io::get(mod["reach_n"], reach_n_);
+        if (mod.contains("conf_eff")) persist_io::get(mod["conf_eff"], conf_eff_);
+        if (mod.contains("track_ratio")) persist_io::get(mod["track_ratio"], trk_ratio_);
+        if (mod.contains("swing_mult")) persist_io::get(mod["swing_mult"], swing_mult_);
+        if (mod.contains("press_a")) persist_io::get(mod["press_a"], press_a_);
+        if (mod.contains("press_b")) persist_io::get(mod["press_b"], press_b_);
+        if (mod.contains("press_c")) persist_io::get(mod["press_c"], press_c_);
+        if (mod.contains("press_def")) persist_io::get(mod["press_def"], press_def_);
+        if (mod.contains("belly_ema")) persist_io::get(mod["belly_ema"], belly_ema_);
+        if (mod.contains("tuck_learned")) persist_io::get(mod["tuck_learned"], tuck_learned_);
+        if (mod.contains("stuck_gate_in")) persist_io::get(mod["stuck_gate_in"], stuck_gate_in_);
+        if (mod.contains("current_ema")) persist_io::get(mod["current_ema"], current_ema_);
+        if (mod.contains("tilt_p_ref")) persist_io::get(mod["tilt_p_ref"], tilt_p_ref_);
+        if (mod.contains("level_off")) persist_io::get(mod["level_off"], level_off_);
+        if (mod.contains("sc_off")) persist_io::get(mod["sc_off"], sc_off_);
+        if (mod.contains("sag")) persist_io::get(mod["sag"], sag_ema_);
+        if (mod.contains("lift_scale")) persist_io::get(mod["lift_scale"], lift_scale_);
+        if (mod.contains("corner_err")) persist_io::get(mod["corner_err"], corner_err_);
+        if (mod.contains("clear_ema")) persist_io::get(mod["clear_ema"], clear_ema_);
+        if (mod.contains("level_ticks")) persist_io::get(mod["level_ticks"], level_ticks_);
+        if (mod.contains("leg_phase_stroke_ticks")) persist_io::get(mod["leg_phase_stroke_ticks"], ext_stroke_ticks_);
+        if (mod.contains("leg_phase_swing_ticks")) persist_io::get(mod["leg_phase_swing_ticks"], ext_swing_ticks_);
+        if (mod.contains("explore_mult")) persist_io::get(mod["explore_mult"], explore_mult_diag_);
+        if (mod.contains("stroke_gate_mean")) persist_io::get(mod["stroke_gate_mean"], stroke_gate_mean_);
+        if (mod.contains("stroke_gate_spread")) persist_io::get(mod["stroke_gate_spread"], stroke_gate_spread_);
+        if (mod.contains("step_lock")) persist_io::get(mod["step_lock"], step_lock_frac_);
+        if (mod.contains("step_period")) persist_io::get(mod["step_period"], step_period_mean_);
+        if (mod.contains("swing_tuck_frac")) persist_io::get(mod["swing_tuck_frac"], swing_tuck_frac_);
+        if (mod.contains("height_k_eff")) persist_io::get(mod["height_k_eff"], height_k_eff_);
+        if (mod.contains("support_value")) persist_io::get(mod["support_value"], support_value_diag_);
+        if (mod.contains("support_resp")) persist_io::get(mod["support_resp"], support_resp_diag_);
+        if (mod.contains("support_mult")) persist_io::get(mod["support_mult"], support_mult_diag_);
+        if (mod.contains("support_bin")) persist_io::get(mod["support_bin"], support_bin_diag_);
+        if (mod.contains("plan_pull")) persist_io::get(mod["plan_pull"], plan_pull_ema_);
+        if (mod.contains("plan_w")) persist_io::get(mod["plan_w"], plan_w_mean_);
+        if (mod.contains("sh_a_retro")) persist_io::get(mod["sh_a_retro"], shA_retro_);
+        if (mod.contains("sh_c_retro")) persist_io::get(mod["sh_c_retro"], shC_retro_);
+        if (mod.contains("coord_td_R")) persist_io::get(mod["coord_td_R"], coord_td_R_diag_);
+        if (mod.contains("coord_cv_dev")) persist_io::get(mod["coord_cv_dev"], coord_cv_diag_);
+        if (mod.contains("rear_land_ticks")) persist_io::get(mod["rear_land_ticks"], rear_land_ticks_);
+        if (mod.contains("rear_push_ticks")) persist_io::get(mod["rear_push_ticks"], rear_push_ticks_);
+        if (mod.contains("swd_press_ticks")) persist_io::get(mod["swd_press_ticks"], swd_press_ticks_);
+        if (mod.contains("swd_overdue_ticks")) persist_io::get(mod["swd_overdue_ticks"], swd_overdue_ticks_);
+        if (mod.contains("td_pull_events")) persist_io::get(mod["td_pull_events"], td_pull_events_);
+        if (mod.contains("sh_b_retro")) persist_io::get(mod["sh_b_retro"], shB_retro_);
+    }
+    // Everything else a tick carries forward (see MEPM_PERSIST_FIELDS).  Last, so the bus replay's and
+    // the applied-gains replay's side effects on these members are overwritten.
+    if (s.contains("persist") && s["persist"].is_object()) {
+        auto const& p = s["persist"];
+#define MEPM_GET(f) if (p.contains(#f)) persist_io::get(p[#f], f);
+        MEPM_PERSIST_FIELDS(MEPM_GET)
+#undef MEPM_GET
+        if (p.contains("legs") && p["legs"].is_array()) {
+            auto const& pls = p["legs"];
+            for (int leg = 0; leg < n_legs_ && leg < int(legs_.size()) && leg < int(pls.size()); ++leg) {
+                Leg& L = legs_[size_t(leg)];
+                if (!L.initialized) continue;
+                auto const& pl = pls[size_t(leg)];
+#define MEPM_GET_LEG(f) if (pl.contains(#f)) persist_io::get(pl[#f], L.f);
+                MEPM_LEG_PERSIST_FIELDS(MEPM_GET_LEG)
+#undef MEPM_GET_LEG
+            }
+        }
     }
 }
 

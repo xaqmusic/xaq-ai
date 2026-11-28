@@ -2,6 +2,7 @@
 // ProxMemory.cpp  --  see the header
 // =============================================================================
 #include "ogma/modules/ProxMemory.hpp"
+#include "ogma/PersistJson.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -214,17 +215,45 @@ void ProxMemory::tick(uint64_t tick_id) {
 }
 
 nlohmann::json ProxMemory::snapshot_state() const {
-    nlohmann::json pts = nlohmann::json::array();
-    for (auto const& p : pts_) pts.push_back({p.x, p.y, p.t});
+    using ogma::persist::jnum;
+    nlohmann::json pts = nlohmann::json::array(), pts_d = nlohmann::json::array();
+    for (auto const& p : pts_) { pts.push_back({jnum(p.x), jnum(p.y), p.t}); pts_d.push_back(jnum(p.d)); }
+    // The rest of the running state (2026-11-28, brain persistence: the shadow check found the points
+    // count off by one after a restore -- the bus replay set new_ping_ and nothing cleared it).
+    nlohmann::json persist = {
+        {"points_d",     pts_d},
+        {"close_streak", close_streak_},
+        {"new_ping",     new_ping_},
+        {"last_tick",    last_tick_},
+        {"slots",        std::vector<float>(slots_, slots_ + 4)},
+        {"view",         std::vector<float>(view_, view_ + 8)},
+    };
     return nlohmann::json{{"version", 1}, {"points", pts}, {"pings", pings_},
-                          {"last_d", last_d_}, {"last_valid", last_valid_}};
+                          {"last_d", jnum(last_d_)}, {"last_valid", last_valid_}, {"persist", persist}};
 }
 void ProxMemory::restore_state(nlohmann::json const& s) {
+    using ogma::persist::num;
     if (s.is_null() || s.empty() || s.value("version", 0) != 1) return;
+    nlohmann::json const pr = s.value("persist", nlohmann::json::object());
+    nlohmann::json const pd = pr.value("points_d", nlohmann::json::array());
     pts_.clear();
     for (auto const& p : s.value("points", nlohmann::json::array()))
-        if (p.is_array() && p.size() == 3) pts_.push_back(Pt{p[0].get<double>(), p[1].get<double>(), p[2].get<uint64_t>()});
-    pings_ = s.value("pings", int64_t{0});
+        if (p.is_array() && p.size() == 3) {
+            const size_t i = pts_.size();
+            const double d = i < pd.size() ? num(pd[i]) : 0.0;
+            pts_.push_back(Pt{num(p[0]), num(p[1]), p[2].get<uint64_t>(), d});
+        }
+    pings_      = s.value("pings", int64_t{0});
+    if (s.contains("last_d")) last_d_ = num(s["last_d"]);
+    last_valid_ = s.value("last_valid", last_valid_);
+    close_streak_ = pr.value("close_streak", 0);
+    // Snapshots are taken at a tick's end; restore the flag as saved so the replay's ping is undone.
+    new_ping_   = pr.value("new_ping", false);
+    last_tick_  = pr.value("last_tick", last_tick_);
+    if (pr.contains("slots") && pr["slots"].is_array() && pr["slots"].size() == 4)
+        for (int i = 0; i < 4; ++i) slots_[i] = pr["slots"][size_t(i)].get<float>();
+    if (pr.contains("view") && pr["view"].is_array() && pr["view"].size() == 8)
+        for (int k = 0; k < 8; ++k) view_[k] = pr["view"][size_t(k)].get<float>();
 }
 nlohmann::json ProxMemory::diag_snapshot() const {
     return nlohmann::json{{"minus_x", slots_[0]}, {"ahead", slots_[1]}, {"plus_x", slots_[2]}, {"too_close", slots_[3]},

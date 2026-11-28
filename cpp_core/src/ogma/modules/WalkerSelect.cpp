@@ -2,6 +2,7 @@
 // WalkerSelect.cpp  --  see the header (learned stepper plan 9.6 item 2, 2026-11-19)
 // =============================================================================
 #include "ogma/modules/WalkerSelect.hpp"
+#include "ogma/PersistJson.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -169,7 +170,10 @@ void WalkerSelect::tick(uint64_t tick_id) {
 
 nlohmann::json WalkerSelect::snapshot_state() const {
     return nlohmann::json{{"version", 1}, {"lead_ticks", lead_ticks_}, {"calling", calling_}, {"want", want_}, {"cur", cur_},
-                          {"prev_cur", prev_cur_}, {"ticks", ticks_}, {"agree", agree_}, {"calls", calls_}, {"veto_calls", veto_calls_}, {"want_ticks", {want_ticks_[0], want_ticks_[1]}}};
+                          {"prev_cur", prev_cur_}, {"ticks", ticks_}, {"agree", agree_}, {"calls", calls_}, {"veto_calls", veto_calls_}, {"want_ticks", {want_ticks_[0], want_ticks_[1]}},
+                          // the rest of the running state (2026-11-28, brain persistence): lead_ holds while a report is missing
+                          {"persist", {{"lead", ogma::persist::jnum(lead_)}, {"g", {ogma::persist::jnum(g_[0]), ogma::persist::jnum(g_[1])}},
+                                       {"veto_call", veto_call_}}}};
 }
 void WalkerSelect::restore_state(nlohmann::json const& s) {
     if (s.is_null() || s.empty() || s.value("version", 0) != 1) return;
@@ -177,6 +181,13 @@ void WalkerSelect::restore_state(nlohmann::json const& s) {
     want_ = s.value("want", 0); cur_ = s.value("cur", 0); prev_cur_ = s.value("prev_cur", 0);
     ticks_ = s.value("ticks", int64_t{0}); agree_ = s.value("agree", int64_t{0}); calls_ = s.value("calls", int64_t{0}); veto_calls_ = s.value("veto_calls", int64_t{0});
     if (s.contains("want_ticks") && s["want_ticks"].size() == 2) { want_ticks_[0] = s["want_ticks"][0].get<int64_t>(); want_ticks_[1] = s["want_ticks"][1].get<int64_t>(); }
+    if (s.contains("persist") && s["persist"].is_object()) {
+        auto const& pr = s["persist"];
+        if (pr.contains("lead")) lead_ = ogma::persist::num(pr["lead"]);
+        if (pr.contains("g") && pr["g"].is_array() && pr["g"].size() == 2)
+            for (size_t i = 0; i < 2; ++i) g_[i] = ogma::persist::num(pr["g"][i]);
+        veto_call_ = pr.value("veto_call", veto_call_);
+    }
 }
 nlohmann::json WalkerSelect::diag_snapshot() const {
     return nlohmann::json{{"want", want_}, {"incumbent", cur_}, {"lead", lead_}, {"lead_s", double(lead_ticks_) / hz_}, {"g_rhythm", g_[0]}, {"g_sequencer", g_[1]},

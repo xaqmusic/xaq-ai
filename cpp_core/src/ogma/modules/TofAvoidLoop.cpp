@@ -125,12 +125,18 @@ void TofAvoidLoop::tick(uint64_t tick_id) {
 }
 
 nlohmann::json TofAvoidLoop::snapshot_state() const {
-    return nlohmann::json{{"version", 1}, {"left", left_}, {"ahead", ahead_}, {"right", right_}, {"tooclose", tooclose_}, {"have", have_}};
+    return nlohmann::json{{"version", 1}, {"left", left_}, {"ahead", ahead_}, {"right", right_}, {"tooclose", tooclose_}, {"have", have_},
+                          // the last output (2026-11-28, brain persistence): recomputed each tick, read by diag and the accessors
+                          {"persist", {{"cx", cx_}, {"cy", cy_}, {"value", value_}}}};
 }
 void TofAvoidLoop::restore_state(nlohmann::json const& s) {
     if (s.is_null() || s.empty() || s.value("version", 0) != 1) return;
     left_ = s.value("left", 0.0f); ahead_ = s.value("ahead", 0.0f); right_ = s.value("right", 0.0f);
     tooclose_ = s.value("tooclose", 0.0f); have_ = s.value("have", false);
+    if (s.contains("persist") && s["persist"].is_object()) {
+        auto const& pr = s["persist"];
+        cx_ = pr.value("cx", cx_); cy_ = pr.value("cy", cy_); value_ = pr.value("value", value_);
+    }
 }
 nlohmann::json TofAvoidLoop::diag_snapshot() const {
     return nlohmann::json{{"cx", cx_}, {"cy", cy_}, {"value", value_}, {"left", left_}, {"ahead", ahead_}, {"right", right_}};

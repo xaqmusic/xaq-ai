@@ -1,7 +1,10 @@
 #include "ogma/modules/TerrainMemory.hpp"
+#include "ogma/PersistJson.hpp"
+#include "v3/ordered_replay.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 #include <typeindex>
 #include <variant>
 
@@ -559,6 +562,103 @@ nlohmann::json TerrainMemory::diag_snapshot() const {
                           {"datum_edge_skips", datum_edge_skips_},
                           {"reg_applied", reg_applied_}, {"reg_count", reg_count_}, {"reg_last_shift", reg_last_shift_}, {"reg_last_matched", reg_last_matched_}, {"reg_last_ratio", reg_last_gain_ratio_},
                           {"plane", {plane_.a, plane_.b, plane_.c}}, {"prediction", pr}, {"err_last", er}, {"err_rms", rms}, {"n_err", n_err_}, {"recent", rec}};
+}
+
+// ---- brain persistence (2026-11-28): the running state, so a restored module ticks on exactly as the saved one ----
+// The memory is in the run's odometry frame and is saved as it is; whether a restore at a new start pose keeps it is decided
+// by the caller.  The voxels are saved in their hash order with the bucket count (eviction picks the first oldest, the age
+// sweep and body_voxels' sort run in that order).  The inputs are the bus's last messages, replayed before this runs; the
+// odometry handler ACCUMULATES the stall-gated frame, so the frame and the raw odometry it differences against are saved.
+namespace {
+using ogma::persist::jnum; using ogma::persist::num;
+template <class T, size_t N> nlohmann::json tm_arr(std::array<T, N> const& a) {
+    nlohmann::json j = nlohmann::json::array();
+    for (auto const& x : a) { if constexpr (std::is_floating_point_v<T>) j.push_back(jnum(double(x))); else j.push_back(x); }
+    return j;
+}
+template <size_t N> nlohmann::json tm_dbl(std::array<double, N> const& a) {
+    nlohmann::json j = nlohmann::json::array(); for (double x : a) j.push_back(jnum(x)); return j;
+}
+template <class T, size_t N> void tm_get(nlohmann::json const& p, char const* k, std::array<T, N>& a) {
+    if (!p.contains(k) || !p[k].is_array() || p[k].size() != N) return;
+    for (size_t i = 0; i < N; ++i) { if constexpr (std::is_floating_point_v<T>) a[i] = T(num(p[k][i])); else a[i] = p[k][i].template get<T>(); }
+}
+template <size_t N> void tm_getd(nlohmann::json const& p, char const* k, std::array<double, N>& a) {
+    if (!p.contains(k) || !p[k].is_array() || p[k].size() != N) return;
+    for (size_t i = 0; i < N; ++i) a[i] = num(p[k][i]);
+}
+void tm_d(nlohmann::json const& p, char const* k, double& x) { if (p.contains(k)) x = num(p[k], x); }
+template <class T> void tm_i(nlohmann::json const& p, char const* k, T& x) { if (p.contains(k)) x = p[k].template get<T>(); }
+} // namespace
+
+nlohmann::json TerrainMemory::snapshot_state() const {
+    nlohmann::json vox = nlohmann::json::array();
+    for (auto const& [k, v] : vox_)
+        vox.push_back({k.ix, k.iy, jnum(v.h), jnum(v.var), v.n_field, v.n_touch, v.first_t, v.last_t, v.cls});
+    nlohmann::json innov = nlohmann::json::array(); for (double x : datum_innov_) innov.push_back(jnum(x));
+    nlohmann::json land = nlohmann::json::array(); for (auto const& m : land_mean_) land.push_back({jnum(m[0]), jnum(m[1])});
+    nlohmann::json pred = nlohmann::json::array();
+    for (auto const& q : pred_) pred.push_back({jnum(q.h), jnum(q.prec), jnum(q.fwd), jnum(q.lat), jnum(q.spread), q.has});
+    nlohmann::json rec = nlohmann::json::array();
+    for (auto const& r : recent_) { nlohmann::json row = nlohmann::json::array(); for (float x : r) row.push_back(jnum(double(x))); rec.push_back(row); }
+    nlohmann::json p{
+        {"field_done", field_done_}, {"prev_contact", tm_arr(prev_contact_)},
+        {"frame", {jnum(ox_), jnum(oy_), jnum(oyaw_)}}, {"raw_odom", {jnum(raw_ox_), jnum(raw_oy_)}}, {"have_raw_odom", have_raw_odom_}, {"have_odom", have_odom_},
+        {"datum", jnum(datum_)}, {"datum_updates", datum_updates_}, {"datum_edge_skips", datum_edge_skips_}, {"datum_innov", innov},
+        {"belly", {jnum(h_belly_ema_), jnum(g_ema_), jnum(h_belly0_), jnum(g0_)}}, {"belly_latched", belly_latched_}, {"g_latched", g_latched_},
+        {"datum_belly_moves", datum_belly_moves_}, {"ground", jnum(ground_)},
+        {"planted_ticks", tm_arr(planted_ticks_)}, {"prev_feet_y", tm_arr(prev_feet_y_)}, {"have_prev_y", have_prev_y_}, {"datum_planted_moves", datum_planted_moves_},
+        {"reg", {jnum(reg_last_shift_), jnum(reg_applied_), jnum(reg_last_gain_ratio_)}}, {"reg_count", reg_count_}, {"reg_last_matched", reg_last_matched_},
+        {"plane", {jnum(plane_.a), jnum(plane_.b), jnum(plane_.c)}}, {"plane_ok", plane_.ok}, {"plane_n", plane_.n},
+        {"planted_plane_y", jnum(planted_plane_y_)}, {"have_planted_plane", have_planted_plane_},
+        {"vox", vox}, {"vox_bkt", vox_.bucket_count()},
+        {"land_mean", land}, {"land_n", tm_arr(land_n_)}, {"pred", pred},
+        {"err_last", tm_dbl(err_last_)}, {"err_ms", tm_dbl(err_ms_)}, {"err_valid", tm_arr(err_valid_)}, {"n_err", n_err_},
+        {"recent", rec}, {"pending_datum", tm_arr(pending_datum_)}, {"pending_innov", tm_dbl(pending_innov_)},
+        {"frames", frames_}, {"touches", touches_}, {"last_tick", last_tick_}};
+    return nlohmann::json{{"version", 1}, {"persist", p}};
+}
+
+void TerrainMemory::restore_state(nlohmann::json const& s) {
+    if (!s.is_object() || !s.contains("persist") || !s["persist"].is_object()) return;
+    auto const& p = s["persist"];
+    tm_i(p, "field_done", field_done_); tm_get(p, "prev_contact", prev_contact_);
+    if (p.contains("frame") && p["frame"].size() == 3) { ox_ = num(p["frame"][0]); oy_ = num(p["frame"][1]); oyaw_ = num(p["frame"][2]); }
+    if (p.contains("raw_odom") && p["raw_odom"].size() == 2) { raw_ox_ = num(p["raw_odom"][0]); raw_oy_ = num(p["raw_odom"][1]); }
+    tm_i(p, "have_raw_odom", have_raw_odom_); tm_i(p, "have_odom", have_odom_);
+    tm_d(p, "datum", datum_); tm_i(p, "datum_updates", datum_updates_); tm_i(p, "datum_edge_skips", datum_edge_skips_);
+    if (p.contains("datum_innov") && p["datum_innov"].is_array()) { datum_innov_.clear(); for (auto const& x : p["datum_innov"]) datum_innov_.push_back(num(x)); }
+    if (p.contains("belly") && p["belly"].size() == 4) {
+        auto const& b = p["belly"]; h_belly_ema_ = num(b[0]); g_ema_ = num(b[1]); h_belly0_ = num(b[2]); g0_ = num(b[3]);
+    }
+    tm_i(p, "belly_latched", belly_latched_); tm_i(p, "g_latched", g_latched_); tm_i(p, "datum_belly_moves", datum_belly_moves_); tm_d(p, "ground", ground_);
+    tm_get(p, "planted_ticks", planted_ticks_); tm_get(p, "prev_feet_y", prev_feet_y_); tm_i(p, "have_prev_y", have_prev_y_); tm_i(p, "datum_planted_moves", datum_planted_moves_);
+    if (p.contains("reg") && p["reg"].size() == 3) { reg_last_shift_ = num(p["reg"][0]); reg_applied_ = num(p["reg"][1]); reg_last_gain_ratio_ = num(p["reg"][2]); }
+    tm_i(p, "reg_count", reg_count_); tm_i(p, "reg_last_matched", reg_last_matched_);
+    if (p.contains("plane") && p["plane"].size() == 3) { plane_.a = num(p["plane"][0]); plane_.b = num(p["plane"][1]); plane_.c = num(p["plane"][2]); }
+    tm_i(p, "plane_ok", plane_.ok); tm_i(p, "plane_n", plane_.n);
+    tm_d(p, "planted_plane_y", planted_plane_y_); tm_i(p, "have_planted_plane", have_planted_plane_);
+    if (p.contains("vox") && p["vox"].is_array())
+        ami_ogma::detail::replay_ordered(vox_, p.value("vox_bkt", size_t(0)), p["vox"], [](auto& m, nlohmann::json const& e) {
+            Voxel v; v.h = num(e.at(2)); v.var = num(e.at(3)); v.n_field = e.at(4).get<int>(); v.n_touch = e.at(5).get<int>();
+            v.first_t = e.at(6).get<uint64_t>(); v.last_t = e.at(7).get<uint64_t>(); v.cls = e.at(8).get<int>();
+            m.emplace(Key{e.at(0).get<int64_t>(), e.at(1).get<int64_t>()}, v);
+        });
+    if (p.contains("land_mean") && p["land_mean"].size() == 4)
+        for (size_t i = 0; i < 4; ++i) { land_mean_[i][0] = num(p["land_mean"][i].at(0)); land_mean_[i][1] = num(p["land_mean"][i].at(1)); }
+    tm_get(p, "land_n", land_n_);
+    if (p.contains("pred") && p["pred"].size() == 4)
+        for (size_t i = 0; i < 4; ++i) {
+            auto const& q = p["pred"][i]; Prediction& r = pred_[i];
+            r.h = num(q.at(0)); r.prec = num(q.at(1)); r.fwd = num(q.at(2)); r.lat = num(q.at(3)); r.spread = num(q.at(4)); r.has = q.at(5).get<bool>();
+        }
+    tm_getd(p, "err_last", err_last_); tm_getd(p, "err_ms", err_ms_); tm_get(p, "err_valid", err_valid_); tm_i(p, "n_err", n_err_);
+    if (p.contains("recent") && p["recent"].is_array()) {
+        recent_.clear();
+        for (auto const& row : p["recent"]) { std::array<float, 9> r{}; for (size_t k = 0; k < 9 && k < row.size(); ++k) r[k] = float(num(row[k])); recent_.push_back(r); }
+    }
+    tm_get(p, "pending_datum", pending_datum_); tm_getd(p, "pending_innov", pending_innov_);
+    tm_i(p, "frames", frames_); tm_i(p, "touches", touches_); tm_i(p, "last_tick", last_tick_);
 }
 
 } // namespace ogma

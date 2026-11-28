@@ -151,4 +151,31 @@ void LandingOffset::restore(const nlohmann::json& s) {
     pending_ = Pending{}; last_bad_ = false;   // a decision does not carry across a run: the body starts fresh
 }
 
+void LandingOffset::save_extra(nlohmann::json& keep, nlohmann::json& ep) const {
+    using pio::put;
+    SP_PUT(keep, decisions_); SP_PUT(keep, shifted_); SP_PUT(keep, vetoed_); SP_PUT(keep, distress_); SP_PUT(keep, updates_); SP_PUT(keep, abandoned_); SP_PUT(keep, unpaired_);
+    SP_PUT(keep, veto_by_); SP_PUT(keep, hist_); SP_PUT(keep, seen_seq_);
+    SP_PUT(keep, last_leg_); SP_PUT(keep, last_admitted_); SP_PUT(keep, last_distress_); SP_PUT(keep, last_err_); SP_PUT(keep, last_upd_delta_); SP_PUT(keep, last_upd_leg_); SP_PUT(keep, last_upd_seq_);
+    keep["last_"] = nlohmann::json{{"index", last_.index}, {"delta", put(last_.delta)}, {"risk", put(last_.risk)}, {"epi", put(last_.epi)}, {"u", put(last_.u)}, {"yhat", put(last_.yhat)}};
+    ep["pending_"] = nlohmann::json{{"valid", pending_.valid}, {"leg", pending_.leg}, {"delta", put(pending_.delta)}, {"phi", put(pending_.phi)}, {"yhat", put(pending_.yhat)}, {"u", put(pending_.u)}, {"seq", pending_.seq}};
+    SP_PUT(ep, last_bad_);
+}
+
+void LandingOffset::load_extra(const nlohmann::json& keep, const nlohmann::json* ep) {
+    using pio::get_if;
+    SP_GET(keep, decisions_); SP_GET(keep, shifted_); SP_GET(keep, vetoed_); SP_GET(keep, distress_); SP_GET(keep, updates_); SP_GET(keep, abandoned_); SP_GET(keep, unpaired_);
+    SP_GET(keep, veto_by_); SP_GET(keep, hist_); SP_GET(keep, seen_seq_);
+    SP_GET(keep, last_leg_); SP_GET(keep, last_admitted_); SP_GET(keep, last_distress_); SP_GET(keep, last_err_); SP_GET(keep, last_upd_delta_); SP_GET(keep, last_upd_leg_); SP_GET(keep, last_upd_seq_);
+    if (keep.is_object() && keep.contains("last_")) {
+        const auto& c = keep.at("last_");
+        get_if(c, "index", last_.index); get_if(c, "delta", last_.delta); get_if(c, "risk", last_.risk); get_if(c, "epi", last_.epi); get_if(c, "u", last_.u); get_if(c, "yhat", last_.yhat);
+    }
+    if (!ep) return;
+    if (ep->is_object() && ep->contains("pending_")) {
+        const auto& p = ep->at("pending_");
+        get_if(p, "valid", pending_.valid); get_if(p, "leg", pending_.leg); get_if(p, "delta", pending_.delta); get_if(p, "phi", pending_.phi); get_if(p, "yhat", pending_.yhat); get_if(p, "u", pending_.u); get_if(p, "seq", pending_.seq);
+    }
+    SP_GET(*ep, last_bad_);
+}
+
 } // namespace ogma::stepper

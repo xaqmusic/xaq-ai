@@ -2,6 +2,8 @@
 // TouchMemory.cpp  --  see the header
 // =============================================================================
 #include "ogma/modules/TouchMemory.hpp"
+#include "ogma/PersistJson.hpp"
+#include "v3/ordered_replay.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -232,25 +234,40 @@ std::vector<TouchMemory::BodyVoxel> TouchMemory::body_voxels(int n) const {
     return out;
 }
 
+// Brain persistence (2026-11-28): the voxels are restored in their saved hash order at the saved bucket count (eviction
+// picks the first oldest, the age sweep and body_voxels' sort run in that order), and "persist" carries the rest of the
+// running state: the previous contact (the rising edge that places a touch), the calibrated toe heights (their handler adds
+// the leg_y_offset params, which may have moved since the message arrived) and the tick.  The odometry and the other inputs
+// are the bus's last messages, replayed to a restored brain before this runs.  The voxels are in the run's odometry frame.
 nlohmann::json TouchMemory::snapshot_state() const {
     nlohmann::json vs = nlohmann::json::array();
     for (auto const& [k, v] : vox_)
         vs.push_back({k.ix, k.iy, k.iz, v.sx, v.sy, v.sh, v.hits, v.first_t, v.last_t, v.foot_mask, v.load_max});
+    nlohmann::json pc = nlohmann::json::array(), fy = nlohmann::json::array();
+    for (int i = 0; i < 4; ++i) { pc.push_back(ogma::persist::jnum(prev_contact_[i])); fy.push_back(ogma::persist::jnum(feet_y_[i])); }
+    nlohmann::json persist{{"vox_bkt", vox_.bucket_count()}, {"prev_contact", pc}, {"feet_y", fy}, {"last_tick", last_tick_}};
     return nlohmann::json{{"version", 1}, {"voxels", vs}, {"touches", touches_},
-                          {"plane_y", plane_y_}, {"have_plane", have_plane_}, {"voxel_m", voxel_m_}};
+                          {"plane_y", plane_y_}, {"have_plane", have_plane_}, {"voxel_m", voxel_m_}, {"persist", persist}};
 }
 void TouchMemory::restore_state(nlohmann::json const& s) {
     if (s.is_null() || s.empty() || s.value("version", 0) != 1) return;
-    vox_.clear();
-    for (auto const& e : s.value("voxels", nlohmann::json::array())) {
-        if (!e.is_array() || e.size() != 11) continue;
+    nlohmann::json const no_persist = nlohmann::json::object();
+    auto const& p = (s.contains("persist") && s["persist"].is_object()) ? s["persist"] : no_persist;
+    nlohmann::json valid = nlohmann::json::array();
+    for (auto const& e : s.value("voxels", nlohmann::json::array())) if (e.is_array() && e.size() == 11) valid.push_back(e);
+    ami_ogma::detail::replay_ordered(vox_, p.value("vox_bkt", size_t(0)), valid, [](auto& m, nlohmann::json const& e) {
         Key k{e[0].get<int64_t>(), e[1].get<int64_t>(), e[2].get<int64_t>()};
         Voxel v; v.sx = e[3]; v.sy = e[4]; v.sh = e[5]; v.hits = e[6]; v.first_t = e[7]; v.last_t = e[8];
         v.foot_mask = e[9]; v.load_max = e[10];
-        vox_[k] = v;
-    }
+        m[k] = v;
+    });
     touches_ = s.value("touches", int64_t{0});
     plane_y_ = s.value("plane_y", 0.0); have_plane_ = s.value("have_plane", false);
+    if (p.contains("prev_contact") && p["prev_contact"].size() == 4)
+        for (size_t i = 0; i < 4; ++i) prev_contact_[i] = float(ogma::persist::num(p["prev_contact"][i]));
+    if (p.contains("feet_y") && p["feet_y"].size() == 4)
+        for (size_t i = 0; i < 4; ++i) feet_y_[i] = float(ogma::persist::num(p["feet_y"][i]));
+    if (p.contains("last_tick")) last_tick_ = p["last_tick"].get<uint64_t>();
 }
 nlohmann::json TouchMemory::diag_snapshot() const {
     nlohmann::json vs = nlohmann::json::array();

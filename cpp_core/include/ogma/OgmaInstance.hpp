@@ -144,7 +144,11 @@ public:
     //     — affects only EPMs configured for optical flow.
     nlohmann::json snapshot_state() const;
     void           restore_state(nlohmann::json const&);
-    std::unique_ptr<OgmaInstance> clone() const;
+    // through_text: the module state goes through dump() and parse() first, the path a snapshot
+    // saved to disk and loaded by a new process takes (NaN/inf become null in JSON, so a state
+    // that carries them does not survive it).  The bus cache is still copied by pointer: a
+    // restore in a new process starts with an empty cache, as every module does at boot.
+    std::unique_ptr<OgmaInstance> clone(bool through_text = false) const;
 
 private:
     struct Impl;

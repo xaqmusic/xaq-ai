@@ -132,7 +132,7 @@ TEST(LandingOffset, WithAuthorityItShiftsLandingsTheFloorAdmits_AndPairsEveryLan
 TEST(LandingOffset, TheModuleCarriesItOnlyWhenItIsOn_DiagSnapshotAndParams) {
     ogma::PoseSequencer m;
     EXPECT_FALSE(m.diag_snapshot().contains("lo_dec")) << "off: the diag is the scaffold's";
-    EXPECT_TRUE(m.snapshot_state().empty()) << "off: nothing is carried";
+    EXPECT_FALSE(m.snapshot_state().contains("lo")) << "off: no model is carried (the snapshot holds the rest of the state, 2026-11-28)";
     const auto p0 = m.current_params(); EXPECT_EQ(std::get<double>(p0.at("lo_gain")), 0.0); EXPECT_EQ(std::get<double>(p0.at("lo_learn")), 0.0);
     m.on_param_change("lo_learn", ogma::ParamValue{1.0}); m.on_param_change("lo_gain", ogma::ParamValue{0.5});
     EXPECT_TRUE(m.offset().on()); EXPECT_DOUBLE_EQ(m.offset().gain_, 0.5);
@@ -141,5 +141,5 @@ TEST(LandingOffset, TheModuleCarriesItOnlyWhenItIsOn_DiagSnapshotAndParams) {
     const auto snap = m.snapshot_state(); ASSERT_TRUE(snap.contains("lo"));
     ogma::PoseSequencer n; n.on_param_change("lo_learn", ogma::ParamValue{1.0}); n.restore_state(snap);
     EXPECT_EQ(n.snapshot_state().dump(), snap.dump());
-    ogma::PoseSequencer off; off.restore_state(snap); EXPECT_TRUE(off.snapshot_state().empty()) << "a carried model is ignored while the layer is off";
+    ogma::PoseSequencer off; off.restore_state(snap); EXPECT_FALSE(off.snapshot_state().contains("lo")) << "a carried model is ignored while the layer is off";
 }

@@ -49,6 +49,8 @@ public:
     void tick(uint64_t tick_id) override;
     void on_param_change(std::string_view key, ParamValue const& value) override;
     nlohmann::json diag_snapshot() const override;
+    nlohmann::json snapshot_state() const override;   // the running state under "persist" (brain persistence, 2026-11-28)
+    void           restore_state(nlohmann::json const& s) override;
 
     struct Voxel { double h = 0.0, var = 1.0; int n_field = 0, n_touch = 0; uint64_t first_t = 0, last_t = 0; int cls = 0; };
     struct BodyVoxel { double fwd, lat, h, var; int n_field, n_touch, cls; uint64_t age; };

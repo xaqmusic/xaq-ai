@@ -192,7 +192,9 @@ nlohmann::json WalkerOutage::snapshot_state() const {
     return nlohmann::json{{"version", 1}, {"ev", {pack(ev_[0]), pack(ev_[1])}}, {"dip", {pack(dip_[0]), pack(dip_[1])}},
                           {"p_same", {p_same_[0], p_same_[1]}}, {"idle_net", {idle_net_[0], idle_net_[1]}}, {"clean_s", {clean_s_[0], clean_s_[1]}},
                           {"veto", {veto_[0], veto_[1]}}, {"driving", {driving_[0], driving_[1]}}, {"backoff", {backoff_[0], backoff_[1]}},
-                          {"vetoes", {vetoes_[0], vetoes_[1]}}, {"resets_seen", resets_seen_}, {"dips_seen", dips_seen_}, {"in_dip", in_dip_}};
+                          {"vetoes", {vetoes_[0], vetoes_[1]}}, {"resets_seen", resets_seen_}, {"dips_seen", dips_seen_}, {"in_dip", in_dip_},
+                          // the rest of the running state (2026-11-28, brain persistence)
+                          {"persist", {{"last_count", last_count_}, {"primed", primed_}, {"driver", driver_}, {"ticks", ticks_}}}};
 }
 void WalkerOutage::restore_state(nlohmann::json const& s) {
     if (s.is_null() || s.empty() || s.value("version", 0) != 1) return;
@@ -205,7 +207,17 @@ void WalkerOutage::restore_state(nlohmann::json const& s) {
         est_[i] = (driving_[i] ? 1.0 : p_same_[i]) * sum(ev_[i]);
     }
     resets_seen_ = s.value("resets_seen", int64_t{0}); dips_seen_ = s.value("dips_seen", int64_t{0}); in_dip_ = s.value("in_dip", false);
-    primed_ = false;   // the host's count starts again with the host
+    // The host's count starts again with the host: a restore with no count yet heard (a brain loaded at a new
+    // host's start) is unprimed, so the new host's first count is taken as the zero.  A restore into the same
+    // running host (the bus has replayed its count, as the shadow clone does) continues primed, as the saved one would.
+    primed_ = false;
+    if (s.contains("persist") && s["persist"].is_object()) {
+        auto const& pr = s["persist"];
+        last_count_ = pr.value("last_count", last_count_);
+        primed_     = pr.value("primed", false) && have_reset_;
+        driver_     = pr.value("driver", driver_);
+        ticks_      = pr.value("ticks", ticks_);
+    }
 }
 nlohmann::json WalkerOutage::diag_snapshot() const {
     return nlohmann::json{{"est", {est_[0], est_[1]}}, {"n", {sum(ev_[0]), sum(ev_[1])}}, {"dips", {sum(dip_[0]), sum(dip_[1])}},

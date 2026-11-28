@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <string>
 #include "ogma/modules/stepper/StepperCommon.hpp"
+#include "ogma/modules/stepper/StepperPersist.hpp"
 
 namespace ogma::stepper {
 
@@ -32,6 +33,9 @@ struct SupportFloor {
         return tick_id >= engage_min_tick_ && (!in.have_contact_ || n_contact >= engage_min_contacts_)
                && (!belly_check || (in.have_belly_ && in.belly_ >= float(engage_min_belly_m_)));
     }
+    // snapshot (2026-11-28): the learned per-leg margins (the rest are params)
+    void save(nlohmann::json& keep) const { SP_PUT(keep, leg_extra_); }
+    void load(const nlohmann::json& keep) { SP_GET(keep, leg_extra_); }
 };
 
 } // namespace ogma::stepper

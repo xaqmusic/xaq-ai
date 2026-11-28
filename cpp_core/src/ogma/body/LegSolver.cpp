@@ -2,6 +2,8 @@
 #include "ogma/body/LegSolver.hpp"
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <string>
 
 namespace ogma::body {
 
@@ -174,6 +176,32 @@ LegSolver::Room LegSolver::room(int leg, const std::array<double, 3>& t) const {
     r.knee_fold = 1.0 - u[2];          // to the fold stop
     r.hip1 = 1.0 - std::fabs(u[0]); r.hip2 = 1.0 - std::fabs(u[1]);
     return r;
+}
+
+
+namespace {   // ogma/PersistJson.hpp's jnum/num, without its Eigen (pi_host's test_hw compiles this file alone, without Eigen)
+nlohmann::json jnum(double v) { if (std::isnan(v)) return "nan"; if (std::isinf(v)) return v > 0 ? "inf" : "-inf"; return v; }
+double num(const nlohmann::json& j, double dflt) {
+    if (j.is_number()) return j.get<double>();
+    if (j.is_string()) { const auto s = j.get<std::string>(); if (s == "nan") return std::numeric_limits<double>::quiet_NaN(); if (s == "inf") return std::numeric_limits<double>::infinity(); if (s == "-inf") return -std::numeric_limits<double>::infinity(); }
+    return dflt;
+}
+} // namespace
+
+nlohmann::json LegSolver::snapshot() const {
+    nlohmann::json lmax = nlohmann::json::array(); for (double v : ext_lmax_) lmax.push_back(jnum(v));
+    return nlohmann::json{{"multistarts", multistarts}, {"branch_switches", branch_switches}, {"knee_retries", knee_retries}, {"knee_unsolved", knee_unsolved},
+                          {"ext_lmax", lmax}, {"ext_lmax_ok", ext_lmax_ok_}, {"knee_straight", jnum(knee_straight_)}, {"knee_fold_sign", jnum(knee_fold_sign_)}, {"knee_straight_ok", knee_straight_ok_}};
+}
+
+void LegSolver::restore(const nlohmann::json& s) {
+    if (!s.is_object()) return;
+    auto i64 = [&](const char* k, int64_t& v) { auto it = s.find(k); if (it != s.end() && it->is_number_integer()) v = it->get<int64_t>(); };
+    auto bl = [&](const char* k, bool& v) { auto it = s.find(k); if (it != s.end() && it->is_boolean()) v = it->get<bool>(); };
+    auto dbl = [&](const char* k, double& v) { auto it = s.find(k); if (it != s.end()) v = num(*it, v); };
+    i64("multistarts", multistarts); i64("branch_switches", branch_switches); i64("knee_retries", knee_retries); i64("knee_unsolved", knee_unsolved);
+    if (auto it = s.find("ext_lmax"); it != s.end() && it->is_array()) for (std::size_t i = 0; i < ext_lmax_.size() && i < it->size(); ++i) ext_lmax_[i] = num((*it)[i], ext_lmax_[i]);
+    bl("ext_lmax_ok", ext_lmax_ok_); dbl("knee_straight", knee_straight_); dbl("knee_fold_sign", knee_fold_sign_); bl("knee_straight_ok", knee_straight_ok_);
 }
 
 } // namespace ogma::body

@@ -100,7 +100,7 @@ TEST(AfterTouch, AToeTheStanceLiftsOffItsGroundIsReadAsNotBearing) {
 TEST(AfterTouch, TheModuleCarriesItOnlyWhenItIsOn_DiagSnapshotAndParams) {
     ogma::PoseSequencer m;
     EXPECT_FALSE(m.diag_snapshot().contains("at_rec")) << "off: the diag is the scaffold's";
-    EXPECT_TRUE(m.snapshot_state().empty()) << "off: nothing is carried";
+    EXPECT_FALSE(m.snapshot_state().contains("at")) << "off: no model is carried (the snapshot holds the rest of the state, 2026-11-28)";
     EXPECT_EQ(std::get<double>(m.current_params().at("at_learn")), 0.0);
     m.on_param_change("at_learn", ogma::ParamValue{1.0});
     EXPECT_TRUE(m.after().on());
@@ -111,6 +111,6 @@ TEST(AfterTouch, TheModuleCarriesItOnlyWhenItIsOn_DiagSnapshotAndParams) {
     const auto snap = m.snapshot_state(); ASSERT_TRUE(snap.contains("at")); EXPECT_FALSE(snap.contains("lo"));
     ogma::PoseSequencer n; n.on_param_change("at_learn", ogma::ParamValue{1.0}); n.restore_state(snap);
     EXPECT_EQ(n.snapshot_state().dump(), snap.dump());
-    ogma::PoseSequencer off; off.restore_state(snap); EXPECT_TRUE(off.snapshot_state().empty()) << "a carried model is ignored while the record is off";
+    ogma::PoseSequencer off; off.restore_state(snap); EXPECT_FALSE(off.snapshot_state().contains("at")) << "a carried model is ignored while the record is off";
 }
 }

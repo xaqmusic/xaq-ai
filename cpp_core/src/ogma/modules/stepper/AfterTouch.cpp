@@ -153,4 +153,37 @@ void AfterTouch::restore(const nlohmann::json& s) {
     rec_ = Record{}; last_ = Record{}; prev_phase_ = Phase::Idle; go_fresh_ = false;   // a record does not carry across a run: the body starts fresh
 }
 
+namespace {
+nlohmann::json put_record(const AfterTouch::Record& r) {
+    using pio::put;
+    return nlohmann::json{{"open", r.open}, {"went", r.went}, {"touched", r.touched}, {"skip", r.skip}, {"seq", r.seq}, {"leg", r.leg}, {"go_leg", r.go_leg}, {"reason", r.reason},
+        {"y_touch", put(r.y_touch)}, {"y_pred", put(r.y_pred)}, {"y_hold0", put(r.y_hold0)}, {"gap", put(r.gap)}, {"h_touch", put(r.h_touch)}, {"h_pred", put(r.h_pred)},
+        {"load0", put(r.load0)}, {"tilt0", put(r.tilt0)}, {"tilt1", put(r.tilt1)}, {"creep", put(r.creep)}, {"have_pred", r.have_pred},
+        {"ticks", r.ticks}, {"planted", r.planted}, {"contact", r.contact}, {"loaded", r.loaded}, {"load_sum", put(r.load_sum)}, {"hold_sum", put(r.hold_sum)},
+        {"phi", put(r.phi)}, {"y", put(r.y)}, {"yhat", put(r.yhat)}, {"has", put(r.has)}};
+}
+void get_record(const nlohmann::json& j, AfterTouch::Record& r) {
+    using pio::get_if;
+    get_if(j, "open", r.open); get_if(j, "went", r.went); get_if(j, "touched", r.touched); get_if(j, "skip", r.skip); get_if(j, "seq", r.seq); get_if(j, "leg", r.leg); get_if(j, "go_leg", r.go_leg); get_if(j, "reason", r.reason);
+    get_if(j, "y_touch", r.y_touch); get_if(j, "y_pred", r.y_pred); get_if(j, "y_hold0", r.y_hold0); get_if(j, "gap", r.gap); get_if(j, "h_touch", r.h_touch); get_if(j, "h_pred", r.h_pred);
+    get_if(j, "load0", r.load0); get_if(j, "tilt0", r.tilt0); get_if(j, "tilt1", r.tilt1); get_if(j, "creep", r.creep); get_if(j, "have_pred", r.have_pred);
+    get_if(j, "ticks", r.ticks); get_if(j, "planted", r.planted); get_if(j, "contact", r.contact); get_if(j, "loaded", r.loaded); get_if(j, "load_sum", r.load_sum); get_if(j, "hold_sum", r.hold_sum);
+    get_if(j, "phi", r.phi); get_if(j, "y", r.y); get_if(j, "yhat", r.yhat); get_if(j, "has", r.has);
+}
+} // namespace
+
+void AfterTouch::save_extra(nlohmann::json& keep, nlohmann::json& ep) const {
+    SP_PUT(keep, count_); SP_PUT(keep, seen_seq_);
+    ep["rec_"] = put_record(rec_); ep["last_"] = put_record(last_);
+    SP_PUT(ep, prev_phase_); SP_PUT(ep, go_leg_); SP_PUT(ep, go_y_pred_); SP_PUT(ep, go_fresh_);
+}
+
+void AfterTouch::load_extra(const nlohmann::json& keep, const nlohmann::json* ep) {
+    SP_GET(keep, count_); SP_GET(keep, seen_seq_);
+    if (!ep || !ep->is_object()) return;
+    if (ep->contains("rec_")) get_record(ep->at("rec_"), rec_);
+    if (ep->contains("last_")) get_record(ep->at("last_"), last_);
+    SP_GET(*ep, prev_phase_); SP_GET(*ep, go_leg_); SP_GET(*ep, go_y_pred_); SP_GET(*ep, go_fresh_);
+}
+
 } // namespace ogma::stepper

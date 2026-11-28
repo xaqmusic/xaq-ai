@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <nlohmann/json.hpp>
 #include "ogma/body/LegKinematics.hpp"
 
 namespace ogma::body {
@@ -75,6 +76,12 @@ public:
 
     int64_t multistarts = 0, branch_switches = 0;
     int64_t knee_retries = 0, knee_unsolved = 0;   // the guard: solves discarded for a knee past straight; retries left more than 2 x ik_tol from the target
+
+    // snapshot (2026-11-28, brain persistence): the solver's counters, and the references set_model takes ONCE from the first
+    // model it sees (the extension's longest reach, the straight knee) -- the model itself is refilled by the bus replay.  None of
+    // it is episode state.
+    nlohmann::json snapshot() const;
+    void restore(const nlohmann::json& s);
 
 private:
     std::array<LegAnchors, 4> anchors_{}; std::array<Vec3f, 4> toe_off_{};

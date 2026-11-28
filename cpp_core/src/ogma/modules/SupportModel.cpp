@@ -1,7 +1,9 @@
 #include "ogma/modules/SupportModel.hpp"
+#include "ogma/PersistJson.hpp"
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <type_traits>
 #include <typeindex>
 #include <variant>
 
@@ -368,6 +370,81 @@ nlohmann::json SupportModel::diag_snapshot() const {
                           {"gap_on", {gap_on_mean_, std::sqrt(std::max(0.0, gap_on_ms_ - gap_on_mean_ * gap_on_mean_)), double(gap_on_n_)}},
                           {"gap_off", {gap_off_mean_, std::sqrt(std::max(0.0, gap_off_ms_ - gap_off_mean_ * gap_off_mean_)), double(gap_off_n_)}},
                           {"have_patch", have_patch_}, {"have_up", have_up_}};
+}
+
+// ---- brain persistence (2026-11-28): the running state, so a restored module ticks on exactly as the saved one ----
+// The inputs (toes, up, contact, load, patch) are the bus's last messages, replayed to a restored brain before this runs.
+namespace {
+using ogma::persist::jnum; using ogma::persist::num;
+template <class T, size_t N> nlohmann::json sm_arr(std::array<T, N> const& a) {   // ints, bools, floats: exact
+    nlohmann::json j = nlohmann::json::array();
+    for (auto const& x : a) { if constexpr (std::is_floating_point_v<T>) j.push_back(jnum(double(x))); else j.push_back(x); }
+    return j;
+}
+template <size_t N> nlohmann::json sm_dbl(std::array<double, N> const& a) {
+    nlohmann::json j = nlohmann::json::array(); for (double x : a) j.push_back(jnum(x)); return j;
+}
+template <class T, size_t N> void sm_get(nlohmann::json const& p, char const* k, std::array<T, N>& a) {
+    if (!p.contains(k) || !p[k].is_array() || p[k].size() != N) return;
+    for (size_t i = 0; i < N; ++i) { if constexpr (std::is_floating_point_v<T>) a[i] = T(num(p[k][i])); else a[i] = p[k][i].template get<T>(); }
+}
+template <size_t N> void sm_getd(nlohmann::json const& p, char const* k, std::array<double, N>& a) {
+    if (!p.contains(k) || !p[k].is_array() || p[k].size() != N) return;
+    for (size_t i = 0; i < N; ++i) a[i] = num(p[k][i]);
+}
+void sm_d(nlohmann::json const& p, char const* k, double& x) { if (p.contains(k)) x = num(p[k], x); }
+template <class T> void sm_i(nlohmann::json const& p, char const* k, T& x) { if (p.contains(k)) x = p[k].template get<T>(); }
+} // namespace
+
+nlohmann::json SupportModel::snapshot_state() const {
+    auto const& e = eval_;
+    nlohmann::json ev{{"margin", jnum(e.margin)}, {"com_fwd", jnum(e.com_fwd)}, {"com_lat", jnum(e.com_lat)}, {"slope_fwd", jnum(e.slope_fwd)},
+                      {"slope_lat", jnum(e.slope_lat)}, {"n_support", e.n_support}, {"gap", sm_dbl(e.gap)}, {"load", sm_dbl(e.load)},
+                      {"lift_margin", sm_dbl(e.lift_margin)}, {"has", sm_arr(e.has)}, {"contact", sm_arr(e.contact)}, {"gap_contact", sm_arr(e.gap_contact)}};
+    nlohmann::json p{
+        {"off_count", sm_arr(off_count_)}, {"bearing", sm_arr(bearing_)}, {"eval", ev}, {"have_eval", have_eval_},
+        {"load_err", sm_dbl(load_err_)}, {"load_ms", sm_dbl(load_ms_)}, {"load_err_valid", sm_arr(load_err_valid_)},
+        {"load_corr", {jnum(load_corr_sxy_), jnum(load_corr_sxx_), jnum(load_corr_syy_), jnum(load_corr_sx_), jnum(load_corr_sy_), jnum(load_corr_n_)}},
+        {"agree_hits", agree_hits_}, {"agree_n", agree_n_}, {"evals", evals_}, {"no_ground", no_ground_},
+        {"unsup_frac", jnum(unsup_frac_)}, {"unsup_streak", unsup_streak_}, {"unsup_streak_max", unsup_streak_max_},
+        {"unsafe_lifts", sm_arr(unsafe_lifts_)}, {"lifts", sm_arr(lifts_)},
+        {"prev_contact", sm_arr(prev_contact_)}, {"prev_lift_margin", sm_dbl(prev_lift_margin_)}, {"have_prev", have_prev_},
+        {"gap_stats", {jnum(gap_on_mean_), jnum(gap_on_ms_), jnum(gap_off_mean_), jnum(gap_off_ms_)}}, {"gap_on_n", gap_on_n_}, {"gap_off_n", gap_off_n_},
+        {"share", {jnum(share_sxy_), jnum(share_sxx_), jnum(share_syy_), jnum(share_sx_), jnum(share_sy_), jnum(share_n_)}}};
+    return nlohmann::json{{"version", 1}, {"persist", p}};
+}
+
+void SupportModel::restore_state(nlohmann::json const& s) {
+    if (!s.is_object() || !s.contains("persist") || !s["persist"].is_object()) return;
+    auto const& p = s["persist"];
+    sm_get(p, "off_count", off_count_); sm_get(p, "bearing", bearing_);
+    if (p.contains("eval") && p["eval"].is_object()) {
+        auto const& ev = p["eval"]; Eval e;
+        sm_d(ev, "margin", e.margin); sm_d(ev, "com_fwd", e.com_fwd); sm_d(ev, "com_lat", e.com_lat);
+        sm_d(ev, "slope_fwd", e.slope_fwd); sm_d(ev, "slope_lat", e.slope_lat); sm_i(ev, "n_support", e.n_support);
+        sm_getd(ev, "gap", e.gap); sm_getd(ev, "load", e.load); sm_getd(ev, "lift_margin", e.lift_margin);
+        sm_get(ev, "has", e.has); sm_get(ev, "contact", e.contact); sm_get(ev, "gap_contact", e.gap_contact);
+        eval_ = e;
+    }
+    sm_i(p, "have_eval", have_eval_);
+    sm_getd(p, "load_err", load_err_); sm_getd(p, "load_ms", load_ms_); sm_get(p, "load_err_valid", load_err_valid_);
+    if (p.contains("load_corr") && p["load_corr"].size() == 6) {
+        auto const& c = p["load_corr"];
+        load_corr_sxy_ = num(c[0]); load_corr_sxx_ = num(c[1]); load_corr_syy_ = num(c[2]); load_corr_sx_ = num(c[3]); load_corr_sy_ = num(c[4]); load_corr_n_ = num(c[5]);
+    }
+    sm_i(p, "agree_hits", agree_hits_); sm_i(p, "agree_n", agree_n_); sm_i(p, "evals", evals_); sm_i(p, "no_ground", no_ground_);
+    sm_d(p, "unsup_frac", unsup_frac_); sm_i(p, "unsup_streak", unsup_streak_); sm_i(p, "unsup_streak_max", unsup_streak_max_);
+    sm_get(p, "unsafe_lifts", unsafe_lifts_); sm_get(p, "lifts", lifts_);
+    sm_get(p, "prev_contact", prev_contact_); sm_getd(p, "prev_lift_margin", prev_lift_margin_); sm_i(p, "have_prev", have_prev_);
+    if (p.contains("gap_stats") && p["gap_stats"].size() == 4) {
+        auto const& g = p["gap_stats"];
+        gap_on_mean_ = num(g[0]); gap_on_ms_ = num(g[1]); gap_off_mean_ = num(g[2]); gap_off_ms_ = num(g[3]);
+    }
+    sm_i(p, "gap_on_n", gap_on_n_); sm_i(p, "gap_off_n", gap_off_n_);
+    if (p.contains("share") && p["share"].size() == 6) {
+        auto const& c = p["share"];
+        share_sxy_ = num(c[0]); share_sxx_ = num(c[1]); share_syy_ = num(c[2]); share_sx_ = num(c[3]); share_sy_ = num(c[4]); share_n_ = num(c[5]);
+    }
 }
 
 } // namespace ogma

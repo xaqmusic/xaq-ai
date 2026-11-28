@@ -17,6 +17,7 @@
 #include <cmath>
 #include <cstdint>
 #include "ogma/modules/stepper/StepperCommon.hpp"
+#include "ogma/modules/stepper/StepperPersist.hpp"
 
 namespace ogma::stepper {
 
@@ -29,6 +30,24 @@ struct StepEnergy {
     double base_ms_ = 0.0, base_back_ = 0.0; int64_t base_n_ = 0;   // the stance level, and its backward share (like with like for a consumer of last_back_)
 
     bool seen() const { return n_in_ > 0; }
+
+    // snapshot (2026-11-28): the stance baseline and the per-leg means are learned, the last window and the counts kept; the
+    // filter's memory and the window under way are the episode (a fresh filter starts from its first sample, no transient)
+    void save(nlohmann::json& keep, nlohmann::json& ep) const {
+        SP_PUT(keep, last_leg_); SP_PUT(keep, last_ms_); SP_PUT(keep, last_back_); SP_PUT(keep, last_n_); SP_PUT(keep, steps_);
+        SP_PUT(keep, leg_ms_); SP_PUT(keep, leg_n_); SP_PUT(keep, base_ms_); SP_PUT(keep, base_back_); SP_PUT(keep, base_n_);
+        SP_PUT(ep, fc_); SP_PUT(ep, dt_); SP_PUT(ep, b0_); SP_PUT(ep, b1_); SP_PUT(ep, b2_); SP_PUT(ep, a1_); SP_PUT(ep, a2_);
+        SP_PUT(ep, x1_); SP_PUT(ep, x2_); SP_PUT(ep, y1_); SP_PUT(ep, y2_); SP_PUT(ep, n_in_);
+        SP_PUT(ep, in_win_); SP_PUT(ep, landed_); SP_PUT(ep, win_leg_); SP_PUT(ep, tail_left_); SP_PUT(ep, sum_); SP_PUT(ep, sum_back_); SP_PUT(ep, n_);
+    }
+    void load(const nlohmann::json& keep, const nlohmann::json* ep) {
+        SP_GET(keep, last_leg_); SP_GET(keep, last_ms_); SP_GET(keep, last_back_); SP_GET(keep, last_n_); SP_GET(keep, steps_);
+        SP_GET(keep, leg_ms_); SP_GET(keep, leg_n_); SP_GET(keep, base_ms_); SP_GET(keep, base_back_); SP_GET(keep, base_n_);
+        if (!ep) return;
+        SP_GET(*ep, fc_); SP_GET(*ep, dt_); SP_GET(*ep, b0_); SP_GET(*ep, b1_); SP_GET(*ep, b2_); SP_GET(*ep, a1_); SP_GET(*ep, a2_);
+        SP_GET(*ep, x1_); SP_GET(*ep, x2_); SP_GET(*ep, y1_); SP_GET(*ep, y2_); SP_GET(*ep, n_in_);
+        SP_GET(*ep, in_win_); SP_GET(*ep, landed_); SP_GET(*ep, win_leg_); SP_GET(*ep, tail_left_); SP_GET(*ep, sum_); SP_GET(*ep, sum_back_); SP_GET(*ep, n_);
+    }
 
     // a: the body's forward specific force (m/s^2, gravity included), up_z: the body's up along its forward axis (unit
     // vector component), air: a leg is lifting, swinging or lowering, leg: that leg, dt: the tick (s)

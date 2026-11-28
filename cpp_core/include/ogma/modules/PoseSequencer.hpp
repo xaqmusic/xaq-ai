@@ -71,7 +71,7 @@ public:
     void tick(uint64_t tick_id) override;
     void on_param_change(std::string_view key, ParamValue const& value) override;
     nlohmann::json diag_snapshot() const override;
-    nlohmann::json snapshot_state() const override;   // the learned layers' models only (the landing offset, the after-touch record), each only when it is on (the scaffold itself carries nothing)
+    nlohmann::json snapshot_state() const override;   // the learned layers' models ("lo", "at", each while it is on) and, under "persist", every other run-time member; the episode's under persist.episode (see the .cpp)
     void restore_state(nlohmann::json const&) override;
 
     using Phase = stepper::Phase;

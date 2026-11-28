@@ -399,6 +399,8 @@ public:
 
     nlohmann::json to_json() const;
     static GNG from_json(const nlohmann::json& j);
+    // The state of a to_json() payload into this GNG, its config untouched (gng.cpp).
+    void load_state(const nlohmann::json& j);
 
 private:
     Config cfg_;

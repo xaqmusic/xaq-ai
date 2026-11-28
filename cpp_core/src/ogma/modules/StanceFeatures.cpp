@@ -211,6 +211,16 @@ nlohmann::json StanceFeatures::snapshot_state() const {
                      {"mean", std::vector<double>(mean_.data(), mean_.data() + mean_.size())},
                      {"var", std::vector<double>(var_.data(), var_.data() + var_.size())}};
     if (widen_ > 0.0) j["widen_n"] = widen_n_;   // only when the lever is on: a state saved with it off is unchanged
+    // the rest (2026-11-28, brain persistence): the saturation books and the leg model's once-taken references are kept; the last
+    // tick's z, its norm and its injected flicker are the episode (persist.episode, restored only when present).  The inputs are
+    // not saved (the bus replay refills them before restore).
+    nlohmann::json p = nlohmann::json::object(), ep = nlohmann::json::object();
+    SP_PUT(p, sat_n_); SP_PUT(p, sat_zmax_); SP_PUT(p, sat_samples_);
+    if (!(widen_ > 0.0)) SP_PUT(p, widen_n_);   // the widening's counts while the lever is off (it may have run before)
+    p["kin"] = kin_.snapshot();
+    SP_PUT(ep, last_z_); SP_PUT(ep, last_zr_norm_); SP_PUT(ep, flip_);
+    p["episode"] = ep;
+    j["persist"] = p;
     return j;
 }
 
@@ -222,6 +232,12 @@ void StanceFeatures::restore_state(nlohmann::json const& s) {
     for (int i = 0; i < kRaw; ++i) { mean_[i] = m[size_t(i)]; var_[i] = v[size_t(i)]; }
     if (s.contains("widen_n")) { const auto w = s.at("widen_n").get<std::vector<int64_t>>(); if (int(w.size()) == kKinds) for (int k = 0; k < kKinds; ++k) widen_n_[size_t(k)] = w[size_t(k)]; }
     n_ = s.at("n").get<int64_t>(); published_ = s.value("published", int64_t{0}); flips_ = s.value("flips", int64_t{0}); rng_ = s.value("rng", rng_);
+    auto it = s.find("persist"); if (it == s.end() || !it->is_object()) return;   // a snapshot from before 2026-11-28
+    const nlohmann::json& p = *it;
+    SP_GET(p, sat_n_); SP_GET(p, sat_zmax_); SP_GET(p, sat_samples_);
+    if (!s.contains("widen_n")) SP_GET(p, widen_n_);
+    if (auto k = p.find("kin"); k != p.end()) kin_.restore(*k);
+    if (auto e = p.find("episode"); e != p.end() && e->is_object()) { SP_GET(*e, last_z_); SP_GET(*e, last_zr_norm_); SP_GET(*e, flip_); }
 }
 
 } // namespace ogma

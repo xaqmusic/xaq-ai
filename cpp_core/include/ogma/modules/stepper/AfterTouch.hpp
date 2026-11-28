@@ -80,6 +80,10 @@ public:
     nlohmann::json diag() const;
     nlohmann::json snapshot() const;
     void restore(const nlohmann::json& s);
+    // the rest of the run-time state (2026-11-28, brain persistence): `keep` the instruments, the last records and the outcome
+    // cursor; `ep` the EPISODE (the open record, the last closed one, the latest go, the previous phase) -- load with ep == nullptr leaves those fresh.  Call after restore().
+    void save_extra(nlohmann::json& keep, nlohmann::json& ep) const;
+    void load_extra(const nlohmann::json& keep, const nlohmann::json* ep);
 
     // config
     double learn_ = 0.0, p0_ = 1.0;

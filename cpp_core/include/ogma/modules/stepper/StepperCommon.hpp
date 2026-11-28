@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <vector>
 #include "ogma/body/LegKinematics.hpp"
+#include "ogma/modules/stepper/StepperPersist.hpp"
 
 namespace ogma::stepper {
 using body::Vec3f;
@@ -77,6 +78,13 @@ struct LoadBook {
     std::array<int, 4> unloaded_landings_{};
     int unloaded_landings_min_ = 2;
     int unloaded_skips_min_ = 2;
+    // snapshot (2026-11-28): every run-time member here describes the toes of the stance now -- all episode (the rest are params)
+    void save(nlohmann::json& ep) const {
+        SP_PUT(ep, unloaded_run_); SP_PUT(ep, unload_cool_); SP_PUT(ep, land_max_load_); SP_PUT(ep, last_landed_); SP_PUT(ep, unloaded_landings_);
+    }
+    void load(const nlohmann::json& ep) {
+        SP_GET(ep, unloaded_run_); SP_GET(ep, unload_cool_); SP_GET(ep, land_max_load_); SP_GET(ep, last_landed_); SP_GET(ep, unloaded_landings_);
+    }
 };
 
 // A step intent: what the planner (later the policy, through the arbiter) asks the executor to do next.
