@@ -67,7 +67,8 @@ TURN_S = 150.0               # a turn that has not arrived in this long ends the
 LOST_S = 20.0                # the camera not finding the robot this long ends the lap
 LOOP_S = 1.0
 BOUT_S = 600.0               # the robot's cap: one lap must fit (a longer one resumes in the next experiment)
-SAVE_EVERY_S = 120.0
+SAVE_EVERY_S = 0.0           # interval saves off (2026-11-29): the brain grew 0.6 -> 6.4 MB in a day and its save held the
+                             # lock 108 ms (benchd freezes the robot at 200); the end-of-bout save runs with the robot stopped
 
 
 def wrap(deg: float) -> float:
