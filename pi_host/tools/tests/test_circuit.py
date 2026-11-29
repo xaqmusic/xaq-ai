@@ -256,3 +256,9 @@ def test_supervise_retries_a_stuck_leg_twice_then_waits(rig, monkeypatch):
                     out=lines.append, sleep=c.sleep, clock=c.clock, circuit=c)
     assert not r["ok"] and r["bouts"] == 3 and "after 2 retries" in r["why"], (r, lines[-6:])
     assert sum("trying it again" in l for l in lines) == 2
+
+
+def test_a_bout_does_not_abort_on_a_planner_pause(rig):
+    c, w, lines = rig
+    sp = c.bout_spec("x", 1.5, "A", False)
+    assert "cmd_frozen" not in sp["abort"] and {"hat_reset", "at_limit"} <= set(sp["abort"])

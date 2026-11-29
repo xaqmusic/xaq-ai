@@ -220,7 +220,10 @@ class Circuit:
         if over_block:   # the belly rangefinder reads the block, so the stepper would never take the legs (reset.py)
             params.append(["pose_sequencer", "engage_min_belly_m", 0.0])
         return {"config": base["config"], "walker": "stepper", "duration_s": BOUT_S, "brain": f"carry:{lineage}",
-                "save_every_s": SAVE_EVERY_S, "params": params, "abort": base["abort"],
+                "save_every_s": SAVE_EVERY_S, "params": params,
+                # cmd_frozen (a leg's commands still 3 s) is the planner pausing in a long bout, not a fault: the circuit's own
+                # stuck (STUCK_S) and turn (TURN_S) limits judge a stall (2026-11-29: a blocked shift at a corner ended lap A)
+                "abort": [x for x in base["abort"] if x != "cmd_frozen"],
                 "scene": f"the circuit round blocks 2 and 3: lap {kind} ({'clockwise from above, crossing toward the camera' if kind == 'A' else 'anticlockwise, crossing away from the camera'})",
                 "note": "a circuit lap (crawl/circuit.py): one carried brain, steered by live heading targets; laps alternate direction to untwist the lead"}
 
