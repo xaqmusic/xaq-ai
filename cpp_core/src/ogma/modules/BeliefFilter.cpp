@@ -30,6 +30,12 @@ std::string get_string(ParamValue const& v, std::string const& key) {
     if (auto p = std::get_if<std::string>(&v)) return *p;
     throw std::invalid_argument("BeliefFilter param '" + key + "' must be a string");
 }
+bool get_bool(ParamValue const& v, std::string const& key) {
+    if (auto p = std::get_if<bool>(&v)) return *p;
+    if (auto p = std::get_if<int64_t>(&v)) return *p != 0;
+    if (auto p = std::get_if<double>(&v)) return *p != 0.0;
+    throw std::invalid_argument("BeliefFilter param '" + key + "' must be bool");
+}
 constexpr double kLog2Pi = 1.8378770664093453;
 } // namespace
 
@@ -56,6 +62,7 @@ ParamSchema BeliefFilter::params_schema() const {
         {"gain_floor", ParamMutability::HotMutable, "Lower clamp on the decode heads' gain (drift).", ParamValue{0.002}},
         {"var_rel_floor", ParamMutability::HotMutable, "A node's variance never below this fraction of the observation's global variance.", ParamValue{0.01}},
         {"min_count", ParamMutability::HotMutable, "A node's own likelihood is used once its decode head has this many samples (before: the global one).", ParamValue{int64_t{5}}},
+        {"sparse", ParamMutability::ConstructionOnly, "THE SPARSE TRANSITION TABLE (2026-11-29): true = the counts are kept as each row's non-zero entries and its sum, so the predict costs N plus the entries rather than 2 N^2 (the stance tables were 2 % filled at N = 495; three dense filters take 10.6 ms a tick at N = 1000 and 40 ms at N = 2000 on the Pi 5, sparse 1.5 and 3.0 ms). The same model; the belief differs from the dense sum only in floating-point order. The snapshot writes the rows as [i, j, count] triplets (key Cs). false (default) = the dense table, byte-identical.", ParamValue{false}},
         {"head_update", ParamMutability::ConstructionOnly, "\"legacy\" = a head starts at the global mean and variance and moves at most gain_cap per sample (byte-identical); \"own\" = it starts from its first sample and keeps its own samples' running mean and variance (gain 1/n down to gain_floor), read with the n/(n-1) correction; \"visits\" = as own, but n counts visits: each visit folds in once, as its mean, and its within-visit spread is pooled and added (the header).", ParamValue{std::string("legacy")}},
     };
 }
@@ -64,7 +71,7 @@ ParamMap BeliefFilter::current_params() const {
     return {{"reality_topic", ParamValue{reality_topic_}}, {"obs_topic", ParamValue{obs_topic_}},
             {"output_topic", ParamValue{output_topic_}}, {"alpha", ParamValue{alpha_}}, {"gain_cap", ParamValue{gain_cap_}},
             {"gain_floor", ParamValue{gain_floor_}}, {"var_rel_floor", ParamValue{var_rel_floor_}},
-            {"min_count", ParamValue{int64_t(min_count_)}}, {"head_update", ParamValue{std::string(head_visits_ ? "visits" : head_own_ ? "own" : "legacy")}}};
+            {"min_count", ParamValue{int64_t(min_count_)}}, {"head_update", ParamValue{std::string(head_visits_ ? "visits" : head_own_ ? "own" : "legacy")}}, {"sparse", ParamValue{sparse_}}};
 }
 
 void BeliefFilter::on_setup(Bus* bus, ParamMap const& params) {
@@ -81,6 +88,7 @@ void BeliefFilter::on_setup(Bus* bus, ParamMap const& params) {
     apply_param(params, "head_update",   [&](auto const& v){ const std::string h = get_string(v, "head_update");
         if (h != "legacy" && h != "own" && h != "visits") throw std::invalid_argument("BeliefFilter: head_update must be \"legacy\", \"own\" or \"visits\"");
         head_own_ = h == "own" || h == "visits"; head_visits_ = h == "visits"; });
+    apply_param(params, "sparse",        [&](auto const& v){ sparse_ = get_bool(v, "sparse"); });
     if (output_topic_.empty()) output_topic_ = "belief." + (id().empty() ? std::string("filter") : std::string(id()));
     sub_ids_.push_back(bus_->subscribe(reality_topic_, SubscriptionKind::Direct,
         [this](std::string_view, MessagePtr p){ handle_reality(p); }));
@@ -124,12 +132,22 @@ int BeliefFilter::index_of(int node) {
     var_.push_back(dim_ > 0 ? g_var_ : Eigen::VectorXf());
     n_.push_back(0.0);
     wss_.push_back(dim_ > 0 ? Eigen::VectorXf::Zero(dim_) : Eigen::VectorXf()); wT_.push_back(0.0);
-    for (auto& row : C_) row.push_back(0.0);
-    C_.push_back(std::vector<double>(ids_.size(), 0.0));
+    if (sparse_) { Cs_.emplace_back(); Crow_.push_back(0.0); }
+    else {
+        for (auto& row : C_) row.push_back(0.0);
+        C_.push_back(std::vector<double>(ids_.size(), 0.0));
+    }
     // a new state enters with the belief the smoothing would give it
     b_.push_back(b_.empty() ? 1.0 : 1.0 / double(ids_.size()));
     double s = 0.0; for (double v : b_) s += v; for (double& v : b_) v /= s;
     return i;
+}
+
+void BeliefFilter::count_transition(int i, int j) {
+    if (!sparse_) { C_[size_t(i)][size_t(j)] += 1.0; return; }
+    Crow_[size_t(i)] += 1.0;
+    for (auto& e : Cs_[size_t(i)]) if (e.first == j) { e.second += 1.0; return; }
+    Cs_[size_t(i)].push_back({j, 1.0});
 }
 
 void BeliefFilter::drop_node(int node) {
@@ -140,8 +158,21 @@ void BeliefFilter::drop_node(int node) {
     wss_.erase(wss_.begin() + i); wT_.erase(wT_.begin() + i);
     if (vis_j_ == node) { vis_j_ = -1; vis_len_ = 0.0; }
     b_.erase(b_.begin() + i);
-    C_.erase(C_.begin() + i);
-    for (auto& row : C_) row.erase(row.begin() + i);
+    if (sparse_) {
+        Cs_.erase(Cs_.begin() + i); Crow_.erase(Crow_.begin() + i);
+        for (size_t r = 0; r < Cs_.size(); ++r) {   // the column goes too: its counts leave the row's sum, later columns shift down
+            auto& row = Cs_[r];
+            size_t w = 0;
+            for (size_t q = 0; q < row.size(); ++q) {
+                if (row[q].first == i) { Crow_[r] -= row[q].second; continue; }
+                row[w] = row[q]; if (row[w].first > i) --row[w].first; ++w;
+            }
+            row.resize(w);
+        }
+    } else {
+        C_.erase(C_.begin() + i);
+        for (auto& row : C_) row.erase(row.begin() + i);
+    }
     idx_.clear();
     for (int k = 0; k < int(ids_.size()); ++k) idx_[ids_[size_t(k)]] = k;
     if (last_winner_ == node) last_winner_ = -1;
@@ -197,6 +228,16 @@ void BeliefFilter::tick(uint64_t tick_id) {
 
     // ---- predict: b- = b T, T row-normalised counts + alpha ----
     std::vector<double> bp(size_t(N), 0.0);
+    if (sparse_) {   // b T = sum_i b_i (C_ij + alpha) / den_i: the alpha share is the same for every j
+        double flat = 0.0;
+        for (int i = 0; i < N; ++i) {
+            if (b_[size_t(i)] <= 0.0) continue;
+            const double w = b_[size_t(i)] / (Crow_[size_t(i)] + alpha_ * N);
+            flat += w * alpha_;
+            for (auto const& e : Cs_[size_t(i)]) bp[size_t(e.first)] += w * e.second;
+        }
+        for (int j = 0; j < N; ++j) bp[size_t(j)] += flat;
+    } else
     for (int i = 0; i < N; ++i) {
         if (b_[size_t(i)] <= 0.0) continue;
         double row = 0.0; for (int j = 0; j < N; ++j) row += C_[size_t(i)][size_t(j)];
@@ -270,7 +311,7 @@ void BeliefFilter::tick(uint64_t tick_id) {
     }
     if (winner_fresh_) {
         const int wi = idx_[winner_];
-        if (last_winner_ >= 0 && idx_.count(last_winner_)) C_[size_t(idx_[last_winner_])][size_t(wi)] += 1.0;
+        if (last_winner_ >= 0 && idx_.count(last_winner_)) count_transition(idx_[last_winner_], wi);
         last_winner_ = winner_;
         if (have_obs && head_visits_) {   // a visit's ticks accumulate; it folds into the head when the winner moves on
             if (winner_ != vis_j_) { close_visit(); vis_j_ = winner_; vis_len_ = 0.0; vis_sum_ = Eigen::VectorXd::Zero(dim_); vis_ss_ = Eigen::VectorXd::Zero(dim_); }
@@ -331,8 +372,13 @@ Eigen::VectorXf vecf(const nlohmann::json& j) { const auto d = j.get<std::vector
 nlohmann::json BeliefFilter::snapshot_state() const {
     nlohmann::json mu = nlohmann::json::array(), var = nlohmann::json::array();
     for (size_t i = 0; i < ids_.size(); ++i) { mu.push_back(vecd(mu_[i])); var.push_back(vecd(var_[i])); }
-    nlohmann::json s{{"version", 1}, {"dim", dim_}, {"ids", ids_}, {"mu", mu}, {"var", var}, {"n", n_}, {"C", C_}, {"b", b_},
+    nlohmann::json s{{"version", 1}, {"dim", dim_}, {"ids", ids_}, {"mu", mu}, {"var", var}, {"n", n_}, {"b", b_},
                      {"last_winner", last_winner_}, {"g_mu", vecd(g_mu_)}, {"g_var", vecd(g_var_)}, {"g_n", g_n_}};
+    if (sparse_) {   // [i, j, count] for the non-zero counts only
+        nlohmann::json t = nlohmann::json::array();
+        for (size_t i = 0; i < Cs_.size(); ++i) for (auto const& e : Cs_[i]) t.push_back({int(i), e.first, e.second});
+        s["Cs"] = t;
+    } else s["C"] = C_;
     if (head_visits_) {   // emitted only in "visits" mode (byte-identical otherwise); the open visit is closed at the run's end, not carried
         nlohmann::json w = nlohmann::json::array(); for (auto const& v : wss_) w.push_back(vecd(v));
         s["wss"] = w; s["wT"] = wT_;
@@ -367,8 +413,25 @@ void BeliefFilter::restore_state(nlohmann::json const& s) {
     mu_.clear(); var_.clear();
     for (auto const& m : s.at("mu")) mu_.push_back(vecf(m));
     for (auto const& v : s.at("var")) var_.push_back(vecf(v));
-    n_ = s.at("n").get<std::vector<double>>(); C_ = s.at("C").get<std::vector<std::vector<double>>>(); b_ = s.at("b").get<std::vector<double>>();
+    n_ = s.at("n").get<std::vector<double>>(); b_ = s.at("b").get<std::vector<double>>();
     last_winner_ = s.at("last_winner").get<int>(); g_mu_ = vecf(s.at("g_mu")); g_var_ = vecf(s.at("g_var")); g_n_ = s.at("g_n").get<double>();
+    {   // the counts in either form, into this filter's form (a dense snapshot may seed a sparse filter and back)
+        const size_t M = ids_.size();
+        C_.clear(); Cs_.clear(); Crow_.clear();
+        if (sparse_) { Cs_.resize(M); Crow_.assign(M, 0.0); } else C_.assign(M, std::vector<double>(M, 0.0));
+        auto put = [&](size_t i, size_t j, double c) {
+            if (i >= M || j >= M) throw std::invalid_argument("BeliefFilter::restore_state: a count outside the states");
+            if (c == 0.0) return;
+            if (sparse_) { Cs_[i].push_back({int(j), c}); Crow_[i] += c; } else C_[i][j] = c;
+        };
+        if (s.contains("Cs")) { for (auto const& t : s.at("Cs")) put(t.at(0).get<size_t>(), t.at(1).get<size_t>(), t.at(2).get<double>()); }
+        else {
+            const auto D = s.at("C").get<std::vector<std::vector<double>>>();
+            if (D.size() != M) throw std::invalid_argument("BeliefFilter::restore_state: inconsistent sizes");
+            if (!sparse_) C_ = D;
+            else for (size_t i = 0; i < M; ++i) { if (D[i].size() != M) throw std::invalid_argument("BeliefFilter::restore_state: inconsistent sizes"); for (size_t j = 0; j < M; ++j) put(i, j, D[i][j]); }
+        }
+    }
     idx_.clear(); for (int k = 0; k < int(ids_.size()); ++k) idx_[ids_[size_t(k)]] = k;
     wss_.clear(); wT_.assign(ids_.size(), 0.0);
     if (s.contains("wss")) { for (auto const& v : s.at("wss")) wss_.push_back(vecf(v)); wT_ = s.at("wT").get<std::vector<double>>(); }
@@ -401,7 +464,7 @@ void BeliefFilter::restore_state(nlohmann::json const& s) {
         map_switches_ = p.value("map_switches", int64_t{0}); winner_switches_ = p.value("winner_switches", int64_t{0});
     }
     if (wss_.size() != ids_.size() || wT_.size() != ids_.size()) throw std::invalid_argument("BeliefFilter::restore_state: inconsistent visit sizes");
-    if (mu_.size() != ids_.size() || var_.size() != ids_.size() || n_.size() != ids_.size() || C_.size() != ids_.size() || b_.size() != ids_.size())
+    if (mu_.size() != ids_.size() || var_.size() != ids_.size() || n_.size() != ids_.size() || (sparse_ ? Cs_.size() : C_.size()) != ids_.size() || b_.size() != ids_.size())
         throw std::invalid_argument("BeliefFilter::restore_state: inconsistent sizes");
 }
 

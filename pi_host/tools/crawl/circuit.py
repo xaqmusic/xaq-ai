@@ -37,6 +37,10 @@ from . import reset as R
 STATE = L.CALIB_DIR / "circuit_state.json"
 STOP_FLAG = L.CALIB_DIR / "circuit_stop"
 SPECS = Path(__file__).resolve().parent / "specs"
+# The config a NEW lineage is founded on; a lineage keeps the config it was founded on (circuit_state.json "config"), and one
+# founded before 2026-11-29 evening without the key runs the reset navigator's (walk_leg_flat.json). A carried brain only
+# restores into the config it was saved from (the host refuses a hash mismatch), so a new config means a new lineage.
+CONFIG = "picrawler_robot_circuit_lc1.json"
 
 # The stepper's two modes, from the reset navigator's specs (walk_leg_flat: the defaults; turn_right_90_flat: the turn).
 WALK = {"advance_m": 0.015, "heading_room": 0.0, "heading_room_rad": 0.0, "hold_w": 0.0}
@@ -211,7 +215,7 @@ class Circuit:
         self.rec(ev="say", text=m)
 
     # -- one lap -------------------------------------------------------------------------------------------------------
-    def bout_spec(self, lineage: str, tempo: float, kind: str, over_block: bool) -> dict:
+    def bout_spec(self, lineage: str, tempo: float, kind: str, over_block: bool, config: Optional[str] = None) -> dict:
         base = json.loads((SPECS / "walk_leg_flat.json").read_text())
         params = [["pose_sequencer", "margin_min_m", 0.01], ["pose_sequencer", "escape", 1.0],
                   ["pose_sequencer", "tempo", float(tempo)],
@@ -219,7 +223,7 @@ class Circuit:
         params += [["pose_sequencer", k, v] for k, v in WALK.items()]
         if over_block:   # the belly rangefinder reads the block, so the stepper would never take the legs (reset.py)
             params.append(["pose_sequencer", "engage_min_belly_m", 0.0])
-        return {"config": base["config"], "walker": "stepper", "duration_s": BOUT_S, "brain": f"carry:{lineage}",
+        return {"config": config or base["config"], "walker": "stepper", "duration_s": BOUT_S, "brain": f"carry:{lineage}",
                 "save_every_s": SAVE_EVERY_S, "params": params,
                 # cmd_frozen (a leg's commands still 3 s) is the planner pausing in a long bout, not a fault: the circuit's own
                 # stuck (STUCK_S) and turn (TURN_S) limits judge a stall (2026-11-29: a blocked shift at a corner ended lap A)
@@ -230,6 +234,8 @@ class Circuit:
     def run_lap(self, lineage: str = "circuit1", kind: Optional[str] = None, tempo: float = 1.5, dry: bool = False) -> dict:
         st = load_state()
         lin = st.setdefault("lineages", {}).setdefault(lineage, {"laps": [], "twist_deg": 0.0, "open": None})
+        if "config" not in lin:   # founded now: on CONFIG; an older lineage (laps, no key): the navigator's config
+            lin["config"] = CONFIG if not lin["laps"] else json.loads((SPECS / "walk_leg_flat.json").read_text())["config"]
         opn = lin.get("open")              # a lap left by a deadline: resume it from its leg
         if opn and kind is None:
             kind, wp_i = opn["kind"], int(opn["wp_i"])
@@ -260,7 +266,7 @@ class Circuit:
                 self.say(f"circuit: (dry) leg {i + 1} to ({w[0]:.0f}, {w[1]:.0f})")
             self.say(f"circuit: (dry) then face {FACE:.0f} at the start ({s[0]:.0f}, {s[1]:.0f})")
             return {"ok": True, "dry": True, "kind": kind}
-        spec = self.bout_spec(lineage, tempo, kind, self.nav.over_block(here))
+        spec = self.bout_spec(lineage, tempo, kind, self.nav.over_block(here), lin["config"])
         hyp = f"circuit lap {kind}: the lineage {lineage} walks one lap round the blocks"
         rep = self.ask({"verb": "run", "spec": spec, "hypothesis": hyp}, self.mport, timeout_ms=8000)
         if not rep or not rep.get("ok"):

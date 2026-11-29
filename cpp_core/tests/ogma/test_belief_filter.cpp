@@ -133,3 +133,39 @@ TEST(BeliefFilter, TheVisitHeadsRoundTripThroughASnapshot) {
     Fix l; for (uint64_t t = 0; t < 300; ++t) l.step(t, int(t / 20) % 6, float(int(t / 20) % 6));
     EXPECT_FALSE(l.f.snapshot_state().contains("wss")) << "legacy snapshots unchanged";
 }
+
+// THE SPARSE TABLE (2026-11-29): the same model as the dense one -- over a stream of many states with prunes and a gap with
+// no readings, the belief, its MAP and its estimate agree with the dense filter's to floating-point order; its snapshot
+// writes triplets, restores into either form, and a dense snapshot seeds a sparse filter.
+TEST(BeliefFilter, TheSparseTableIsTheDenseModel_ThroughPrunesGapsAndSnapshots) {
+    ogma::ParamMap ps; ps["sparse"] = true;
+    Fix d, s(ps);
+    std::mt19937 rng(11); std::normal_distribution<float> n(0.0f, 0.15f);
+    auto both = [&](uint64_t t, int w, float x, bool obs, std::vector<int> pruned = {}) {
+        for (Fix* f : {&d, &s}) {
+            f->bus.begin_tick(t);
+            if (obs) { f->bus.publish("reality.t.s", rt(w, pruned)); f->bus.publish("obs.t", pv({x})); }
+            f->f.tick(t); f->bus.end_tick();
+        }
+    };
+    int k = 0;
+    for (uint64_t t = 0; t < 4000; ++t) {
+        if (t % 37 == 0) k = int(rng() % 12);
+        std::vector<int> pr;
+        if (t == 1500) pr = {3}; if (t == 2600) pr = {7, 0};
+        if ((t == 1500 && k == 3) || (t == 2600 && (k == 7 || k == 0))) k = 5;
+        const bool gap = t > 3000 && t < 3040;
+        both(t, k, float(k) + n(rng), !gap, pr);
+        ASSERT_EQ(d.f.map_node(), s.f.map_node()) << "tick " << t;
+        ASSERT_NEAR(d.f.map_prob(), s.f.map_prob(), 1e-9) << "tick " << t;
+    }
+    EXPECT_EQ(d.f.nodes(), s.f.nodes());
+    EXPECT_NEAR(d.f.estimate()[0], s.f.estimate()[0], 1e-6);
+    const auto ss = s.f.snapshot_state(), ds = d.f.snapshot_state();
+    EXPECT_TRUE(ss.contains("Cs")); EXPECT_FALSE(ss.contains("C"));
+    EXPECT_TRUE(ds.contains("C")); EXPECT_FALSE(ds.contains("Cs"));
+    Fix s2(ps), s3(ps), d2; s2.f.restore_state(ss); s3.f.restore_state(ds); d2.f.restore_state(ss);
+    for (Fix* f : {&s, &d, &s2, &s3, &d2}) { f->bus.begin_tick(4000); f->bus.publish("reality.t.s", rt(4)); f->bus.publish("obs.t", pv({4.3f})); f->f.tick(4000); f->bus.end_tick(); }
+    for (Fix* f : {&s2, &s3, &d2}) { EXPECT_EQ(f->f.map_node(), s.f.map_node()); EXPECT_NEAR(f->f.map_prob(), s.f.map_prob(), 1e-9); }
+    EXPECT_NEAR(d.f.map_prob(), s.f.map_prob(), 1e-9);
+}

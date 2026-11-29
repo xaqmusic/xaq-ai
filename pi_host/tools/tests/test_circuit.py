@@ -94,6 +94,7 @@ def rig(tmp_path, monkeypatch, request):
             n["exp"] += 1
             w.eid = f"e{n['exp']:02d}"
             w.running, w.aborted = True, None
+            w.configs = getattr(w, "configs", []) + [req["spec"]["config"]]
             for m, k, val in req["spec"]["params"]:
                 if k in w.p:
                     w.p[k] = val
@@ -262,3 +263,14 @@ def test_a_bout_does_not_abort_on_a_planner_pause(rig):
     c, w, lines = rig
     sp = c.bout_spec("x", 1.5, "A", False)
     assert "cmd_frozen" not in sp["abort"] and {"hat_reset", "at_limit"} <= set(sp["abort"])
+
+
+def test_a_lineage_keeps_the_config_it_was_founded_on(rig):
+    """2026-11-29: a new lineage founds on CONFIG; an older lineage (laps, no key) keeps the navigator's config."""
+    c, w, lines = rig
+    C.save_state({"lineages": {"old": {"laps": [{"id": "e00", "kind": "B", "done": True}], "twist_deg": 0.0, "open": None}}})
+    base = json.loads((C.SPECS / "walk_leg_flat.json").read_text())["config"]
+    assert c.run_lap("new")["ok"] and c.run_lap("old")["ok"]
+    assert w.configs[0] == C.CONFIG and w.configs[-1] == base and C.CONFIG != base, w.configs
+    st = json.loads(C.STATE.read_text())["lineages"]
+    assert st["new"]["config"] == C.CONFIG and st["old"]["config"] == base
