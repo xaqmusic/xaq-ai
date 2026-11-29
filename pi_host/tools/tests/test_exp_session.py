@@ -132,7 +132,7 @@ def test_the_lease_freezes_a_run_when_the_laptop_goes_quiet(tmp_path, monkeypatc
     robot, s, events, c = session(tmp_path, monkeypatch)
     s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 30.0}})
     assert drive(s, lambda: s.state == "running")
-    assert drive(s, lambda: ended(events) is not None, alive=False, t=4.0)
+    assert drive(s, lambda: ended(events) is not None, alive=False, t=7.0)
     assert ended(events)["why"].startswith("lease")
 
 

@@ -53,7 +53,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dash_run  # noqa: E402
 from crawl.spec import ROBOT_MAX_S, STEPPER_ID, SpecError, normalise  # noqa: E402
 
-LEASE_S = 1.0
+LEASE_S = 4.0                 # 1 -> 4 s by the operator, 2026-11-29: the Wi-Fi drops 1-3.4 s now and then (two circuit bouts ended
+                              # on it); a gap does no harm, the robot-side guards (tilt, current, cap, benchd) stay as they were
 MOVE_I_GUARD_A = 1.0          # a stand recall is frozen when the bus current rises this much over its start ...
 MOVE_I_GUARD_N = 3            # ... for this many 0.1 s polls (PROTOCOL.md: a pose move can catch a leg on its cause)
 NAV_S = 0.5                   # a stepper run reports where its odometry and heading are this often (the circuit driver steers on it)

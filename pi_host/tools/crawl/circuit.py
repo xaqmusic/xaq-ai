@@ -9,6 +9,9 @@ advance) instead of starting a new experiment, and a new brain, for each leg as 
 
     crawl circuit lap [--lineage NAME] [--kind A|B] [--tempo 1.5] [--dry]   one lap (kind: the next one in the alternation)
     crawl circuit status                                                     the lineage's laps, the lead's twist
+    crawl circuit run [--laps 2] [--max-bouts 12] [--lineage NAME]           laps without a person: a Wi-Fi gap, a dropped
+                                                                             link or the cap resumes the lap (a new mission
+                                                                             if needed); anything else stops
     crawl circuit stop                                                       end the lap after the driver's next look
 
 The overhead camera says where the robot is and, from its markers, which way it faces (a harness scaffold: nothing here
@@ -46,10 +49,13 @@ TURN = {"advance_m": 0.0, "heading_room": 1.0, "heading_room_rad": 0.1, "hold_w"
 GEO = {"x_cross": 33.0, "x_lane": -15.0, "y_top": -8.0, "y_bot": 60.0}
 FACE = 90.0                  # the start's heading: down the crossing (lap A's first leg)
 LOOK_CM = 20.0               # the walk aims at a point this far ahead on the leg
-ARRIVE_CM = 10.0             # a waypoint within this, or the leg's end passed, is reached
+ARRIVE_CM = 6.0              # a waypoint within this, or the leg's end passed, is reached (10 cut every corner, lap 1)
 HOME_CM = 5.0                # the lap's last waypoint (the start) is reached closer: the next lap starts there
 TURN_AT_DEG = 30.0           # a bearing this far off the heading is a turn in place first
 TURN_OK_DEG = 8.0            # a turn has arrived when the stepper's own error is inside this ...
+CAM_OK_DEG = 10.0            # ... and the camera agrees to within this; else the turn is re-aimed from the camera (lap 1:
+RECHECK_MAX = 2              # the stepper's heading had drifted 16-18 deg from the camera's), at most this many times
+LINE_CM = 6.0                # a leg's end passed counts as reached only this near the leg's line (lap 1: 9 cm off)
 TURN_HOLD_S = 2.0            # ... for this long
 AIM_EVERY_S = 2.0            # the walk's heading target is re-aimed at most this often ...
 AIM_MIN_DEG = 4.0            # ... and only by more than this
@@ -115,6 +121,13 @@ def progress(p: tuple, a: tuple, b: tuple) -> float:
     lx, ly = b[0] - a[0], b[1] - a[1]
     ln = math.hypot(lx, ly) or 1.0
     return ((p[0] - a[0]) * lx + (p[1] - a[1]) * ly) / ln - ln
+
+
+def lateral(p: tuple, a: tuple, b: tuple) -> float:
+    """p's distance from the line through a and b (cm)."""
+    lx, ly = b[0] - a[0], b[1] - a[1]
+    ln = math.hypot(lx, ly) or 1.0
+    return abs((p[0] - a[0]) * ly - (p[1] - a[1]) * lx) / ln
 
 
 def bearing(p: tuple, q: tuple) -> float:
@@ -243,9 +256,13 @@ class Circuit:
         res = self._drive(eid, kind, wps, wp_i, p, h0, lin)
         # the experiment ends (lap done or an abort): wait for its card
         t_end = self.clock() + 120.0
-        done = None
+        done, silent_since = None, None
         while self.clock() < t_end:
             ms = self.mission()
+            if not ms:                       # the mission's link is gone (it ends with it): no card will come
+                silent_since = silent_since or self.clock()
+                if self.clock() - silent_since > 10.0:
+                    break
             done = next((d for d in ms.get("done", []) if d.get("id") == eid), None)
             if done:
                 break
@@ -289,6 +306,8 @@ class Circuit:
         last_fix = self.clock()
         a_pt = p
         mode, turn_q, turn_since, turn_ok_since = "walk", [], None, None
+        rechecks = 0
+        self.last_target = h0
         last_aim_t, last_aim_h = 0.0, None
         best_d, best_t = math.inf, self.clock()
         legs = []
@@ -341,8 +360,17 @@ class Circuit:
                         if turn_q:
                             self._aim(align, turn_q.pop(0), ref, "turn")
                             turn_ok_since = None
+                        elif (cam_h := loc.get("cam_heading") if loc.get("ok") else None) is not None \
+                                and abs(wrap(cam_h - self.last_target)) > CAM_OK_DEG and rechecks < RECHECK_MAX:
+                            # the stepper says it has arrived, the camera disagrees: its heading has drifted from the
+                            # camera's -- take the camera's now and turn the rest of the way
+                            rechecks += 1
+                            align = blend_align(None, cam_h + math.degrees(yaw))
+                            self.rec(ev="recheck", cam=round(cam_h, 1), to=round(self.last_target, 1))
+                            self._aim(align, self.last_target, ref, "recheck")
+                            turn_ok_since = None
                         else:
-                            self.rec(ev="turn_done", h=round(h, 1), s=round(now - turn_since, 1))
+                            self.rec(ev="turn_done", h=round(h, 1), cam=loc.get("cam_heading"), s=round(now - turn_since, 1))
                             if facing:
                                 self._abort("lap done")
                                 legs.append({"leg": "face", "s": round(now - leg_t0, 1), "q": round((nav.get("charge_As") or 0) - leg_q0, 1)})
@@ -363,7 +391,11 @@ class Circuit:
             b = wps[wp_i]
             dist = math.hypot(b[0] - p[0], b[1] - p[1])
             tol = HOME_CM if wp_i == len(wps) - 1 else ARRIVE_CM
-            if dist < tol or (loc.get("ok") and progress(p, a_pt, b) >= (-1.0 if tol == HOME_CM else -3.0) and math.hypot(b[0] - a_pt[0], b[1] - a_pt[1]) > 5.0):
+            # a corner counts only once the robot is clear of the blocks (lap 1 turned at y 51 with a rear toe on block 3)
+            clear = not self.nav.over_block({"x_cm": p[0], "y_cm": p[1]}, near_cm=self.c.get("clear_cm", 11.0))
+            passed = (loc.get("ok") and progress(p, a_pt, b) >= (-1.0 if tol == HOME_CM else -2.0)
+                      and math.hypot(b[0] - a_pt[0], b[1] - a_pt[1]) > 5.0 and lateral(p, a_pt, b) < LINE_CM)
+            if clear and (dist < tol or passed):
                 legs.append({"leg": wp_i + 1, "to": list(b), "s": round(now - leg_t0, 1),
                              "q": round((nav.get("charge_As") or 0) - leg_q0, 1), "at": [round(p[0], 1), round(p[1], 1)]})
                 self.say(f"circuit: leg {wp_i + 1} reached ({p[0]:.0f}, {p[1]:.0f}) in {now - leg_t0:.0f} s, "
@@ -380,7 +412,7 @@ class Circuit:
                         best_d, best_t = math.inf, now
                         continue
                 turn_q = turn_steps(h, target, lin["twist_deg"])
-                mode, turn_since, turn_ok_since = "turn", now, None
+                mode, turn_since, turn_ok_since, rechecks = "turn", now, None, 0
                 self.mode(TURN, "turn")
                 self._aim(align, turn_q.pop(0), ref, "turn")
                 self.rec(ev="turn", to=round(target, 1), steps=len(turn_q) + 1)
@@ -395,7 +427,7 @@ class Circuit:
             if loc.get("ok") and (last_aim_h is None or (now - last_aim_t >= AIM_EVERY_S and abs(wrap(aim - last_aim_h)) > AIM_MIN_DEG)):
                 if abs(wrap(aim - h)) > TURN_AT_DEG + 15.0:   # far off its line (a slide at a block): turn in place first
                     turn_q = turn_steps(h, aim, lin["twist_deg"])
-                    mode, turn_since, turn_ok_since = "turn", now, None
+                    mode, turn_since, turn_ok_since, rechecks = "turn", now, None, 0
                     self.mode(TURN, "turn")
                     self._aim(align, turn_q.pop(0), ref, "realign")
                     self.rec(ev="realign", to=round(aim, 1))
@@ -405,6 +437,7 @@ class Circuit:
             self.sleep(LOOP_S)
 
     def _aim(self, align: float, heading: float, ref: float, tag: str) -> None:
+        self.last_target = heading
         off = offset_for(align, heading, ref)
         if off == 0.0:
             off = 1e-4                       # 0 would turn the readback off
@@ -416,11 +449,77 @@ class Circuit:
         self.ask({"verb": "abort", "why": "circuit: " + why}, self.mport, timeout_ms=2000)
 
 
+# Why an experiment ended, when the lap is simply resumed by the next one (operator, 2026-11-29: "we know the gaps will
+# happen and they do not damage anything"): the Wi-Fi's lease, the link, the robot's 600 s cap. Anything else -- the
+# safe floor, stuck, a turn that never arrived, tilt, current, a HAT reset, a stop from outside, the operator -- ends the
+# run of laps and waits for a person.
+RESUMABLE = ("lease", "link lost", "deadline")
+
+
+def resumable(r: dict, mission_alive: bool) -> bool:
+    why = r.get("exp_why") or ""
+    if why.startswith(RESUMABLE):
+        return True
+    return not why and not mission_alive        # the link went with the mission: no card, no reason
+
+
+def supervise(ask, mission_port: int, query_port: int, laps: int, lineage: str, tempo: float, max_bouts: int,
+              start_mission: Callable[[], None], out=print, sleep=time.sleep, clock=time.time,
+              circuit: Optional["Circuit"] = None) -> dict:
+    """Laps until `laps` are done: each bout resumes the open lap; a gap, a dropped link or the cap is resumed without a
+    person (a new mission when the old one's link has gone), anything else stops."""
+    c = circuit or Circuit(ask, mission_port, query_port, out=out, clock=clock, sleep=sleep)
+
+    def alive() -> bool:
+        st = ask({"verb": "status"}, mission_port, timeout_ms=2000) or {}
+        return bool(st.get("robot_alive"))
+
+    def ensure_mission() -> bool:
+        if alive():
+            return True
+        t_end = clock() + 60.0                     # an old mission whose link has gone exits by itself
+        while clock() < t_end and ask({"verb": "status"}, mission_port, timeout_ms=1000):
+            sleep(2.0)
+        out("circuit: starting a new mission")
+        start_mission()
+        t_end = clock() + 150.0
+        while clock() < t_end:
+            if alive():
+                return True
+            sleep(2.0)
+        return False
+
+    done = bouts = 0
+    while done < laps and bouts < max_bouts:
+        if STOP_FLAG.exists():
+            STOP_FLAG.unlink(missing_ok=True)
+            return {"ok": True, "laps": done, "bouts": bouts, "why": "operator stop"}
+        if not ensure_mission():
+            return {"ok": False, "laps": done, "bouts": bouts, "why": "no mission came up"}
+        r = c.run_lap(lineage, None, tempo)
+        bouts += 1
+        if not r.get("ok"):
+            return {"ok": False, "laps": done, "bouts": bouts, "why": r.get("why")}
+        if r.get("done"):
+            done += 1
+            continue
+        if r.get("why") == "operator stop":
+            return {"ok": True, "laps": done, "bouts": bouts, "why": "operator stop"}
+        if resumable(r, alive()):
+            out(f"circuit: resuming lap {r['kind']} (the bout ended: {r.get('exp_why') or 'link gone'})")
+            sleep(5.0)
+            continue
+        return {"ok": False, "laps": done, "bouts": bouts, "why": f"stopped: {r.get('why')} / {r.get('exp_why')}"}
+    return {"ok": done >= laps, "laps": done, "bouts": bouts, "why": "laps done" if done >= laps else "bout budget spent"}
+
+
 def main(argv: list) -> int:
     import argparse
     from .cli import MISSION_PORT, QUERY_PORT, ask
     ap = argparse.ArgumentParser(prog="crawl circuit")
-    ap.add_argument("cmd", choices=["lap", "status", "stop"])
+    ap.add_argument("cmd", choices=["lap", "run", "status", "stop"])
+    ap.add_argument("--laps", type=int, default=2, help="run: laps to complete (default 2: one each way)")
+    ap.add_argument("--max-bouts", type=int, default=12, help="run: experiments at most")
     ap.add_argument("--lineage", default="circuit1")
     ap.add_argument("--kind", choices=["A", "B"], default=None)
     ap.add_argument("--tempo", type=float, default=1.5)
@@ -435,6 +534,20 @@ def main(argv: list) -> int:
         print(json.dumps(lin, indent=1) if lin else f"no laps yet in {a.lineage}")
         return 0
     STOP_FLAG.unlink(missing_ok=True)
+    if a.cmd == "run":
+        import subprocess
+        sh = Path(__file__).resolve().parents[1] / "crawl.sh"
+        n = {"k": 0}
+
+        def start_mission():
+            n["k"] += 1
+            logf = open(Path.home() / "xaq_robot_runs" / f"circuit_mission_{time.strftime('%Y%m%d_%H%M%S')}.log", "a")
+            subprocess.Popen([str(sh), "mission", "--label", f"{a.lineage}_{n['k']}"], stdout=logf, stderr=subprocess.STDOUT,
+                             stdin=subprocess.DEVNULL, start_new_session=True)
+        r = supervise(ask, MISSION_PORT, QUERY_PORT, a.laps, a.lineage, a.tempo, a.max_bouts, start_mission,
+                      out=lambda m: print(m, flush=True))
+        print(json.dumps(r))
+        return 0 if r.get("ok") else 1
     c = Circuit(ask, MISSION_PORT, QUERY_PORT, out=lambda m: print(m, flush=True))
     r = c.run_lap(a.lineage, a.kind, a.tempo, a.dry)
     print(json.dumps(r, default=str))

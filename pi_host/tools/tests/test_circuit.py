@@ -36,17 +36,19 @@ class World:
     """A stepper on the floor: walks along its heading when advancing, turns its heading toward the hold's target,
     creeps while it turns, slides a little to its left; a mission that reports its readback; a camera."""
 
-    def __init__(self, x, y, h_cam, slide=0.08, v=0.9, odom_scale=1.1):
+    def __init__(self, x, y, h_cam, slide=0.08, v=0.9, odom_scale=1.1, turn_gain=1.0):
         self.x, self.y = x, y
         self.align = h_cam                 # the camera heading of odometry yaw 0
-        self.yaw, self.ox, self.oy = 0.0, 0.0, 0.0
+        self.yaw, self.ox, self.oy = 0.0, 0.0, 0.0     # yaw: what the odometry believes
+        self.true_yaw, self.turn_gain = 0.0, turn_gain  # the body turns turn_gain times what it believes
         self.p = {"advance_m": 0.015, "heading_offset": 0.0}
         self.t, self.slide, self.v, self.scale = 0.0, slide, v, odom_scale
         self.running, self.eid, self.done, self.q = False, None, [], 0.0
         self.params, self.aborted = [], None
+        self.link_down = False
 
     def h(self):
-        return C.wrap(self.align - math.degrees(self.yaw))
+        return C.wrap(self.align - math.degrees(self.true_yaw))
 
     def step(self, dt):
         if not self.running:
@@ -54,7 +56,9 @@ class World:
         target = self.p["heading_offset"]
         rate = 0.12 if self.p["advance_m"] == 0.0 else 0.05
         d = C.wrap_rad(target - self.yaw)
-        self.yaw += max(-rate * dt, min(rate * dt, d))
+        dy = max(-rate * dt, min(rate * dt, d))
+        self.yaw += dy
+        self.true_yaw += dy * self.turn_gain
         v = self.v if self.p["advance_m"] > 0 else 0.15        # a turn creeps
         hx, hy = math.cos(math.radians(self.h())), math.sin(math.radians(self.h()))
         lx, ly = math.cos(math.radians(self.h() - 90)), math.sin(math.radians(self.h() - 90))   # the robot's left
@@ -71,7 +75,7 @@ class World:
 
 
 @pytest.fixture
-def rig(tmp_path, monkeypatch):
+def rig(tmp_path, monkeypatch, request):
     monkeypatch.setattr(C, "STATE", tmp_path / "circuit_state.json")
     monkeypatch.setattr(C, "STOP_FLAG", tmp_path / "circuit_stop")
     monkeypatch.setattr(R, "STATE", tmp_path / "nav_state.json")
@@ -79,7 +83,7 @@ def rig(tmp_path, monkeypatch):
     calib = tmp_path / "zone_oh.json"     # a sheet square-on, 10 px per cm, its corner at pixel (500, 300); no obstacles
     calib.write_text(json.dumps({"corners_px": [[500, 300], [1100, 300], [1100, 900], [500, 900]], "sheet_cm": [60.0, 60.0],
                                  "safe_px": [[0, 0], [2000, 0], [2000, 2000], [0, 2000]], "obstacles_px": [], "bg": "bg.png"}))
-    w = World(C.GEO["x_cross"], C.GEO["y_top"], 90.0)
+    w = World(C.GEO["x_cross"], C.GEO["y_top"], 90.0, turn_gain=getattr(request, "param", 1.0))
     n = {"exp": 0}
 
     def ask(req, port, timeout_ms=0):
@@ -109,7 +113,9 @@ def rig(tmp_path, monkeypatch):
             return {"ok": True}
         if v == "status":
             cur = {"id": w.eid, "running": True, "nav": w.nav()} if w.running else None
-            return {"ok": True, "current": cur, "done": list(w.done)}
+            if w.link_down:
+                return None
+            return {"ok": True, "robot_alive": True, "current": cur, "done": list(w.done)}
         return {"ok": False}
 
     def locate(frame, near):
@@ -124,6 +130,7 @@ def rig(tmp_path, monkeypatch):
 
     lines = []
     c = C.Circuit(ask, 0, 1, out=lines.append, calib=calib, clock=lambda: w.t, sleep=sleep, locate=locate)
+    c.ask_fn = ask
     return c, w, lines
 
 
@@ -171,3 +178,53 @@ def test_the_stop_flag_ends_the_lap(rig):
     C.STOP_FLAG.write_text("now")
     r = c.run_lap("t3")
     assert r["ok"] and not r["done"] and r["why"] == "operator stop" and w.aborted.startswith("circuit: operator stop")
+
+
+@pytest.mark.parametrize("rig", [1.2], indirect=True)
+def test_a_turn_the_camera_disagrees_with_is_finished_from_the_camera(rig):
+    """The body turns 20 % more than its odometry believes (lap 1: 16-18 deg off at a corner): the re-check from the
+    camera still brings it home facing down the crossing."""
+    c, w, lines = rig
+    r = c.run_lap("t4")
+    assert r["ok"] and r["done"], (r, lines[-6:])
+    assert abs(C.wrap(w.h() - C.FACE)) < 12.0
+    rows = [json.loads(l) for l in c.log_path.read_text().splitlines()]
+    assert any(x.get("ev") == "recheck" for x in rows)
+
+
+def test_supervise_resumes_after_a_lease_and_a_dropped_link_then_stops_on_a_real_fault(rig):
+    """Operator, 2026-11-29: the Wi-Fi gaps happen and do no harm -- resume without a person; anything else stops."""
+    c, w, lines = rig
+    real_aim = c._aim
+    n = {"aim": 0, "missions": 0}
+
+    def aim(*a, **k):
+        real_aim(*a, **k)
+        n["aim"] += 1
+        if n["aim"] == 6:                      # a Wi-Fi gap: the robot's lease ends the bout
+            w.running = False
+            w.done.append({"id": w.eid, "why": "lease (4.0 s without a line from the laptop)"})
+        if n["aim"] == 14:                     # the mission's link drops mid-bout: no card, the mission is gone
+            w.running = False
+            w.link_down = True
+    c._aim = aim
+
+    def start_mission():
+        n["missions"] += 1
+        w.link_down = False
+    r = C.supervise(c.ask_fn, 0, 1, laps=2, lineage="sv", tempo=1.5, max_bouts=8, start_mission=start_mission,
+                    out=lines.append, sleep=c.sleep, clock=c.clock, circuit=c)
+    assert r["ok"] and r["laps"] == 2 and r["bouts"] >= 4, (r, lines[-8:])
+    assert n["missions"] == 1 and any("resuming" in l for l in lines)
+    st = json.loads(C.STATE.read_text())["lineages"]["sv"]
+    assert [l["kind"] for l in st["laps"] if l["done"]] == ["A", "B"]
+
+    def stuck_aim(*a, **k):                    # a real fault: the robot stopped from outside (the operator's SPACE)
+        real_aim(*a, **k)
+        if w.running:
+            w.running = False
+            w.done.append({"id": w.eid, "why": "stopped from outside: operator"})
+    c._aim = stuck_aim
+    r = C.supervise(c.ask_fn, 0, 1, laps=1, lineage="sv", tempo=1.5, max_bouts=8, start_mission=start_mission,
+                    out=lines.append, sleep=c.sleep, clock=c.clock, circuit=c)
+    assert not r["ok"] and r["bouts"] == 1 and "stopped from outside" in r["why"]
