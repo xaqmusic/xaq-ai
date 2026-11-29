@@ -46,15 +46,18 @@ TURN = {"advance_m": 0.0, "heading_room": 1.0, "heading_room_rad": 0.1, "hold_w"
 # and 32..46; the crossing runs down x = 33 through both, the return up the open lane at x = -15. Top lane y = -8 and
 # bottom lane y = 60 keep 17 and 14 cm from the blocks and leave room for a turn's creep (10-19 cm) inside the view
 # (y -20 .. 68).
-GEO = {"x_cross": 33.0, "x_lane": -15.0, "y_top": -8.0, "y_bot": 60.0}
+GEO = {"x_cross": 28.0, "x_lane": -15.0, "y_top": -8.0, "y_bot": 60.0}   # x_cross 33 -> 28: the stepper crabs to its left
+                                                                          # (image right) into the desk leg's notch at x 52
 FACE = 90.0                  # the start's heading: down the crossing (lap A's first leg)
-LOOK_CM = 20.0               # the walk aims at a point this far ahead on the leg
+LOOK_CM = 14.0               # the walk aims at a point this far ahead on the leg (20 let the crab win, 2026-11-29)
 ARRIVE_CM = 6.0              # a waypoint within this, or the leg's end passed, is reached (10 cut every corner, lap 1)
 HOME_CM = 5.0                # the lap's last waypoint (the start) is reached closer: the next lap starts there
 TURN_AT_DEG = 30.0           # a bearing this far off the heading is a turn in place first
 TURN_OK_DEG = 8.0            # a turn has arrived when the stepper's own error is inside this ...
 CAM_OK_DEG = 10.0            # ... and the camera agrees to within this; else the turn is re-aimed from the camera (lap 1:
 RECHECK_MAX = 2              # the stepper's heading had drifted 16-18 deg from the camera's), at most this many times
+BLOCK_NEAR_CM = 4.0          # on a block or this near one: no turn in place, steering only (lap B 2026-11-29: a realign
+BLOCK_STEER_DEG = 25.0       # turn on block 2 swung 100 deg and timed out), at most this far from the present heading
 LINE_CM = 6.0                # a leg's end passed counts as reached only this near the leg's line (lap 1: 9 cm off)
 TURN_HOLD_S = 2.0            # ... for this long
 AIM_EVERY_S = 2.0            # the walk's heading target is re-aimed at most this often ...
@@ -168,6 +171,7 @@ class Circuit:
         self.clock, self.sleep = clock, sleep
         self.locate = locate or (lambda f, near: L.locate(f, self.c, near_px=near))
         self.log_rows: list = []
+        self._last: Optional[dict] = None
         self.log_path: Optional[Path] = None
 
     # -- the instruments ------------------------------------------------------------------------------------------------
@@ -226,8 +230,11 @@ class Circuit:
         if opn and kind is None:
             kind, wp_i = opn["kind"], int(opn["wp_i"])
         else:
+            # the lap that unwinds the lead: A is clockwise (+360), B anticlockwise; a twist past half a turn picks the
+            # lap that brings it back, else the alternation (2026-11-29: two laps' worth of drift left it at +340)
             last = lin["laps"][-1]["kind"] if lin["laps"] else "B"
-            kind = kind or ("A" if last == "B" else "B")
+            tw = lin.get("twist_deg", 0.0)
+            kind = kind or ("B" if tw > 180.0 else "A" if tw < -180.0 else ("A" if last == "B" else "B"))
             wp_i = 0
         wps = route(kind)
         s = (GEO["x_cross"], GEO["y_top"])
@@ -236,6 +243,10 @@ class Circuit:
             return {"ok": False, "why": f"the robot is not in view: {here.get('why')}"}
         p = (here["x_cm"], here["y_cm"])
         h0 = here.get("cam_heading")
+        last = lin.get("last") or {}
+        if h0 is None and last.get("h") is not None and math.hypot(p[0] - last["p"][0], p[1] - last["p"][1]) < 10.0:
+            h0 = last["h"]     # the markers hidden (the body across a block, 2026-11-29): where the last bout left it
+            self.say(f"circuit: no heading from the markers; the last bout's {h0:.0f} deg (it ended {math.hypot(p[0] - last['p'][0], p[1] - last['p'][1]):.0f} cm from here)")
         if h0 is None:
             return {"ok": False, "why": "no trustworthy heading from the markers"}
         self.say(f"circuit: lap {kind} ({lineage}), from ({p[0]:.0f}, {p[1]:.0f}) heading {h0:.0f}, leg {wp_i + 1} of {len(wps)}"
@@ -276,6 +287,8 @@ class Circuit:
                "exp_why": (done or {}).get("why"), "t_s": res.get("t_s"), "legs": res.get("legs"),
                "charge_As": end.get("charge_As"), "twist_deg": round(lin["twist_deg"], 1),
                "saved": [s_.get("file") for s_ in ((end.get("brain") or {}).get("saves") or []) if s_.get("ok")]}
+        if self._last:
+            lin["last"] = self._last
         lin["laps"].append(lap)
         lin["open"] = None if res["lap_done"] else {"kind": kind, "wp_i": res["wp_i"]}
         save_state(st)
@@ -337,7 +350,9 @@ class Circuit:
                 p = (loc["x_cm"], loc["y_cm"])
                 near = (loc["x_px"], loc["y_px"])
                 last_fix = now
-                if loc.get("cam_heading") is not None:
+            on_blk = self.nav.over_block({"x_cm": p[0], "y_cm": p[1]}, near_cm=BLOCK_NEAR_CM)
+            if loc.get("ok"):
+                if loc.get("cam_heading") is not None and not on_blk:   # on a block both headings jump: keep the last
                     align = blend_align(align, loc["cam_heading"] + math.degrees(yaw))
                 if not loc.get("body_safe", True):
                     self._abort(f"left the safe floor at ({p[0]:.0f}, {p[1]:.0f})")
@@ -349,6 +364,7 @@ class Circuit:
                 self._abort(f"the camera has not found the robot for {LOST_S:.0f} s")
                 return {"lap_done": False, "why": "lost", "wp_i": wp_i, "legs": legs, "t_s": round(now - t0, 1)}
             h = cam_heading_from_yaw(align, yaw)
+            self._last = {"p": [round(p[0], 1), round(p[1], 1)], "h": round(h, 1)}
             self.rec(t=round(now - t0, 1), p=[round(p[0], 1), round(p[1], 1)], h=round(h, 1), fix=bool(loc.get("ok")),
                      mode=mode, wp=wp_i, align=round(align, 1), twist=round(lin["twist_deg"], 1), q=nav.get("charge_As"),
                      ld=nav.get("landings"))
@@ -425,7 +441,11 @@ class Circuit:
                 return {"lap_done": False, "why": "stuck", "wp_i": wp_i, "legs": legs, "t_s": round(now - t0, 1)}
             aim = bearing(p, look_ahead(p, a_pt, b))
             if loc.get("ok") and (last_aim_h is None or (now - last_aim_t >= AIM_EVERY_S and abs(wrap(aim - last_aim_h)) > AIM_MIN_DEG)):
-                if abs(wrap(aim - h)) > TURN_AT_DEG + 15.0:   # far off its line (a slide at a block): turn in place first
+                if on_blk:                                     # on a block: steer, never turn in place; bounded about
+                    leg_dir = bearing(a_pt, b)                 # the leg's own direction, not the heading estimate
+                    aim = wrap(leg_dir + max(-BLOCK_STEER_DEG, min(BLOCK_STEER_DEG, wrap(aim - leg_dir))))   # (that ratcheted 90 deg)
+                    self._aim(align, aim, ref, "walk-block")
+                elif abs(wrap(aim - h)) > TURN_AT_DEG + 15.0:   # far off its line (a slide at a block): turn in place first
                     turn_q = turn_steps(h, aim, lin["twist_deg"])
                     mode, turn_since, turn_ok_since, rechecks = "turn", now, None, 0
                     self.mode(TURN, "turn")
@@ -454,6 +474,8 @@ class Circuit:
 # safe floor, stuck, a turn that never arrived, tilt, current, a HAT reset, a stop from outside, the operator -- ends the
 # run of laps and waits for a person.
 RESUMABLE = ("lease", "link lost", "deadline")
+STUCK_RETRIES = 2            # a leg that made no progress is tried again this many times (a new bout re-poses the body and
+                             # restarts the stepper's moment-to-moment state, the brain carried), then the run waits (operator)
 
 
 def resumable(r: dict, mission_alive: bool) -> bool:
@@ -490,6 +512,7 @@ def supervise(ask, mission_port: int, query_port: int, laps: int, lineage: str, 
         return False
 
     done = bouts = 0
+    stuck_at, stuck_n = None, 0
     while done < laps and bouts < max_bouts:
         if STOP_FLAG.exists():
             STOP_FLAG.unlink(missing_ok=True)
@@ -505,6 +528,16 @@ def supervise(ask, mission_port: int, query_port: int, laps: int, lineage: str, 
             continue
         if r.get("why") == "operator stop":
             return {"ok": True, "laps": done, "bouts": bouts, "why": "operator stop"}
+        if r.get("why") == "stuck":
+            st = load_state()["lineages"][lineage]
+            at = (r["kind"], (st.get("open") or {}).get("wp_i"))
+            stuck_n = stuck_n + 1 if at == stuck_at else 1
+            stuck_at = at
+            if stuck_n <= STUCK_RETRIES:
+                out(f"circuit: stuck on lap {at[0]} leg {(at[1] or 0) + 1}; trying it again ({stuck_n} of {STUCK_RETRIES})")
+                sleep(5.0)
+                continue
+            return {"ok": False, "laps": done, "bouts": bouts, "why": f"stuck on lap {at[0]} leg {(at[1] or 0) + 1} after {STUCK_RETRIES} retries"}
         if resumable(r, alive()):
             out(f"circuit: resuming lap {r['kind']} (the bout ended: {r.get('exp_why') or 'link gone'})")
             sleep(5.0)

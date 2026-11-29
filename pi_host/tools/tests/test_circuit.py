@@ -228,3 +228,31 @@ def test_supervise_resumes_after_a_lease_and_a_dropped_link_then_stops_on_a_real
     r = C.supervise(c.ask_fn, 0, 1, laps=1, lineage="sv", tempo=1.5, max_bouts=8, start_mission=start_mission,
                     out=lines.append, sleep=c.sleep, clock=c.clock, circuit=c)
     assert not r["ok"] and r["bouts"] == 1 and "stopped from outside" in r["why"]
+
+
+def test_on_a_block_the_driver_steers_and_never_turns_in_place(rig):
+    """Lap B, 2026-11-29: a realign turn on block 2 swung 100 deg and timed out. A block across the crossing and a body
+    that slides hard to its left: wherever the robot is over the block, no turn in place begins."""
+    c, w, lines = rig
+    c.c["obstacles_px"] = [[[700, 400], [960, 400], [960, 520], [700, 520]]]    # x 20..46, y 10..22 cm
+    w.slide = 0.45
+    r = c.run_lap("t5")
+    rows = [json.loads(l) for l in c.log_path.read_text().splitlines()]
+    last_p = None
+    for x in rows:
+        if "p" in x and x.get("ev") is None:
+            last_p = x["p"]
+        if x.get("ev") in ("turn", "realign") and last_p is not None:
+            assert not (16 <= last_p[0] <= 50 and 6 <= last_p[1] <= 26), (x, last_p)
+    assert any(x.get("tag") == "walk-block" for x in rows if x.get("ev") == "aim")
+
+
+def test_supervise_retries_a_stuck_leg_twice_then_waits(rig, monkeypatch):
+    """Operator, 2026-11-29: resume a stuck leg up to twice; the third time on the same leg, stop for a person."""
+    c, w, lines = rig
+    monkeypatch.setattr(C, "STUCK_S", 20.0)
+    w.v = 0.0                                   # the body steps in place: every bout gets stuck on leg 1
+    r = C.supervise(c.ask_fn, 0, 1, laps=1, lineage="st", tempo=1.5, max_bouts=8, start_mission=lambda: None,
+                    out=lines.append, sleep=c.sleep, clock=c.clock, circuit=c)
+    assert not r["ok"] and r["bouts"] == 3 and "after 2 retries" in r["why"], (r, lines[-6:])
+    assert sum("trying it again" in l for l in lines) == 2
