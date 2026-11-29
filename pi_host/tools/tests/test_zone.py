@@ -58,7 +58,8 @@ def test_find_device(monkeypatch):
 
 def test_ring_keep_rate_record_near_and_clip(tmp_path):
     src = Src()
-    z = ZoneCam("fake", tmp_path, to_pi=lambda rt: rt - 1000.0, fps=20.0, keep_hz=2.0, opener=opener_for(src))
+    z = ZoneCam("fake", tmp_path, to_pi=lambda rt: rt - 1000.0, fps=20.0, keep_hz=2.0, opener=opener_for(src),
+                record_hz=10.0)
     z.start()
     try:
         time.sleep(1.6)
@@ -66,20 +67,23 @@ def test_ring_keep_rate_record_near_and_clip(tmp_path):
         assert st["opened"] and st["frames"] >= 20 and st["age_s"] < 0.5
         assert 2 <= st["written"] <= 5                       # 2 Hz on disk outside a record window
         t_rec = now_ms()
-        z.record(1.0, back_s=0.5)                             # every ring frame from 0.5 s back, and 1 s ahead
+        z.record(1.0, back_s=0.5)                             # 10 Hz from 0.5 s back, and 1 s ahead (not every 20 fps frame)
         time.sleep(1.2)
         w = z.status()["written"]
-        assert w >= st["written"] + 20
+        assert st["written"] + 10 <= w <= st["written"] + 19
         n = z.near()
         assert n["ok"] and Path(n["path"]).exists() and n["age_s"] < 0.5
         at = t_rec - 1000.0                                   # on the Pi clock
         n2 = z.near(t_ms=at)
         assert n2["ok"] and abs(n2["t_ms"] - at) < 100.0
         c = z.clip(t_rec - 500.0, t_rec + 1000.0, tmp_path / "clip", clock="rt", label="e01")
-        assert c["ok"] and c["frames"] >= 20 and 12 <= c["fps_eff"] <= 25
+        assert c["ok"] and c["frames"] >= 10 and 7 <= c["fps_eff"] <= 13
         sheet = cv2.imread(c["sheet"])
         assert sheet.shape == (3 * 270, 4 * 480, 3) and len(c["sheet_times_s"]) == 12
-        assert Path(c["mp4"]).stat().st_size > 1000
+        assert Path(c["mp4"]).stat().st_size > 1000 and c["mp4_codec"] in ("h264", "mp4v")
+        v = cv2.VideoCapture(c["mp4"])
+        assert int(v.get(cv2.CAP_PROP_FRAME_COUNT)) >= c["frames"] - 1          # every kept frame is in the clip
+        v.release()
         idx = [json.loads(line) for line in (tmp_path / "zone_index.jsonl").read_text().splitlines()]
         assert len(idx) == z.status()["written"] and all(Path(r["path"]).exists() for r in idx)
     finally:
@@ -187,7 +191,25 @@ def test_card_carries_the_overhead_sheet_and_frames(tmp_path):
     finally:
         z.stop()
     card = json.loads((exp / "card.json").read_text())
-    assert card["zone"]["ok"] and card["zone"]["frames"] >= 30 and Path(card["zone"]["sheet"]).exists()
+    # a frame every 500 ms in the run's window (operator, 2026-11-29), not every 20 fps frame
+    assert card["zone"]["ok"] and 4 <= card["zone"]["frames"] <= 9 and Path(card["zone"]["sheet"]).exists()
+    assert card["zone"]["fps_eff"] is None or 1.5 <= card["zone"]["fps_eff"] <= 2.6
     assert {f["label"] for f in card["zone"]["frames_at"]} == {"start", "stop", "end"}
     text = md.read_text()
     assert "overhead webcam" in text and "sheet.jpg" in text
+
+
+def test_nothing_reaches_the_disk_outside_a_run_by_default(tmp_path):
+    src = Src()
+    z = ZoneCam("fake", tmp_path, fps=20.0, opener=opener_for(src))     # the defaults: frames only during runs
+    z.start()
+    try:
+        time.sleep(1.2)
+        assert z.status()["frames"] >= 15 and z.status()["written"] == 0
+        n = z.near()                                                     # a frame asked for is still written
+        assert n["ok"] and Path(n["path"]).exists() and z.status()["written"] == 1
+        z.record(1.0)
+        time.sleep(1.2)
+        assert 2 <= z.status()["written"] <= 5                           # 2 Hz inside the window
+    finally:
+        z.stop()

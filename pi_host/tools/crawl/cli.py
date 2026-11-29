@@ -35,6 +35,11 @@
     crawl reset turn DEG | leg CM        one step by hand (DEG clockwise from above = right; CM by the camera's scale)
     crawl reset stop                     the navigator stops after its current step (crawl exp abort ends the step now)
 
+  The circuit (2026-11-29; crawl/circuit.py): one carried brain walks laps round the blocks, one lap per experiment,
+  steered by live heading targets; laps alternate direction so the power lead untwists.
+    crawl circuit lap [--lineage NAME] [--kind A|B] [--tempo 1.5] [--dry]
+    crawl circuit status [--lineage NAME] | stop
+
 Times are the Pi's CLOCK_MONOTONIC in ms, the clock every event line shows (t=... s).
 """
 from __future__ import annotations
@@ -276,6 +281,9 @@ def main(argv: list) -> int:
         out = Path("~/xaq_robot_runs/zone_snaps").expanduser() / f"zone_{time.strftime('%Y%m%d_%H%M%S')}.jpg"
         print(json.dumps({"ok": True, "path": str(snapshot(dev, out)), "device": dev, "tap": False}, indent=1))
         return 0
+    if cmd == "circuit":
+        from .circuit import main as circuit_main
+        return circuit_main(rest)
     if cmd in ("locate", "look", "reset"):
         return nav_cmd(cmd, rest)
     if cmd == "mark":

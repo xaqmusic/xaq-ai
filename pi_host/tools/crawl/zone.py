@@ -5,9 +5,14 @@ harness's own safety checks, and nothing of it is sent to the robot.  Ground tru
 the brain may not have (CLAUDE.md §5.2).
 
     capture   the device at 1280x720 MJPG, a frame taken every 1/ZONE_FPS s     -> a ring of JPEGs in memory (ZONE_RING_S)
-    disk      zone/z_<rt>_<seq>.jpg at ZONE_KEEP_HZ always; every ring frame     -> zone_index.jsonl (rt, t_ms, seq, path)
-              while a record window is open (an experiment, or 3 s either side of a burst alert)
-    clip      the frames of a window as a contact sheet (one image an agent can read) and an mp4 (for the operator)
+    disk      zone/z_<rt>_<seq>.jpg at ZONE_RECORD_HZ while a record window is   -> zone_index.jsonl (rt, t_ms, seq, path)
+              open (an experiment, or 3 s either side of a burst alert), at ZONE_KEEP_HZ outside (0: none), and any
+              frame asked for (`zone`, the navigator's looks)
+    clip      the frames of a window as a contact sheet (one image an agent can read) and an H.264 mp4 in real time
+              (for the operator; imageio-ffmpeg's ffmpeg, else OpenCV's MPEG-4)
+
+A frame every 500 ms in a record window, not every frame (operator, 2026-11-29): a 10-minute lap at 15 fps was ~9 000
+JPEGs, and the tap's folder had reached 40 GB in two days.
 
 Clocks: `rt` is the laptop's epoch ms at the read; `t_ms` is that mapped onto the Pi's clock by the tap's offset (None
 before the tap has a state feed).  The webcam's own latency (~0.1 s) is not removed.
@@ -27,7 +32,9 @@ from pathlib import Path
 from typing import Callable, Optional
 
 ZONE_FPS = 15.0
-ZONE_KEEP_HZ = 1.0
+ZONE_KEEP_HZ = 0.0             # outside a record window: nothing on disk (operator, 2026-11-29; it was 1 Hz, ~5 GB a day)
+ZONE_RECORD_HZ = 2.0           # in a record window: a frame every 500 ms (operator, 2026-11-29; it was every frame)
+CLIP_CRF = 28                  # the clip's H.264 quality (lower = better and bigger)
 ZONE_RING_S = 120.0
 ZONE_DEAD_S = 2.0
 SIZE = (1280, 720)
@@ -74,12 +81,12 @@ def _cv2_opener(device: str):
 class ZoneCam:
     def __init__(self, device: str, out_dir: Path, to_pi: Callable[[float], Optional[float]] = lambda rt: None,
                  fps: float = ZONE_FPS, keep_hz: float = ZONE_KEEP_HZ, ring_s: float = ZONE_RING_S,
-                 opener: Optional[Callable] = None):
+                 opener: Optional[Callable] = None, record_hz: float = ZONE_RECORD_HZ):
         self.device = device
         self.dir = Path(out_dir) / "zone"
         self.dir.mkdir(parents=True, exist_ok=True)
         self.index = open(Path(out_dir) / "zone_index.jsonl", "a", buffering=1)
-        self.to_pi, self.fps, self.keep_hz, self.ring_s = to_pi, fps, keep_hz, ring_s
+        self.to_pi, self.fps, self.keep_hz, self.ring_s, self.record_hz = to_pi, fps, keep_hz, ring_s, record_hz
         self.opener = opener or _cv2_opener
         self.lk = threading.Lock()
         self.ring = deque()              # dicts: seq, rt, t_ms, jpg, path
@@ -162,9 +169,25 @@ class ZoneCam:
             while self.ring and rt - self.ring[0]["rt"] > self.ring_s * 1000.0:
                 self.ring.popleft()
             self.last_rt = rt
-            if rt <= self.record_until_rt or rt - self.kept_rt >= 1000.0 / self.keep_hz:
+            if rt - self.kept_rt >= self._period(rt):
                 self.kept_rt = rt
                 self._write(fr)
+
+    def _period(self, rt: float) -> float:
+        """The spacing kept on disk at rt (ms): ZONE_RECORD_HZ in a record window, ZONE_KEEP_HZ outside, less half a
+        capture period so a 15 fps stream lands on every 7th-8th frame rather than drifting to every 8th-9th."""
+        hz = self.record_hz if rt <= self.record_until_rt else self.keep_hz
+        return 1000.0 / hz - 0.5 * 1000.0 / self.fps if hz > 0 else float("inf")
+
+    def _thin_write(self, frames) -> None:
+        """Write the ring frames among `frames` (in time order) that keep the record spacing from the last kept."""
+        last = None
+        for fr in frames:
+            if fr["path"]:
+                last = fr["rt"]
+            elif last is None or fr["rt"] - last >= 1000.0 / self.record_hz - 0.5 * 1000.0 / self.fps:
+                self._write(fr)
+                last = fr["rt"]
 
     def _write(self, fr: dict):
         if fr["path"]:
@@ -178,23 +201,19 @@ class ZoneCam:
 
     # ---- windows ------------------------------------------------------------------------------------------------
     def record(self, seconds: float, back_s: float = 0.0) -> dict:
-        """Keep every frame from back_s ago (what the ring still has) until seconds from now."""
+        """Keep a frame every 1/record_hz s from back_s ago (what the ring still has) until seconds from now."""
         rt = now_ms()
         with self.lk:
             self.record_until_rt = max(self.record_until_rt, rt + 1000.0 * seconds)
-            for fr in self.ring:
-                if fr["rt"] >= rt - 1000.0 * back_s:
-                    self._write(fr)
-            return {"ok": True, "until_rt": self.record_until_rt}
+            self._thin_write([fr for fr in self.ring if fr["rt"] >= rt - 1000.0 * back_s])
+            return {"ok": True, "until_rt": self.record_until_rt, "hz": self.record_hz}
 
     def _frames(self, t0: float, t1: float, clock: str) -> list:
-        """Every frame in [t0, t1] on `clock` ('t_ms' Pi or 'rt' laptop), on disk, writing ring frames as needed."""
+        """The frames in [t0, t1] on `clock` ('t_ms' Pi or 'rt' laptop) on disk, writing ring frames at the record
+        spacing where the window has none."""
         key = 1 if clock == "t_ms" else 0
         with self.lk:
-            for fr in self.ring:
-                v = fr[clock]
-                if v is not None and t0 <= v <= t1:
-                    self._write(fr)
+            self._thin_write([fr for fr in self.ring if fr[clock] is not None and t0 <= fr[clock] <= t1])
             got = {w[2]: w for w in self.written if w[key] is not None and t0 <= w[key] <= t1}
         return [got[k] for k in sorted(got)]
 
@@ -261,7 +280,9 @@ class ZoneCam:
         rep["sheet"] = str(sp)
         rep["sheet_times_s"] = [round(((w[key] - t0) if w[key] is not None else (w[0] - frames[0][0])) / 1000.0, 2)
                                 for w in pick]
-        if mp4:
+        if mp4 and (vp := self._mp4_ffmpeg(frames, out_dir)) is not None:
+            rep["mp4"], rep["mp4_codec"] = str(vp), "h264"
+        elif mp4:
             first = cv2.imread(frames[0][3])
             if first is not None:
                 h, wd = first.shape[:2]
@@ -274,8 +295,38 @@ class ZoneCam:
                         if img is not None and img.shape[:2] == (h, wd):
                             vw.write(img)
                     vw.release()
-                    rep["mp4"] = str(vp)
+                    rep["mp4"], rep["mp4_codec"] = str(vp), "mp4v"
         return rep
+
+    @staticmethod
+    def _mp4_ffmpeg(frames: list, out_dir: Path) -> Optional[Path]:
+        """The frames concatenated into an H.264 clip.mp4 in real time (each frame shown until the next was taken), or
+        None when no ffmpeg is at hand or it fails (the caller falls back to OpenCV)."""
+        import subprocess
+        try:
+            import imageio_ffmpeg
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+        except Exception:
+            return None
+        lst = out_dir / "clip_frames.txt"
+        vp = out_dir / "clip.mp4"
+        try:
+            with open(lst, "w") as f:
+                for k, w in enumerate(frames):
+                    f.write(f"file '{Path(w[3]).resolve()}'\n")
+                    if k + 1 < len(frames):
+                        f.write(f"duration {max(0.02, (frames[k + 1][0] - w[0]) / 1000.0):.3f}\n")
+                f.write(f"file '{Path(frames[-1][3]).resolve()}'\n")   # the concat demuxer drops the last duration
+            r = subprocess.run([exe, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", str(lst),
+                                "-vsync", "vfr", "-c:v", "libx264", "-preset", "medium", "-crf", str(CLIP_CRF),
+                                "-pix_fmt", "yuv420p", "-movflags", "+faststart", str(vp)],
+                               capture_output=True, text=True, timeout=600)
+            ok = r.returncode == 0 and vp.exists() and vp.stat().st_size > 0
+        except Exception:
+            ok = False
+        finally:
+            lst.unlink(missing_ok=True)
+        return vp if ok else None
 
     def status(self) -> dict:
         rt = now_ms()

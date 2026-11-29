@@ -92,7 +92,7 @@ def test_spec_caps_and_defaults():
     assert ["pose_sequencer", "engage_min_tick", 0.0] in sp["params"]
     for k, v in (("engage_stance", 1.0), ("engage_ramp_ticks", 1.0), ("engage_min_contacts", 0.0)):
         assert ["pose_sequencer", k, v] in sp["params"]
-    for bad in ({"config": "x.json", "duration_s": 201}, {"config": "x.json", "hypothesis": "h"},
+    for bad in ({"config": "x.json", "duration_s": 601}, {"config": "x.json", "hypothesis": "h"},
                 {"config": "x.json", "schedule": [[5, "pose_sequencer", "engage", 0]]},
                 {"config": "x.json", "params": [["pose_sequencer", "engage", 0.0]]}, {"config": "x"}):
         with pytest.raises(SpecError):
@@ -375,3 +375,31 @@ def test_interval_saves_during_a_carried_run(tmp_path, monkeypatch):
     assert drive(s, lambda: ended(events) is not None)
     whys = [m["why"] for _, m, _ in robot.saves]
     assert whys.count("interval") >= 2 and whys[-1] == "end"
+
+
+def test_live_params_steer_a_running_stepper_and_nav_reports_flow(tmp_path, monkeypatch):
+    """The circuit driver (2026-11-29): one long run steered by live parameters, not a new brain per leg."""
+    robot, s, events, c = session(tmp_path, monkeypatch)
+    s.handle({"op": "param", "module": "pose_sequencer", "key": "heading_offset", "value": 0.5})
+    assert events[-1]["ev"] == "error" and "only during a run" in events[-1]["error"]   # between runs: refused
+    robot.odom = [0.1, 0.0]
+    robot.heading = [0.0, 0.2, 0.0]
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 30.0}})
+    assert drive(s, lambda: s.state == "running")
+    s.handle({"op": "param", "module": "pose_sequencer", "key": "heading_offset", "value": 0.5, "tag": "wp1"})
+    s.handle({"op": "param", "module": "pose_sequencer", "key": "engage", "value": 0.0})
+    s.handle({"op": "param", "module": "pose_sequencer", "key": "advance_m", "value": float("nan")})
+    assert drive(s, lambda: any(e["ev"] == "param" for e in events), t=3.0)
+    p = next(e for e in events if e["ev"] == "param")
+    assert p["ok"] is True and p["key"] == "heading_offset" and p["value"] == 0.5 and p["tag"] == "wp1"
+    assert "brain set_param pose_sequencer.heading_offset=0.5" in robot.calls
+    assert "brain set_param pose_sequencer.engage=0.0" not in robot.calls      # the legs are never handed over live
+    errs = [e["error"] for e in events if e["ev"] == "error"]
+    assert any("hand the legs over" in x for x in errs) and any("finite" in x for x in errs)
+    assert drive(s, lambda: len([e for e in events if e["ev"] == "nav"]) >= 3, t=3.0)
+    nv = [e for e in events if e["ev"] == "nav"][-1]
+    assert nv["odom"] == [0.1, 0.0] and nv["heading"] == [0.0, 0.2, 0.0] and nv["charge_As"] > 0.0
+    s.handle({"op": "abort", "why": "bout done"})
+    assert drive(s, lambda: ended(events) is not None, t=4.0)
+    e = ended(events)
+    assert e["live"][0][1:] == ["pose_sequencer", "heading_offset", 0.5, True] and e["charge_As"] > 0.0

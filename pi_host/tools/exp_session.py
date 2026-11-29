@@ -11,12 +11,15 @@ experiments one at a time, each with a fresh brain, and stows (bench mode, rescu
             {"op": "stand"}                         between experiments: recall the start pose (guarded)
             {"op": "stow"}                          end the session: bench mode, rescue pose, the service back; exits
             {"op": "mark", "text": "..."}           a label in benchd's record
+            {"op": "param", "module": m, "key": k, "value": v, "tag": t}
+                                                    during a run: set one brain parameter now (the circuit driver's
+                                                    steering, 2026-11-29); answered by a "param" event
             {"op": "status"}
-    stdout  {"ev": "hello" | "state" | "log" | "exp_begin" | "running" | "exp_end" | "status" | "error" | "bye", ...}
+    stdout  {"ev": "hello" | "state" | "log" | "exp_begin" | "running" | "nav" | "param" | "exp_end" | "status" | "error" | "bye", ...}
 
 THE ENVELOPE HELD HERE, whatever the laptop does (until benchd carries it, plan §10.2):
 
-- each run is capped at the robot's own limit (200 s since 2026-11-26, 120 from 2026-11-24, or less in pi_host/calib/mission.json), checked here again;
+- each run is capped at the robot's own limit (600 s since 2026-11-29, 200 from 2026-11-26, 120 from 2026-11-24, or less in pi_host/calib/mission.json), checked here again;
 - the lease: during a run, no stdin line for LEASE_S freezes the robot and ends the run;
 - the ssh link gone (stdin closed, SIGHUP/SIGTERM): the run ends, then the session stows;
 - a stepper run whose stepper does not take the legs within ENGAGE_TAKE_S of resume is frozen (engage_timeout: the
@@ -48,11 +51,12 @@ from typing import Callable, Optional
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import dash_run  # noqa: E402
-from crawl.spec import ROBOT_MAX_S, SpecError, normalise  # noqa: E402
+from crawl.spec import ROBOT_MAX_S, STEPPER_ID, SpecError, normalise  # noqa: E402
 
 LEASE_S = 1.0
 MOVE_I_GUARD_A = 1.0          # a stand recall is frozen when the bus current rises this much over its start ...
 MOVE_I_GUARD_N = 3            # ... for this many 0.1 s polls (PROTOCOL.md: a pose move can catch a leg on its cause)
+NAV_S = 0.5                   # a stepper run reports where its odometry and heading are this often (the circuit driver steers on it)
 ENGAGE_TAKE_S = 4.0           # the stepper must reach full engage this soon after resume (model ~0.4 s + its 1 s ramp)
 MISSION_CFG = dash_run.REPO / "pi_host/calib/mission.json"
 FOLD_POSE = "rescue"               # the open passes through it: it loads no leg (operator, 2026-11-24)
@@ -95,6 +99,8 @@ class Session:
         self._we_stop = False
         self.opened = False            # the start pose landed and benchd is in dev: the robot is ours until stowed
         self.last_exp: Optional[dict] = None
+        self.live_q: list = []         # parameters asked for during the run, applied by the run's own loop (_watch)
+        self.live_lock = threading.Lock()
 
     # ---- output -------------------------------------------------------------------------------------------------
     def emit(self, ev: str, **kw) -> None:
@@ -128,6 +134,25 @@ class Session:
         if op == "abort":
             if self.state in ("opening", "running"):
                 self.abort_why = self.abort_why or str(msg.get("why") or "abort")
+            return
+        if op == "param":
+            # A parameter on the running brain (2026-11-29): the circuit driver steers one long run by the stepper's
+            # heading target and advance instead of a new experiment (and a new brain) per leg.  The run's own loop
+            # applies it, so the brain is asked from one thread only; the legs are never handed over this way.
+            mod, key = msg.get("module"), msg.get("key")
+            try:
+                val = float(msg.get("value"))
+            except (TypeError, ValueError):
+                val = float("nan")
+            if self.state != "running":
+                self.emit("error", op=op, error=f"param only during a run (state {self.state})")
+            elif not (isinstance(mod, str) and isinstance(key, str)) or not math.isfinite(val):
+                self.emit("error", op=op, error="param: module, key and a finite value")
+            elif mod == STEPPER_ID and key in ("engage", "engage_follow"):
+                self.emit("error", op=op, error="param may not hand the legs over")
+            else:
+                with self.live_lock:
+                    self.live_q.append((mod, key, val, msg.get("tag")))
             return
         if self.busy():
             self.emit("error", op=op, error=f"busy ({self.state})")
@@ -411,6 +436,8 @@ class Session:
         if not r or not r.get("ok"):
             self._finish(exp, f"resume refused: {(r or {}).get('error', 'no reply')}", host, feed, bdiag, moved=False)
             return
+        with self.live_lock:
+            self.live_q = []
         t_res = self.io.now()
         exp["t_resume_ms"] = round(t_res * 1000.0, 1)
         self.set_state("running")
@@ -485,6 +512,8 @@ class Session:
         near_since = None
         odom0 = None
         cos_tilt = math.cos(math.radians(spec["tilt_deg"]))
+        charge, i_last, i_t = 0.0, None, None       # the bus charge drawn since resume (A s), from benchd's INA readings
+        next_nav = t_res
         while True:
             now = self.io.now()
             t = now - t_res
@@ -498,6 +527,14 @@ class Session:
                 ok = bool(r and r.get("status") == "ok")
                 exp["schedule"].append([round(t, 2), mod, key, val, ok])
                 self.log(f"t={t:.1f}s schedule {mod}.{key}={val} {'ok' if ok else 'REFUSED'}")
+            with self.live_lock:
+                live, self.live_q = self.live_q, []
+            for mod, key, val, tag in live:
+                r = self.io.brain_call("set_param", id=mod, key=key, value=val)
+                ok = bool(r and r.get("status") == "ok")
+                exp.setdefault("live", []).append([round(t, 2), mod, key, val, ok])
+                self.emit("param", t=round(t, 2), module=mod, key=key, value=val, ok=ok, tag=tag,
+                          error=None if ok else (r or {}).get("message", "no reply"))
             if host.poll() is not None:
                 return f"brain exited ({host.returncode})"
             if exp.get("brain", {}).get("mode") == "carry" and spec["save_every_s"] and now >= exp["brain"]["next_save"]:
@@ -520,6 +557,11 @@ class Session:
                 if up[1] < cos_tilt:
                     return f"tilt {math.degrees(math.acos(max(-1.0, min(1.0, up[1])))):.0f} deg"
                 i = (st.get("ina") or {}).get("i_a")
+                if isinstance(i, (int, float)):
+                    if i_t is not None:
+                        charge += i * (now - i_t)
+                    i_last, i_t = i, now
+                    exp["charge_As"] = round(charge, 2)
                 if isinstance(i, (int, float)) and i > spec["i_stop_a"]:
                     i_over_since = now if i_over_since is None else i_over_since
                     if now - i_over_since >= spec["i_stop_s"]:
@@ -550,6 +592,11 @@ class Session:
                             return f"arrived: heading within {abs(err):.1f} deg of the target for {until['hold_s']:g} s"
                     else:
                         near_since = None
+                if now >= next_nav:
+                    next_nav = now + NAV_S
+                    num = lambda v, n: [round(float(x), 4) for x in v[:n]] if isinstance(v, list) and len(v) >= n and all(isinstance(x, (int, float)) for x in v[:n]) else None
+                    self.emit("nav", t=round(t, 2), odom=num(od, 2), heading=num(hd, 3), engage=eng, phase=dg.get("phase"),
+                              landings=dg.get("landings"), i_a=i_last, charge_As=round(charge, 2))
                 if isinstance(eng, (int, float)):
                     exp["engage_readback"] = eng
                     if not eng_taken:

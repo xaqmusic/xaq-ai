@@ -82,7 +82,7 @@ class Mission:
         stamp = time.strftime("%Y%m%d_%H%M%S")
         self.dir = Path(out_root).expanduser() / (f"mission_{stamp}" + (f"_{label}" if label else ""))
         self.dir.mkdir(parents=True, exist_ok=False)
-        self.cmd = remote_cmd or ["ssh", "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=3",
+        self.cmd = remote_cmd or ["ssh", "-o", "ServerAliveInterval=2", "-o", "ServerAliveCountMax=8",   # 16 s: the tap (15 s) survived days where 6 s dropped thrice in an afternoon (2026-11-28); in a run the robot-side lease (1 s) still freezes it
                                   "-o", "BatchMode=yes", host, REMOTE_CMD]
         self.lk = threading.Lock()
         self.run_flag = threading.Event()
@@ -156,6 +156,15 @@ class Mission:
             elif ev == "running" and self.cur:
                 self.cur["running"] = True
                 self.cur["t_resume_ms"] = d.get("t_resume_ms")
+            elif ev in ("nav", "param") and self.cur:
+                # the run's own reports (exp_session NAV_S) and the answers to live parameters: kept beside the record,
+                # the latest of each in the status for the circuit driver
+                self.cur[ev] = d
+                try:
+                    with open(Path(self.cur["dir"]) / "nav.jsonl", "a") as f:
+                        f.write(json.dumps({"rt": round(time.time(), 3), **d}) + "\n")
+                except OSError:
+                    pass
             elif ev == "exp_end" and self.cur:
                 self._close_exp(d)
             elif ev == "bye":
@@ -262,7 +271,7 @@ class Mission:
         cur = self.cur
         return {"ok": True, "dir": str(self.dir), "robot": self.robot_state, "robot_alive": self.robot_alive,
                 "last_error": self.last_error,
-                "current": None if cur is None else {k: cur.get(k) for k in ("id", "running", "t_resume_ms", "abort_sent", "dir")},
+                "current": None if cur is None else {k: cur.get(k) for k in ("id", "running", "t_resume_ms", "abort_sent", "dir", "nav", "param")},
                 "done": [{k: c.get(k) for k in ("id", "card", "card_error")} | {"why": c["end"].get("why"), "end": c["end"].get("end")}
                          for c in self.done]}
 
@@ -274,6 +283,11 @@ class Mission:
             return self.run_exp(req.get("spec"), req.get("hypothesis"))
         if verb == "abort":
             return {"ok": self.send({"op": "abort", "why": str(req.get("why") or "experimenter")})}
+        if verb == "param":
+            if self.cur is None or not self.cur.get("running"):
+                return {"ok": False, "error": "no experiment running"}
+            return {"ok": self.send({"op": "param", "module": req.get("module"), "key": req.get("key"),
+                                     "value": req.get("value"), "tag": req.get("tag")})}
         if verb in ("stand", "stow"):
             return {"ok": self.send({"op": verb})}
         if verb == "mark":
