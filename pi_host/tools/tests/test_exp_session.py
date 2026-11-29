@@ -27,8 +27,13 @@ class Robot(FakeRobot):
         self.recall_i = None            # a current to report while a recall moves (the move guard's test)
         self.heading = None             # the stepper's [target offset, yaw, reference] once a turn target is set
         self.odom = None                # the stepper's [x, y] odometry
+        self.i_after = {}               # pose name -> the current the body holds once that pose is recalled
 
     def handle(self, sock, verb, kw):
+        if verb == "pose.recall":
+            self.log(f"recall {kw.get('name')}")
+            if kw.get("name") in self.i_after:           # the current a pose leaves the body holding
+                self.i_a = self.i_after[kw["name"]]
         r = super().handle(sock, verb, kw)
         if verb == "status" and isinstance(r, dict):
             jam = self.recall_i is not None and self.mode == "dev" and r.get("pose_move_active")
@@ -403,3 +408,42 @@ def test_live_params_steer_a_running_stepper_and_nav_reports_flow(tmp_path, monk
     assert drive(s, lambda: ended(events) is not None, t=4.0)
     e = ended(events)
     assert e["live"][0][1:] == ["pose_sequencer", "heading_offset", 0.5, True] and e["charge_As"] > 0.0
+
+
+def _brownout_run(tmp_path, monkeypatch, i_frozen, i_after):
+    robot, s, events, c = session(tmp_path, monkeypatch)
+    robot.i_after = i_after
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 30.0}})
+    assert drive(s, lambda: s.state == "running")
+    robot.i_a = i_frozen
+    robot.hat_resets += 1                                       # a brownout: benchd counts a HAT reset
+    assert drive(s, lambda: ended(events) is not None, t=8.0)
+    return robot, s, events, c, ended(events)
+
+
+def test_a_brownout_holding_normal_current_stays_frozen(tmp_path, monkeypatch):
+    robot, s, events, c, e = _brownout_run(tmp_path, monkeypatch, 0.4, {})
+    assert e["why"] == "hat_reset" and e["end"] == "frozen" and e["brownout"]["action"] == "frozen"
+    assert not any(x.startswith("recall") for x in robot.calls[robot.calls.index("resume"):])   # nothing moved
+
+
+def test_a_brownout_holding_too_much_stands_and_stops_there_once_the_current_is_normal(tmp_path, monkeypatch):
+    robot, s, events, c, e = _brownout_run(tmp_path, monkeypatch, 0.9, {"stand": 0.4})
+    assert e["end"] == "stand" and e["brownout"]["action"] == "stand" and e["brownout"]["i_stand"] <= 0.6
+    tail = robot.calls[robot.calls.index("resume"):]
+    assert "recall stand" in tail and "recall rescue" not in tail and not s.needs_stand
+
+
+def test_a_brownout_still_drawing_after_the_stand_folds_to_rescue_and_the_next_run_stands_first(tmp_path, monkeypatch):
+    robot, s, events, c, e = _brownout_run(tmp_path, monkeypatch, 0.9, {"stand": 0.85, "rescue": 0.2})
+    assert e["end"] == "frozen" and e["brownout"]["action"] == "rescue" and s.needs_stand
+    tail = robot.calls[robot.calls.index("resume"):]
+    assert tail.index("recall stand") < tail.index("recall rescue")
+    events.clear()
+    robot.i_a = 0.3
+    robot.i_after = {}
+    n0 = len(robot.calls)
+    s.handle({"op": "run", "spec": {"config": c.file, "duration_s": 1.0}})
+    assert drive(s, lambda: ended(events) is not None, t=8.0)
+    nxt = robot.calls[n0:]
+    assert nxt.index("recall stand") < nxt.index("spawn") and not s.needs_stand

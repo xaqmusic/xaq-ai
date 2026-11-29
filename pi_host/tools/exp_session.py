@@ -27,6 +27,9 @@ THE ENVELOPE HELD HERE, whatever the laptop does (until benchd carries it, plan 
   run, 2026-11-24, on a 70 mm box with the toes in the air, never engaged and the rhythm swung the legs meanwhile);
   once it has them, letting go (engage below 0.99: a tilt hand-back, a selection) is frozen too (engage_drop);
 - tilt past the spec's limit, a bus current held past the spec's limit, a HAT reset, the brain exiting: frozen;
+- after a HAT reset (a brownout) the robot stays frozen unless it holds more than BROWNOUT_HOLD_A once the HAT answers:
+  then the stand, and if it still holds too much (or the stand's move guard trips), the rescue fold -- the next run
+  stands it up again first (operator, 2026-11-29);
 - a STOP from anyone else (the operator's SPACE or button, benchd itself) ends the run and does NOT move the robot;
 - `touch pi_host/log/crawl_end_run` on the robot ends the running experiment (the operator's file switch);
 - this process dying, however it dies, takes the brain with it (PR_SET_PDEATHSIG), and benchd in `dev` freezes the
@@ -56,6 +59,10 @@ from crawl.spec import ROBOT_MAX_S, STEPPER_ID, SpecError, normalise  # noqa: E4
 LEASE_S = 4.0                 # 1 -> 4 s by the operator, 2026-11-29: the Wi-Fi drops 1-3.4 s now and then (two circuit bouts ended
                               # on it); a gap does no harm, the robot-side guards (tilt, current, cap, benchd) stay as they were
 MOVE_I_GUARD_A = 1.0          # a stand recall is frozen when the bus current rises this much over its start ...
+BROWNOUT_HOLD_A = 0.6         # after a brownout's freeze: holding more than this (normal standing ~0.3-0.5 A) means a leg is
+                              # loaded where it should not be -- stand; still more after the stand: fold to rescue (operator,
+                              # 2026-11-29: a rear leg caught on block 3 while the body shifted forward browned the HAT out)
+BROWNOUT_HAT_WAIT_S = 15.0    # how long the HAT gets to answer again after the reset
 MOVE_I_GUARD_N = 3            # ... for this many 0.1 s polls (PROTOCOL.md: a pose move can catch a leg on its cause)
 NAV_S = 0.5                   # a stepper run reports where its odometry and heading are this often (the circuit driver steers on it)
 ENGAGE_TAKE_S = 4.0           # the stepper must reach full engage this soon after resume (model ~0.4 s + its 1 s ramp)
@@ -100,6 +107,7 @@ class Session:
         self._we_stop = False
         self.opened = False            # the start pose landed and benchd is in dev: the robot is ours until stowed
         self.last_exp: Optional[dict] = None
+        self.needs_stand = False       # the body was folded to rescue after a brownout: stand before the next run
         self.live_q: list = []         # parameters asked for during the run, applied by the run's own loop (_watch)
         self.live_lock = threading.Lock()
 
@@ -377,6 +385,13 @@ class Session:
                 if self.inacap:
                     self.io.bench.call("ina.capture", mode="off")
                 return
+        if self.needs_stand and not self.abort_why:
+            # folded to rescue by a brownout's recovery: the stepper must start from a standing body
+            self.log("the body was folded to rescue after a brownout: standing it up before the run")
+            if not self._recall(self.pose):
+                self._finish(exp, "could not stand from the rescue fold", None, None, None, moved=False)
+                return
+            self.needs_stand = False
         if self.abort_why or not self._ensure_slew(cfg.slew_us):
             self._finish(exp, self.abort_why or "slew", None, None, None, moved=False)
             return
@@ -629,7 +644,9 @@ class Session:
             self._save_brain(exp, "end")
         self._kill_brain(host)
         landed = None
-        if moved and exp["spec"]["end"] == "stand" and not external and self.opened:
+        if why == "hat_reset" and self.opened:
+            landed, exp["brownout"] = self._brownout_recovery()
+        elif moved and exp["spec"]["end"] == "stand" and not external and self.opened:
             landed = self._recall(self.pose)
         if bdiag is not None:
             exp["diag_rows"] = bdiag.stop()
@@ -653,6 +670,50 @@ class Session:
             self.log("stopped from outside: the robot is left where it froze; `crawl stand` moves it to the start pose")
         self.set_state("open" if self.opened else "closed")
         self.emit("exp_end", **{k: v for k, v in exp.items() if k != "spec"})
+
+    def _current(self, seconds: float = 1.0) -> Optional[float]:
+        """The bus current's median over `seconds` of status polls (A), or None without readings."""
+        vals = []
+        t_end = self.io.now() + seconds
+        while True:
+            i = (self._status().get("ina") or {}).get("i_a")
+            if isinstance(i, (int, float)):
+                vals.append(float(i))
+            if self.io.now() >= t_end:
+                break
+            self.io.sleep(self.poll_s)
+        return sorted(vals)[len(vals) // 2] if vals else None
+
+    def _brownout_recovery(self) -> tuple:
+        """After a HAT reset's freeze (operator, 2026-11-29): stay frozen if the body holds a normal standing current; above
+        BROWNOUT_HOLD_A a leg is loaded where it should not be -- the stand; still above it, or the stand's move guard
+        tripped, the rescue fold. -> (landed in stand: True / False / None when left frozen, a record)"""
+        rec = {}
+        hat_ok = self._wait(lambda: not ((self._status().get("hat") or {}).get("outage")), BROWNOUT_HAT_WAIT_S,
+                            abortable=False)
+        rec["hat_back"] = bool(hat_ok)
+        if not hat_ok:
+            self.log("brownout: the HAT did not answer again; left frozen")
+            return None, rec
+        self.io.sleep(0.5)
+        i0 = rec["i_frozen"] = self._current(1.0)
+        if i0 is None or i0 <= BROWNOUT_HOLD_A:
+            self.log(f"brownout: holding {i0 if i0 is not None else '?'} A frozen (<= {BROWNOUT_HOLD_A} A): left frozen")
+            rec["action"] = "frozen"
+            return None, rec
+        self.log(f"brownout: holding {i0:.2f} A frozen (> {BROWNOUT_HOLD_A} A): recalling the stand")
+        ok = self._recall(self.pose)
+        i1 = rec["i_stand"] = self._current(1.0) if ok else None
+        if ok and i1 is not None and i1 <= BROWNOUT_HOLD_A:
+            self.log(f"brownout: standing, {i1:.2f} A")
+            rec["action"] = "stand"
+            return True, rec
+        self.log(f"brownout: {'the stand was frozen by its guard' if not ok else f'still {i1:.2f} A standing'}: folding to rescue")
+        self._recall(FOLD_POSE)
+        rec["i_rescue"] = self._current(1.0)
+        rec["action"] = "rescue"
+        self.needs_stand = True
+        return False, rec
 
     def _stand_only(self) -> None:
         self._freeze()
