@@ -2,6 +2,7 @@
 // triangle, StepExecutor and ScaffoldPlanner wired by hand -- no bus, no module.  The module's own behaviour on the golden traces is
 // the split's gate; these pin each component's contract.
 #include <gtest/gtest.h>
+#include <chrono>
 #include <cmath>
 #include "ogma/modules/stepper/LiftMargin.hpp"
 #include "ogma/modules/stepper/ShadowSense.hpp"
@@ -407,6 +408,50 @@ TEST(ScaffoldPlanner, Escape_InTheSupportDeadlockTheFreeLegLandsWhereAnotherRefu
     const StepIntent nx = on->pl.decide();
     ASSERT_EQ(nx.kind, StepIntent::Plan); EXPECT_EQ(nx.leg, freed);
     EXPECT_EQ(on->pl.escape_next_[0], 1); EXPECT_EQ(on->pl.escape_next_[2], 0);
+}
+
+TEST(ScaffoldPlanner, Explore_ARefusedLegOpensAnEpisode_TheFreeLegLandsWhereThePlannerPredictsItMostMargin_TriedOnce_PredictionChecked) {
+    // the escape's stance (block bench pad-release seed 6, inside its loop): the front-left is refused, the front-right steps
+    auto rig = [](double ex) {
+        auto r = std::make_unique<Rig>(); r->pl.plan_ = 1.0; r->pl.land_r_min_m_ = 0.07;
+        r->pl.explore_ = ex; r->pl.explore_after_ = 1; r->pl.explore_bored_ = 0.0;
+        const float T[4][3] = {{-0.072f, -0.089f, 0.095f}, {0.109f, -0.067f, 0.132f}, {-0.072f, -0.079f, -0.088f}, {0.102f, -0.099f, -0.028f}};
+        for (int i = 0; i < 4; ++i) r->ex.toe_tgt_[size_t(i)] = Vec3f(T[i][0], T[i][1], T[i][2]);
+        r->in.support_[3] = 0.004f; r->in.support_[2] = 0.003f;
+        r->pl.order_pos_ = 0;   // the wave's next leg is the front-left
+        return r;
+    };
+    auto after = [](Rig& r, const StepIntent& in) { auto t = r.ex.toe_tgt_; for (auto& q : t) { q.x -= float(in.sx); q.z -= float(in.sz); } t[size_t(in.leg)] = in.land; return t; };
+    const double cx = 0.004, cz = 0.003;
+    auto off = rig(0.0); const StepIntent io = off->pl.decide();
+    ASSERT_EQ(io.kind, StepIntent::Plan); ASSERT_EQ(io.leg, 1);
+    EXPECT_EQ(off->pl.ex_episodes_, 0); EXPECT_EQ(off->pl.ex_R_, -1);
+    const double m_before = off->pl.explore_margin(0, off->ex.toe_tgt_, cx, cz, 0.0);
+    const double m_off = off->pl.explore_margin(0, after(*off, io), cx, cz, 0.0);
+    auto on = rig(1.0);
+    const auto t0 = std::chrono::steady_clock::now(); const StepIntent ion = on->pl.decide(); const auto t1 = std::chrono::steady_clock::now();
+    { auto o2 = rig(0.0); const auto u0 = std::chrono::steady_clock::now(); o2->pl.decide(); const auto u1 = std::chrono::steady_clock::now();
+      std::printf("explore test: a decision with the hypothesis search %.2f ms, without %.2f ms\n", std::chrono::duration<double, std::milli>(t1 - t0).count(), std::chrono::duration<double, std::milli>(u1 - u0).count()); }
+    ASSERT_EQ(ion.kind, StepIntent::Plan);
+    EXPECT_EQ(on->pl.ex_episodes_, 1); EXPECT_EQ(on->pl.ex_R_, 0) << "the refused front-left opens the episode";
+    ASSERT_EQ(on->pl.ex_hyps_, 1) << "and the free leg's landing is a hypothesis";
+    EXPECT_NE(ion.leg, 0);
+    EXPECT_TRUE(on->pl.landing_ok(ion.leg, ion.land)) << "bounded by the ordinary landing checks";
+    const double m_hyp = on->pl.explore_margin(0, after(*on, ion), cx, cz, 0.0);
+    EXPECT_GT(m_hyp, m_off + 1e-3) << "the hypothesis predicts the refused leg more margin than the ordinary landing";
+    EXPECT_GT(m_hyp, m_before + 1e-3);
+    EXPECT_NEAR(on->pl.ex_pred_m_, m_hyp, 1e-9);
+    // the step done: the next decision checks the prediction against the margin the refused leg has now
+    const int key0 = on->pl.ex_tried_.at(0);
+    on->ex.toe_tgt_ = after(*on, ion);
+    const StepIntent nx = on->pl.decide();
+    ASSERT_EQ(nx.kind, StepIntent::Plan);
+    EXPECT_EQ(on->pl.ex_err_n_, 1);
+    EXPECT_NEAR(on->pl.ex_last_err_, 0.0, 1e-9) << "the world did as the geometry predicts here (a still body, the same centre of mass)";
+    if (on->pl.ex_R_ == 0) { ASSERT_EQ(on->pl.ex_tried_.size(), 2u); EXPECT_NE(on->pl.ex_tried_[1], key0) << "a tried hypothesis is not tried again"; }
+    else { EXPECT_EQ(nx.leg, 0); EXPECT_EQ(on->pl.ex_freed_, 1) << "or the refused leg is free and steps"; }
+    std::printf("explore test: before %.4f ordinary %.4f hypothesis %.4f (leg %d, two %lld); next leg %d, freed %lld\n", m_before, m_off, m_hyp, ion.leg,
+                (long long)on->pl.ex_two_, nx.leg, (long long)on->pl.ex_freed_);
 }
 
 TEST(ScaffoldPlanner, EscapeModel_TheEscapeDoesNotFreeALegTheModelVetoes_AndOffItStillDoes) {

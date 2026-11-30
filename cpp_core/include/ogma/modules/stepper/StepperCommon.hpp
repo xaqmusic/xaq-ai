@@ -43,6 +43,7 @@ struct StepperInputs {
     bool have_xz_ = false; bool have_y_ = false; bool have_contact_ = false; bool have_load_ = false; bool have_up_ = false;
     std::array<float, 12> gait_u_{};
     bool have_gait_ = false;
+    float bored_ = 0.0f; bool have_bored_ = false;   // StepSensitivity's flag (the planner's hypotheses gate on it when wired)
     bool patch_h(double fwd, double lat, double& h) const;                  // remembered ground height (gravity frame) under a body-frame point
     bool patch_h(double fwd, double lat, double& h, double& sigma) const;   // ... with its uncertainty (m) from the cells' precisions
     bool patch_edge(double fwd, double lat, double& relief) const;          // the height relief (max - min) of the remembered cells around a point: a riser's edge

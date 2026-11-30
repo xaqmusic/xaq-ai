@@ -141,6 +141,23 @@ public:
     // and 7 of 14).  On: each candidate leg's margin in the lookahead carries escape_model x its model bias at the present pose, as
     // the search's own margin does for the leg it lifts.
     double escape_model_ = 0.0;
+    // ---- STAGE 1: HYPOTHESES FROM THE PLANNER'S OWN REFUSALS (2026-11-30; explore 0 = off, byte-identical) ----
+    // A leg refused for margin on explore_after consecutive decisions (and, when the step sensitivity is wired, while the
+    // steps change nothing) opens an episode for it (R). While it is open: R's own lift may use a body shift out to
+    // explore_shift_m (the ordinary search stops at plan_shift_m); and when R is refused again, the free leg's landing is not
+    // the ordinary one but a HYPOTHESIS: the landing of any liftable leg, from a grid out to explore_land_m, that the planner
+    // predicts gives R the most margin -- after that landing, or after the best second landing that would follow it. A
+    // hypothesis tried in this episode is not tried again; each one's prediction is checked against R's margin at the next
+    // decision (the error is booked). The episode closes when R is liftable. Every landing passes landing_ok and every shift
+    // the feasibility checks, as the ordinary search's do: hypotheses are bounded by the same limits, not noise.
+    double explore_ = 0.0; int64_t explore_after_ = 4; double explore_shift_m_ = 0.06; double explore_land_m_ = 0.06; double explore_bored_ = 1.0;
+    std::array<int64_t, 4> refuse_run_{}; int ex_R_ = -1; std::vector<int> ex_tried_; bool ex_check_ = false; double ex_pred_m_ = 0.0;
+    int64_t ex_ep_hyps_ = 0; double ex_last_err_ = 0.0;
+    mutable int ext_shift_leg_ = -1;   // the leg whose shift search reaches explore_shift_m on this decision
+    int64_t ex_episodes_ = 0, ex_hyps_ = 0, ex_two_ = 0, ex_none_ = 0, ex_freed_ = 0, ex_freed_shift_ = 0, ex_err_n_ = 0; double ex_err_sum_ = 0.0;
+    struct ExHyp { int leg = -1; Vec3f land{}; double sx = 0.0, sz = 0.0, value = -1e9, value1 = -1e9; bool two = false; int key = 0; std::array<Vec3f, 4> landed{}; };
+    double explore_margin(int leg, const std::array<Vec3f, 4>& toes, double cx, double cz, double bias) const;   // R's best margin over the wide shifts, counting nothing
+    bool explore_search(int R, double cx, double cz, double need, ExHyp& h);
     std::array<int64_t, 2> next_lift_{};
     // THE PLAN DRIFT (2026-11-14, an instrument, always on, decides nothing): each decision's prediction for the next leg -- its lift
     // margin over the toes the plan expects (the others moved by the planned shift, the stepping toe at its planned landing) and the

@@ -72,7 +72,7 @@ END_FILE = dash_run.LOG_DIR / "crawl_end_run"
 # The loop modules the brain_diag recorder polls: the dash run's list (dash_run.RunController._prepare).
 DIAG_TYPES = ("ProxMemory", "TofAvoidLoop", "BearingToIntent", "StuckSense", "StuckEscape", "LoadPhaseGait",
               "MotorEPMv2", "PoseSequencer", "TerrainMemory", "TouchMemory", "SupportModel", "WalkerOutage",
-              "WalkerSelect", "WalkerCompetence")
+              "WalkerSelect", "WalkerCompetence", "StepSensitivity")   # StepSensitivity 2026-11-29
 
 
 def robot_max_s() -> float:

@@ -148,7 +148,9 @@ double ScaffoldPlanner::model_bias(int leg, double cx, double cz) {
 double ScaffoldPlanner::best_margin_over_shifts(int leg, const std::array<Vec3f, 4>& toes, double cx, double cz, double& sx, double& sz, bool forward_first, double bias) const {
     double best = -1e9, best_key = -1e9; sx = 0.0; sz = 0.0;
     const double need = floor_.min_for(leg) + floor_.margin_extra_m_;
-    const int nl = int(std::floor(plan_shift_m_ / plan_cell_m_ + 1e-9)), nf = int(std::floor(plan_shift_fwd_m_ / plan_cell_m_ + 1e-9));
+    const bool wide = leg == ext_shift_leg_;   // stage 1: the episode's refused leg searches the wide shifts (never when explore is off)
+    const double ls = wide ? std::max(plan_shift_m_, explore_shift_m_) : plan_shift_m_, fs = wide ? std::max(plan_shift_fwd_m_, explore_shift_m_) : plan_shift_fwd_m_;
+    const int nl = int(std::floor(ls / plan_cell_m_ + 1e-9)), nf = int(std::floor(fs / plan_cell_m_ + 1e-9));
     for (int ix = -nl; ix <= nl; ++ix) for (int iz = -nl; iz <= nf; ++iz) {
         const double tx = ix * plan_cell_m_, tz = iz * plan_cell_m_;
         if (!shift_feasible(leg, toes, tx, tz)) continue;
@@ -222,6 +224,16 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
     } else hold_set_ = false;
     protect_ = -1;
     const int esc_pending = escape_pending_; escape_pending_ = -1;
+    const bool exp_on = explore_ > 0.0;   // stage 1 (off: nothing below runs)
+    std::array<bool, 4> ex_ref{};
+    if (exp_on) {
+        ext_shift_leg_ = ex_R_;
+        if (ex_check_ && ex_R_ >= 0) {   // the last hypothesis's prediction against R's margin now
+            const double real = explore_margin(ex_R_, ex_.toe_tgt_, cx, cz, model_bias_raw(ex_R_, cx, cz));
+            ex_last_err_ = ex_pred_m_ - real; ex_err_sum_ += std::abs(ex_last_err_); ++ex_err_n_;
+        }
+        ex_check_ = false;
+    }
     check_drift(cx, cz, pred_leg_ >= 0 ? floor_.min_for(pred_leg_) + floor_.margin_extra_m_ : need);
     const int wleg0 = order_.empty() ? 0 : std::clamp(int(order_[size_t((order_pos_ + 1) % n_order)]), 0, 3);
     int urgent = -1;   // the overdue leg's queue jump: the planted leg with the least slack below ext_urgent_m
@@ -240,7 +252,8 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
         };
         double sx, sz; const double m_now = best_margin_over_shifts(c, ex_.toe_tgt_, cx, cz, sx, sz, true, model_bias(c, cx, cz));
         if (m_now < need && c == esc_pending) ++escape_next_[2];   // the leg the escape freed is refused after all
-        if (m_now < need) { ++skip_nomargin_[size_t(c)]; diagnose_block(c, cx, cz, need); skipped(); continue; }   // feasibility is the base floor's: a learned margin never takes a leg out of the rotation
+        if (m_now < need) { ++skip_nomargin_[size_t(c)]; diagnose_block(c, cx, cz, need); if (exp_on) ex_ref[size_t(c)] = true; skipped(); continue; }   // feasibility is the base floor's: a learned margin never takes a leg out of the rotation
+        if (exp_on) refuse_run_[size_t(c)] = 0;
         if (ex_.miss_reacquire_ > 0.0 && ex_.miss_count_[size_t(c)] >= 2 && k < n_order - 1) { ++miss_skips_; ++skip_miss_[size_t(c)]; continue; }   // let the others step first; the last candidate is never skipped
         // the leg the landing must leave liftable: the wave's own next leg (the one being skipped when c is a later leg --
         // the first form protected only the leg after c and marched two legs of one side forward while the other side's
@@ -312,6 +325,31 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
         if (leg_best > best_score) { best_score = leg_best; leg_out = c; land_out = leg_land; sx_out = sx; sz_out = sz; best_mnext = leg_mnext; best_nleg = nleg; best_landed = leg_landed; if (k == 0) { order_pos_ = pos; jumped_ = false; } }   // a later leg's step does not consume the wave's turn
         if (k == 0) break;   // the wave's own next leg is feasible: take it (the search ranks its landing and shift, not its turn)
     }
+    if (exp_on) {   // stage 1: the refusal streaks, the episode, and the hypothesis that replaces the free leg's landing
+        for (int i = 0; i < 4; ++i) if (ex_ref[size_t(i)]) ++refuse_run_[size_t(i)];
+        if (leg_out >= 0) refuse_run_[size_t(leg_out)] = 0;
+        if (ex_R_ >= 0 && refuse_run_[size_t(ex_R_)] == 0) {   // R is liftable again: the episode closes
+            ++ex_freed_; if (ex_ep_hyps_ == 0) ++ex_freed_shift_;
+            ex_R_ = -1; ex_tried_.clear(); ex_ep_hyps_ = 0;
+        }
+        if (ex_R_ < 0) {
+            int R = -1; int64_t run = explore_after_ - 1;
+            for (int i = 0; i < 4; ++i) if (refuse_run_[size_t(i)] > run) { run = refuse_run_[size_t(i)]; R = i; }
+            const bool gate = explore_bored_ <= 0.0 || !in_.have_bored_ || in_.bored_ >= 0.5f;
+            if (R >= 0 && gate) { ex_R_ = R; ++ex_episodes_; ex_tried_.clear(); ex_ep_hyps_ = 0; }
+        }
+        if (ex_R_ >= 0 && leg_out != ex_R_ && ex_ref[size_t(ex_R_)]) {
+            ext_shift_leg_ = ex_R_;
+            ExHyp hy;
+            if (explore_search(ex_R_, cx, cz, need, hy)) {
+                leg_out = hy.leg; land_out = hy.land; sx_out = hy.sx; sz_out = hy.sz; best_score = hy.value;
+                best_mnext = hy.value1; best_nleg = ex_R_; best_landed = hy.landed;
+                ++ex_hyps_; ++ex_ep_hyps_; if (hy.two) ++ex_two_;
+                ex_tried_.push_back(hy.key); ex_pred_m_ = hy.value1; ex_check_ = true;
+            } else { ++ex_none_; ex_tried_.clear(); }   // nothing untried improves R: the next decision ranks them afresh
+        }
+        ext_shift_leg_ = -1;
+    }
     if (protect_ >= 0) ++overdue_decisions_;
     if (leg_out >= 0 && inner_room_w_ > 0.0) { const double ro = inner_room(ex_.toe_tgt_, leg_out, sx_out, sz_out); ++inner_room_n_; inner_room_sum_ += ro; if (ro < inner_room_cap_m_) ++inner_room_tight_; }
     if (leg_out >= 0) ++next_lift_[best_mnext >= floor_.min_for(best_nleg) + floor_.margin_extra_m_ ? 0 : 1];
@@ -321,6 +359,76 @@ bool ScaffoldPlanner::plan_step(int& leg_out, Vec3f& land_out, double& sx_out, d
     protect_ = -1;
     score_out = best_score; last_plan_skips_ = int(plan_skips_ - skips0);
     return leg_out >= 0;
+}
+// stage 1: R's best margin over the wide shifts (explore_shift_m), counting nothing; feasibility tested only on a better cell
+double ScaffoldPlanner::explore_margin(int leg, const std::array<Vec3f, 4>& toes, double cx, double cz, double bias) const {
+    const double ls = std::max(plan_shift_m_, explore_shift_m_), fs = std::max(plan_shift_fwd_m_, explore_shift_m_);
+    const int nl = int(std::floor(ls / plan_cell_m_ + 1e-9)), nf = int(std::floor(fs / plan_cell_m_ + 1e-9));
+    double best = -1e9;
+    for (int ix = -nl; ix <= nl; ++ix) for (int iz = -nl; iz <= nf; ++iz) {
+        const double tx = ix * plan_cell_m_, tz = iz * plan_cell_m_;
+        std::array<std::array<double, 2>, 3> t3{}; int kk = 0;
+        for (int i = 0; i < 4; ++i) if (i != leg && kk < 3) { t3[size_t(kk)] = {double(toes[size_t(i)].x) - tx, double(toes[size_t(i)].z) - tz}; ++kk; }
+        double a, b; const double m = tri_margin(t3, cx, cz, a, b) + bias;
+        if (m <= best) continue;
+        int toe; if (shift_refusal(leg, toes, tx, tz, toe) != 0) continue;
+        best = m;
+    }
+    return best;
+}
+// stage 1: the hypothesis for R -- a liftable leg's landing that the planner predicts gives R the most margin, after it or
+// after the best second landing that would follow it; tried ones skipped; false when none improves on R's margin now
+bool ScaffoldPlanner::explore_search(int R, double cx, double cz, double need, ExHyp& h) {
+    const int64_t c1 = ext_rejects_, c2 = ext_lift_rejects_, c3 = overdue_rejects_;   // the lookahead moves no counter
+    const double biasR = model_bias_raw(R, cx, cz);
+    const double m0 = explore_margin(R, ex_.toe_tgt_, cx, cz, biasR);
+    const int n = std::max(1, int(std::floor(explore_land_m_ / plan_cell_m_ + 1e-9)));
+    struct C { double v1; int leg; Vec3f L; double sx, sz; std::array<Vec3f, 4> landed; int key; };
+    std::vector<C> cs;
+    auto grid = [&](int A, const std::array<Vec3f, 4>& base, int step, auto&& f) {   // the landings of A on the hypothesis grid
+        const Vec3f hip = kin_.hip1(A), h2 = kin_.hip2(A);
+        double hx = h2.x - hip.x, hz = h2.z - hip.z; const double hn = std::max(1e-6, std::hypot(hx, hz)); hx /= hn; hz /= hn;
+        const double lx = -hz, lz = hx;
+        for (int ia = -n; ia <= n; ia += step) for (int il = -n; il <= n; il += step) {
+            const double da = ia * plan_cell_m_, dl = il * plan_cell_m_;
+            const Vec3f L(float(ex_.neutral_[size_t(A)].x + hx * da + lx * dl), base[size_t(A)].y, float(ex_.neutral_[size_t(A)].z + hz * da + lz * dl));
+            if (!landing_ok(A, L)) continue;
+            f(L, (A * 100 + ia + 50) * 100 + il + 50);
+        }
+    };
+    for (int A = 0; A < 4; ++A) {
+        if (A == R) continue;
+        double sxA, szA; const double mA = best_margin_over_shifts(A, ex_.toe_tgt_, cx, cz, sxA, szA, true, model_bias_raw(A, cx, cz));
+        if (mA < need) continue;   // A must be liftable now, by the same floor as any lift
+        std::array<Vec3f, 4> after = ex_.toe_tgt_; for (auto& q : after) { q.x -= float(sxA); q.z -= float(szA); }
+        grid(A, after, 1, [&](const Vec3f& L, int key) {
+            if (std::find(ex_tried_.begin(), ex_tried_.end(), key) != ex_tried_.end()) return;
+            std::array<Vec3f, 4> landed = after; landed[size_t(A)] = L;
+            cs.push_back(C{explore_margin(R, landed, cx, cz, biasR), A, L, sxA, szA, landed, key});
+        });
+    }
+    if (cs.empty()) { ext_rejects_ = c1; ext_lift_rejects_ = c2; overdue_rejects_ = c3; return false; }
+    std::stable_sort(cs.begin(), cs.end(), [](const C& a, const C& b) { return a.v1 > b.v1; });
+    size_t bi = 0; double best = cs[0].v1; bool two = false;
+    if (best < need) {   // no single landing frees R: rank the best few by the best second landing after them (a coarser grid)
+        for (size_t i = 0; i < std::min<size_t>(4, cs.size()); ++i)
+            for (int B = 0; B < 4; ++B) {
+                if (B == R || B == cs[i].leg) continue;
+                double sxB, szB; const double mB = best_margin_over_shifts(B, cs[i].landed, cx, cz, sxB, szB, true, 0.0);
+                if (mB < need) continue;
+                std::array<Vec3f, 4> after2 = cs[i].landed; for (auto& q : after2) { q.x -= float(sxB); q.z -= float(szB); }
+                grid(B, after2, 2, [&](const Vec3f& L2, int) {
+                    std::array<Vec3f, 4> landed2 = after2; landed2[size_t(B)] = L2;
+                    const double v2 = explore_margin(R, landed2, cx, cz, biasR);
+                    if (v2 > best + 1e-9) { best = v2; bi = i; two = true; }
+                });
+            }
+    }
+    ext_rejects_ = c1; ext_lift_rejects_ = c2; overdue_rejects_ = c3;
+    if (best <= m0 + 1e-3) return false;   // no hypothesis predicts R any better off than now
+    const C& c = cs[bi];
+    h.leg = c.leg; h.land = c.L; h.sx = c.sx; h.sz = c.sz; h.value = best; h.value1 = c.v1; h.two = two; h.key = c.key; h.landed = c.landed;
+    return true;
 }
 bool ScaffoldPlanner::plan_relief(int stuck, double cx, double cz, int bearing, int& leg_out, Vec3f& land_out, double& margin_out) const {
     double best = -1e9; leg_out = -1;
@@ -360,6 +468,11 @@ void ScaffoldPlanner::save(nlohmann::json& keep, nlohmann::json& ep) const {
     SP_PUT(keep, escape_n_); SP_PUT(keep, escape_next_); SP_PUT(keep, next_lift_); SP_PUT(keep, drift_); SP_PUT(keep, drift_cause_);
     SP_PUT(keep, drift_mag_); SP_PUT(keep, drift_mag_all_); SP_PUT(keep, miss_skips_); SP_PUT(keep, plans_); SP_PUT(keep, plan_skips_);
     SP_PUT(keep, plan_none_); SP_PUT(keep, model_bias_n_); SP_PUT(keep, model_bias_sum_);
+    if (explore_ > 0.0) {   // stage 1's books and episode (absent when off: the snapshot is as before)
+        SP_PUT(keep, ex_episodes_); SP_PUT(keep, ex_hyps_); SP_PUT(keep, ex_two_); SP_PUT(keep, ex_none_); SP_PUT(keep, ex_freed_);
+        SP_PUT(keep, ex_freed_shift_); SP_PUT(keep, ex_err_n_); SP_PUT(keep, ex_err_sum_);
+        SP_PUT(ep, refuse_run_); SP_PUT(ep, ex_R_); SP_PUT(ep, ex_tried_); SP_PUT(ep, ex_check_); SP_PUT(ep, ex_pred_m_); SP_PUT(ep, ex_ep_hyps_); SP_PUT(ep, ex_last_err_);
+    }
     SP_PUT(ep, order_pos_); SP_PUT(ep, score_); SP_PUT(ep, last_plan_skips_); SP_PUT(ep, protect_); SP_PUT(ep, jumped_); SP_PUT(ep, escape_pending_);
     SP_PUT(ep, pred_leg_); SP_PUT(ep, pred_step_); SP_PUT(ep, pred_m_); SP_PUT(ep, pred_cx_); SP_PUT(ep, pred_cz_); SP_PUT(ep, pred_toes_);
     SP_PUT(ep, hold_set_); SP_PUT(ep, hold_hx_); SP_PUT(ep, hold_hy_); SP_PUT(ep, hold_ex_); SP_PUT(ep, hold_ez_);
@@ -372,8 +485,11 @@ void ScaffoldPlanner::load(const nlohmann::json& keep, const nlohmann::json* ep)
     SP_GET(keep, escape_n_); SP_GET(keep, escape_next_); SP_GET(keep, next_lift_); SP_GET(keep, drift_); SP_GET(keep, drift_cause_);
     SP_GET(keep, drift_mag_); SP_GET(keep, drift_mag_all_); SP_GET(keep, miss_skips_); SP_GET(keep, plans_); SP_GET(keep, plan_skips_);
     SP_GET(keep, plan_none_); SP_GET(keep, model_bias_n_); SP_GET(keep, model_bias_sum_);
+    SP_GET(keep, ex_episodes_); SP_GET(keep, ex_hyps_); SP_GET(keep, ex_two_); SP_GET(keep, ex_none_); SP_GET(keep, ex_freed_);
+    SP_GET(keep, ex_freed_shift_); SP_GET(keep, ex_err_n_); SP_GET(keep, ex_err_sum_);
     if (!ep) return;
     const nlohmann::json& e = *ep;
+    SP_GET(e, refuse_run_); SP_GET(e, ex_R_); SP_GET(e, ex_tried_); SP_GET(e, ex_check_); SP_GET(e, ex_pred_m_); SP_GET(e, ex_ep_hyps_); SP_GET(e, ex_last_err_);
     SP_GET(e, order_pos_); SP_GET(e, score_); SP_GET(e, last_plan_skips_); SP_GET(e, protect_); SP_GET(e, jumped_); SP_GET(e, escape_pending_);
     SP_GET(e, pred_leg_); SP_GET(e, pred_step_); SP_GET(e, pred_m_); SP_GET(e, pred_cx_); SP_GET(e, pred_cz_); SP_GET(e, pred_toes_);
     SP_GET(e, hold_set_); SP_GET(e, hold_hx_); SP_GET(e, hold_hy_); SP_GET(e, hold_ex_); SP_GET(e, hold_ez_);

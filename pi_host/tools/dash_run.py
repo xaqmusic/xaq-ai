@@ -1066,7 +1066,8 @@ class RunController:
                         # had to be read from the pulses and the pads: what the sequence believed about each toe
                         # (bear, creep, missed landings), the terrain memory's datum and the selection's evidence.
                         "PoseSequencer", "TerrainMemory", "TouchMemory", "SupportModel",
-                        "WalkerOutage", "WalkerSelect", "WalkerCompetence")]
+                        "WalkerOutage", "WalkerSelect", "WalkerCompetence",
+                        "StepSensitivity")]   # 2026-11-29: does a step still change anything (the step loop's boredom)
             except (OSError, ValueError, KeyError):
                 ids = []
             self._bdiag = self.io.start_brain_diag(self.rec_dir / "brain_diag.jsonl", ids)
