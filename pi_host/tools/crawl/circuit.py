@@ -578,6 +578,10 @@ def main(argv: list) -> int:
         return 0
     STOP_FLAG.unlink(missing_ok=True)
     if a.cmd == "run":
+        if a.dry:   # the supervisor has no dry mode: refuse rather than start a real bout (2026-11-29)
+            import sys
+            print("crawl circuit: --dry is for 'lap' only; 'run' would move the robot", file=sys.stderr)
+            return 2
         import subprocess
         sh = Path(__file__).resolve().parents[1] / "crawl.sh"
         n = {"k": 0}

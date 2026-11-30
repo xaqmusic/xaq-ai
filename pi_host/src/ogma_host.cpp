@@ -115,6 +115,7 @@ struct Args {
     std::string restore;          // --restore FILE: a saved brain to resume (instance_snapshot's envelope)
     std::string restore_drop;     // --restore-drop a,b: modules whose saved state is NOT loaded (they start fresh)
     std::string restore_mode = "exact";   // --restore-mode learned: each module's persist.episode is dropped (a new run, the body moved)
+    bool    probe_stopped = false;   // --probe-stopped: the brain ticks while benchd is STOPPED (an offline probe of a saved brain; refused with --actuate)
     double  hz         = 50.0;
     long    max_ticks  = 0;       // 0 = forever
     bool    realtime   = false;   // SCHED_FIFO
@@ -207,6 +208,8 @@ void usage() {
         "  --dump-actions prints the brain's raw action targets every tick (u and target us, before benchd's slew)\n"
         "  --feet-jac publishes each leg's lift gain [d depth/d hip2, d depth/d knee] x 4 on reality.proprio.feet_jac\n"
         "  --feet-xz publishes each toe's [x, z] (m, chassis frame, commanded pose) x 4 on reality.proprio.feet_xz\n"
+        "  --probe-stopped ticks the brain while benchd is STOPPED, on the frozen body's inputs: a probe of what a saved brain\n"
+        "      decides next (refused with --actuate; a brain that ticks on a frozen world learns that its actions do nothing)\n"
         "  --restore FILE [--restore-drop id,id] resumes a brain saved by the instance_snapshot verb; refused (exit 3) when the\n"
         "      file was saved under a different config; --restore-drop leaves those modules fresh (e.g. maps at a new start pose);\n"
         "      --restore-mode learned (default exact) drops each module's persist.episode: what the body was doing when saved\n"
@@ -262,6 +265,7 @@ int main(int argc, char** argv) {
         else if (v == "--servo-map" && i + 1 < argc)  a.servo_map = argv[++i];
         else if (v == "--dump-inputs" && i + 1 < argc) a.dump_inputs = std::atol(argv[++i]);
         else if (v == "--actuate" && i + 1 < argc)     a.actuate = argv[++i];
+        else if (v == "--probe-stopped")               a.probe_stopped = true;
         else if (v == "--odom")                        a.odom = true;
         else if (v == "--vel-ego")                     a.vel_ego = true;
         else if (v == "--odom-scale" && i + 1 < argc)  a.odom_scale = std::atof(argv[++i]);
@@ -283,6 +287,10 @@ int main(int argc, char** argv) {
     if (a.brain_inputs && a.tof) {
         std::fprintf(stderr, "ogma_host: --brain-inputs takes the belly ToF from benchd's state feed; "
                              "--tof would put a second process on /dev/i2c-1\n");
+        return 2;
+    }
+    if (a.probe_stopped && !a.actuate.empty()) {
+        std::fprintf(stderr, "ogma_host: --probe-stopped is a probe: it is refused with --actuate\n");
         return 2;
     }
     if (!a.actuate.empty() && !a.brain_inputs) {
@@ -1220,7 +1228,7 @@ int main(int argc, char** argv) {
                 // foot under the body).  Once frames have been arriving, a stale one holds the brain in time, as STOP
                 // does — never reset — until the next fresh frame.
                 const bool feed_lost = bi_last_frame_tick >= 0 && !frame_fresh;
-                brain_paused = (bi_stopped && frame_fresh) || feed_lost;
+                brain_paused = (bi_stopped && frame_fresh && !a.probe_stopped) || feed_lost;
                 if (feed_lost && !bi_feed_lost) { ++bi_feed_losses; std::printf("ogma_host: benchd state feed stale (%lld ticks): brain held\n", (long long)(ticks - bi_last_frame_tick)); std::fflush(stdout); }
                 if (!feed_lost && bi_feed_lost) { std::printf("ogma_host: benchd state feed back: brain resumes\n"); std::fflush(stdout); }
                 bi_feed_lost = feed_lost;
