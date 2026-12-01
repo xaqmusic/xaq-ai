@@ -13445,6 +13445,15 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 		if ps.has("explore"):   # stage 1, hypotheses from the refusals (2026-11-30), only when on: [episodes, hypotheses, freed, freed by the wide shift alone, none, ranked by a 2nd landing, mean |prediction error| mm, open R, tried]
 			var exd: Array = ps.get("explore", [])
 			if exd.size() >= 9: line["ps_ex"] = [int(exd[0]), int(exd[1]), int(exd[2]), int(exd[3]), int(exd[4]), int(exd[5]), snappedf(float(exd[6]), 0.01), int(exd[7]), int(exd[8])]
+		if ps.has("face"):   # the stopped swing raises the next (2026-11-30), only when on: [judged, flagged, by current, by time, by shake, climbs, climbs after a raise, lifts raised, mean raise m, medians: current A, time s, shake x, dropped, without energy, last flags, last leg]; the raise per leg (m); refused per leg
+			var fcd: Array = ps.get("face", [])
+			if fcd.size() >= 16:
+				var fca: Array = []
+				for k in range(fcd.size()): fca.append(snappedf(float(fcd[k]), 0.0001) if k in [8, 9, 10, 11] else int(fcd[k]))
+				line["ps_face"] = fca
+			var fcr: Array = ps.get("face_raise", []); var fcf: Array = ps.get("face_refused", [])
+			if fcr.size() >= 4: line["ps_face_r"] = [snappedf(float(fcr[0]), 0.0001), snappedf(float(fcr[1]), 0.0001), snappedf(float(fcr[2]), 0.0001), snappedf(float(fcr[3]), 0.0001)]
+			if fcf.size() >= 4: line["ps_face_ref"] = [int(fcf[0]), int(fcf[1]), int(fcf[2]), int(fcf[3])]
 		if ps.has("inner_room"):   # the inner room (2026-11-25), only when on: [plans, of them leaving a planted toe inside the cap, summed smallest room m]
 			var inr: Array = ps.get("inner_room", [])
 			if inr.size() >= 3: line["ps_inr"] = [int(inr[0]), int(inr[1]), snappedf(float(inr[2]), 0.0001)]

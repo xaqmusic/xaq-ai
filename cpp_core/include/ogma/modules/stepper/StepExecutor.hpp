@@ -61,7 +61,15 @@ public:
     // whole swing, so the place a toe was caught is cleared the next time.
     YankSense yank_; double yank_up_m_ = 0.02, yank_back_m_ = 0.02; int yank_max_ = 2; int yank_step_n_ = 0; int64_t yank_stall_seen_ = 0;
     std::array<int64_t, 4> yanks_{}; int64_t yank_by_imu_ = 0, yank_by_cur_ = 0, yank_gave_up_ = 0; std::array<int, 4> catch_latch_{};
-    double lift_path_ = 0.0; int64_t path_raises_ = 0; double path_raise_sum_ = 0.0;   // lifts the learned margin waited for and the base floor took (the shift spent, blocked, arrived or stalled): LiftMargin, 2026-11-24
+    double lift_path_ = 0.0; int64_t path_raises_ = 0; double path_raise_sum_ = 0.0;
+    // THE STOPPED SWING RAISES THE NEXT (2026-11-30; FaceRaise.hpp, owned by the module): each leg's extra lift, written by the
+    // module after every tick; 0 everywhere while it is off, and a raise of 0 is never added (byte-identical)
+    std::array<double, 4> face_extra_{}; int64_t face_raised_ = 0; double face_raise_sum_ = 0.0;
+    // the leg's reach (2026-11-30, the block bench's first run: raised front lifts asked heights the IK could not reach from where the
+    // toe stood and waited out their timeouts): a raised lift that times out short of its target has found the reach there -- the
+    // leg's raise is capped at what the IK delivered until its raise returns to 0.  face_applied_: this step's raise; face_dt_: the
+    // time that raise itself adds (up at lift_v, down at the lowering's rate); face_short_: this step's raised lift fell short.
+    std::array<double, 4> face_cap_{1.0, 1.0, 1.0, 1.0}; double face_applied_ = 0.0, face_dt_ = 0.0; bool face_short_ = false; int64_t face_shorts_ = 0;   // lifts the learned margin waited for and the base floor took (the shift spent, blocked, arrived or stalled): LiftMargin, 2026-11-24
     // THE RELEASE (2026-11-25; release_lift 0 = off, byte-identical).  The stance is soft: on the robot phys FR and RL stand
     // compressed by more than ~5 mm, and their pads still read contact after an 8 mm raise (stance_balance_probe), so the
     // first millimetres of a lift only unload the leg while its corner sinks, and the swing starts lower than its clearance

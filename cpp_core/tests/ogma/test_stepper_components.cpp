@@ -7,6 +7,7 @@
 #include "ogma/modules/stepper/LiftMargin.hpp"
 #include "ogma/modules/stepper/ShadowSense.hpp"
 #include "ogma/modules/stepper/YankSense.hpp"
+#include "ogma/modules/stepper/FaceRaise.hpp"
 #include "ogma/modules/stepper/ScaffoldPlanner.hpp"
 #include "ogma/modules/stepper/StepEnergy.hpp"
 #include "ogma/modules/stepper/StepExecutor.hpp"
@@ -511,4 +512,78 @@ TEST(StepEnergy, GravityAloneIsSilent_ASlowSurgePassesAndABuzzDoesNot_TheWindowE
     StepEnergy two;   // a second lift inside the tail closes the first window there
     for (int k = 0; k < 60; ++k) two.observe(9.81 * up_z, up_z, k < 40 || k >= 50, k < 40 ? 0 : 1, dt);
     EXPECT_EQ(two.steps_, 1); EXPECT_EQ(two.last_leg_, 0); EXPECT_EQ(two.last_n_, 50) << "40 air + 10 ground, then the next lift";
+}
+
+
+TEST(FaceRaise, FreeSwingsSetTheLevel_AStoppedSwingRaisesItsLeg_AClimbClearsIt_AStopAtFullRaiseIsRefused) {
+    using ogma::stepper::FaceRaise;
+    const double dt = 0.02;
+    int64_t tick = 0, seq = 0, esteps = 0;
+    // one front swing of `leg`: `air` ticks in the air at `amps` (the stance at 0.3 A), a touch `dh` above its lift-off, then its
+    // step energy (`en` x the stance baseline) closes 10 ticks later
+    auto swing = [&](FaceRaise& f, int leg, int air, double amps, double dh, double en) {
+        for (int k = 0; k < 20; ++k) { f.sample(0.3); f.observe(++tick, false, false, leg, 0.0, seq, leg, true, 0.0, esteps, leg, 1.0, 1.0, dt); }
+        for (int k = 0; k < air; ++k) { f.sample(amps); f.observe(++tick, false, true, leg, -0.08, seq, leg, true, 0.0, esteps, leg, 1.0, 1.0, dt); }
+        ++seq; f.sample(0.3); f.observe(++tick, false, false, leg, -0.08, seq, leg, true, -0.08 + dh, esteps, leg, 1.0, 1.0, dt);
+        for (int k = 0; k < 10; ++k) { f.sample(0.3); f.observe(++tick, false, false, leg, -0.08, seq, leg, true, -0.08 + dh, esteps, leg, 1.0, 1.0, dt); }
+        ++esteps; f.observe(++tick, false, false, leg, -0.08, seq, leg, true, -0.08 + dh, esteps, leg, en, 1.0, dt);
+    };
+    FaceRaise off; swing(off, 0, 50, 0.4, 0.0, 0.6);
+    EXPECT_EQ(off.judged_, 0) << "off: nothing is tracked";
+    EXPECT_EQ(off.raise_[0], 0.0);
+
+    FaceRaise f; f.step_m_ = 0.01; f.max_m_ = 0.02; f.warm_ = 4;
+    for (int i = 0; i < 4; ++i) swing(f, i % 2, 50, 0.4, 0.0, 0.6);   // the warm-up: 1 s swings, 0.1 A over the stance, 0.6 x the stance's shake
+    EXPECT_EQ(f.judged_, 4); EXPECT_EQ(f.flagged_, 0) << "the warm-up judges none";
+    EXPECT_NEAR(f.medc_[0][1], 50 * dt, 3 * dt) << "the time's median from the warm-up (" << f.medc_[0][1] << " s)";
+    EXPECT_NEAR(f.medc_[0][2], 0.6, 1e-9);
+    swing(f, 0, 50, 0.4, 0.0, 0.6);
+    EXPECT_EQ(f.flagged_, 0); EXPECT_EQ(f.raise_[0], 0.0) << "a free swing raises nothing";
+    swing(f, 0, 120, 0.4, 0.0, 0.6);   // 2.4 s: the time witness
+    EXPECT_EQ(f.flagged_, 1); EXPECT_EQ(f.by_dur_, 1); EXPECT_NEAR(f.raise_[0], 0.01, 1e-12) << "the stopped leg's next swings are raised";
+    EXPECT_EQ(f.raise_[1], 0.0) << "per leg";
+    swing(f, 0, 50, 0.4, 0.0, 6.0);    // 10 x the median shake
+    EXPECT_EQ(f.by_en_, 1); EXPECT_NEAR(f.raise_[0], 0.02, 1e-12);
+    swing(f, 0, 50, 1.2, 0.0, 0.6);    // a 0.9 A rise: the current witness, at the full raise
+    EXPECT_EQ(f.by_cur_, 1); EXPECT_EQ(f.refused_[0], 1) << "a stop at the full raise is refused";
+    EXPECT_NEAR(f.raise_[0], 0.02, 1e-12) << "never over max_m";
+    swing(f, 0, 50, 0.4, 0.0, 0.6);
+    EXPECT_NEAR(f.raise_[0], 0.02 - 0.25 * 0.01, 1e-12) << "a swing nothing flagged lowers the raise by decay x step";
+    swing(f, 0, 120, 1.2, 0.03, 9.0);  // loud, but the toe landed 3 cm up: it climbed
+    EXPECT_EQ(f.climbs_, 1); EXPECT_EQ(f.climbs_raised_, 1); EXPECT_EQ(f.raise_[0], 0.0) << "a climb clears the leg's raise";
+    swing(f, 2, 120, 1.2, 0.0, 9.0);   // a rear leg is not judged (legs 3 = the front pair)
+    EXPECT_EQ(f.raise_[2], 0.0); EXPECT_EQ(f.judged_, 9) << "4 warm-up + 5 judged; the climb is not judged and the rear leg not seen";
+    // the snapshot: the medians and books are carried, the raise is the episode
+    f.raise_[1] = 0.01;
+    nlohmann::json k, e; f.save(k, e);
+    FaceRaise g; g.step_m_ = 0.01; g.load(k, nullptr);
+    EXPECT_EQ(g.medc_, f.medc_); EXPECT_EQ(g.judged_, f.judged_); EXPECT_EQ(g.raise_[1], 0.0) << "a carried brain starts with no raise";
+    FaceRaise h; h.step_m_ = 0.01; h.load(k, &e);
+    EXPECT_EQ(h.raise_[1], 0.01) << "an exact continuation keeps it";
+}
+
+
+TEST(FaceRaise, TheRaiseStopsAtTheReach_ALiftShortOfItIsNotAStopOnTime_TheRaisesOwnTimeIsNotCounted) {
+    using ogma::stepper::FaceRaise;
+    const double dt = 0.02;
+    int64_t tick = 0, seq = 0, esteps = 0;
+    auto swing = [&](FaceRaise& f, int air, double en, bool short_lift, double raise_dt, double cap) {
+        for (int k = 0; k < 20; ++k) { f.sample(0.3); f.observe(++tick, false, false, 0, 0.0, seq, 0, true, 0.0, esteps, 0, 1.0, 1.0, dt); }
+        for (int k = 0; k < air; ++k) { f.sample(0.4); f.observe(++tick, false, true, 0, -0.08, seq, 0, true, 0.0, esteps, 0, 1.0, 1.0, dt); }
+        ++seq; f.observe(++tick, false, false, 0, -0.08, seq, 0, true, -0.08, esteps, 0, 1.0, 1.0, dt, short_lift, raise_dt, cap);
+        ++esteps; f.observe(++tick, false, false, 0, -0.08, seq, 0, true, -0.08, esteps, 0, en, 1.0, dt);
+    };
+    FaceRaise f; f.step_m_ = 0.01; f.max_m_ = 0.04; f.warm_ = 2;
+    swing(f, 50, 0.6, false, 0.0, 1.0); swing(f, 50, 0.6, false, 0.0, 1.0);
+    swing(f, 50, 9.0, false, 0.0, 1.0);
+    EXPECT_NEAR(f.raise_[0], 0.01, 1e-12);
+    swing(f, 70, 0.6, false, 0.4, 1.0);   // 1.4 s of which 0.4 s is the raise's own: 1.0 s, a free swing
+    EXPECT_EQ(f.by_dur_, 0) << "the raise's own time is not a stop";
+    swing(f, 140, 0.6, true, 0.2, 0.012); // a lift that waited out its timeout short of the reach
+    EXPECT_EQ(f.by_dur_, 0) << "a lift short of its reach is not a stop on time";
+    const double r = f.raise_[0];
+    swing(f, 50, 9.0, false, 0.0, 0.012); // a stop: the raise climbs only to the reach
+    EXPECT_NEAR(f.raise_[0], 0.012, 1e-12) << "never past the reach (raise was " << r << ")";
+    swing(f, 50, 9.0, false, 0.0, 0.012);
+    EXPECT_EQ(f.refused_[0], 1) << "a stop at the reach is refused";
 }

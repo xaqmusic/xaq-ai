@@ -12240,3 +12240,51 @@ On the pad-release base the four seeds stuck at the block (s2, s6, s7 looping; s
 
 **Verdict.** `WORKING` (sim, n = 12 a base: a signal) for `explore` in the context of the one-block bench with the torque-limited body, the gate open. Loud by this project's standard: every deadlock on the bench broken, none created. Not yet tried: the gate closed by the step sensitivity, the robot, turns, the lineage. **Robot config built, not deployed:** `picrawler_robot_circuit_lc2.json` = lc1 + `StepSensitivity` (window 4) + `explore` 1 with `sensitivity_topic` `step.sensitivity`; on the launcher allowlist; `crawl circuit` founds new lineages on it. A new lineage (`circuit3`), as any config change ends a carried brain. Before the first robot run: the decision cost on the Pi (ticks over budget while exploring).
 
+
+**On the robot, run 1** (`mission_20261130_141221_circuit3_1` e01, `c86a65da` deployed, lineage `circuit3` founded on lc2): the Pi times a decision with the hypothesis search at 2.05 ms against 0.55 ms without (`test_stepper_components`, `-O3`); 3774 ticks, 0 overruns, ~6 ms a tick. Lap A ended at 82 s on the safe-floor rule, the body against the boundary's notch at the desk leg. No stall of the planner's kind, so neither the step sensitivity (0 episodes in 42 steps) nor `explore` (0 episodes) acted: the stop was the block face (next entry). A process note: the robot's `exp_session.py` reads the launcher allowlist once, at start, so the first attempt was refused until the session was restarted (the robot stowed in place).
+
+### 2026-11-30 (evening) — WHICH CHANNEL SAYS A FRONT SWING WAS STOPPED AT A BLOCK FACE? NONE ALONE; THREE TOGETHER FLAG HALF THE FACE SWINGS AT 6 % FALSE; THE STEPPER'S ODOMETRY TRACKS PROGRESS EXCEPT WHEN THE FACE PUSHES THE BODY BACK (measurement, no lever; operator: "stepping higher when expected progress is not made makes sense for the front legs ... the robot has to figure out if it's traversable")
+
+**Why.** In circuit3's first lap the operator saw the front toes never lift high enough to clear block 2 and push the body back. The front swings were planned 30–37 mm over the floor (`lift_clear_m` 30 mm over remembered ground) at a ~30 mm block. In the three Nov 24–25 runs that crossed, the first front landings on top were the same swings clearing the edge by chance (the soft stance's sag decides it); the terrain memory then raised every later swing there to 50–55 mm. Nothing turns a stopped swing into a higher one. Before building that, which channel witnesses the stop?
+
+**What was measured** (`scratchpad facehit.py`, `rangeprog.py`; 16 circuit bouts 2026-11-29/30). Truth: the overhead camera's pose (~1 Hz) and the block outlines; each front toe's lift-off (7 cm forward) and landing (13 cm forward, 11 cm out) against the blocks. A *face* swing lifts outside a block and lands ≥ 1.5 cm inside its outline at floor height (impossible without meeting the face; n = 82); a *free* swing lands ≥ 9 cm from any block (n = 465). Geometry is good to ~2–3 cm (the morning bouts of 2026-11-29 may predate the camera's re-registration that day).
+
+| witness (per front swing) | face | free |
+|---|---|---|
+| bus current > 0.5 A over the pre-swing level | 20 % | 2 % |
+| swing longer than 1.5 s | 35 % | 3 % |
+| IMU step energy (`acc_e`) > 5 × its stance level | 6 % | 0.4 % |
+| any of current > 0.4 A, > 1.5 s, energy > 5 × | **46 %** | **5.8 %** |
+| own toe pad, obstacle reflex count, the stepper's odometry over the step | chance (AUC 0.42–0.52) | |
+
+- **Over windows of 4–8 landings the stepper's own odometry tracks the camera's progress** (AUC 0.95 moving against stuck; r 0.67–0.78): most stuck windows are planner stalls in which nothing is advanced, and the odometry says so. **The exception is the face:** in circuit3 e01 the camera puts the front toes at the face from 24 s and the body still for the next ~55 s while the odometry counted ~19 cm. Where the stepper expected ≥ 3 cm, 114 of 866 windows delivered none.
+- **The range finder** separates delivered from undelivered progress at 45–80 cm ahead (AUC 0.80) and not inside 45 cm (0.52–0.63): a block ~30 mm high leaves the beam as the body closes on it (circuit3: 27 → 15 cm on the approach, then 36–43 cm, past it). It reaches the walker's modules only, not the stepper.
+- **Today's face swings** met the face softly: no current spike, no overlong swing; the step energy flagged three (7.2×, 9.8×, 5.6× at 29, 35 and 49 s), so the combination fires 5 s after the first contact.
+
+**Verdict.** Measurement. No single channel witnesses a stop; the three together are specific (5.8 % false a free swing) and half-sensitive, which a toe that tries the face many times (25 front swings at the face in circuit3 e01) accumulates. *Next proposed:* a front swing the witnesses mark as stopped writes a face at that place into the terrain memory and the remembered path (`lift_path`) raises the next swing there, higher on each further stop up to the leg's reach; a toe landing on top answers "traversable", a stop at full reach "not". Witness levels relative to the body's own running free-swing level (§5 rule 5), not the fixed thresholds above. The range finder as a prior on "something ahead" is a separate, later lever.
+
+### 2026-11-30 (night) — THE STOPPED SWING RAISES THE NEXT (`face_raise_m`): BUILT; THE FIRST FORM FED ITS OWN WITNESSES; THE SECOND DOES NOT, AND STILL COSTS ~8–10 CM ON EVERY SIMULATED BLOCK BENCH, WHERE THE FRONT LEGS NEVER STALL AT THE FACE — `REGRESSION` (sim, n = 12 × 4 contexts; scenario caveat) (operator: "Build the stopped swing raise. We keep getting hung up so we need this before longer runs can commence")
+
+**What was built** (default off, byte-identical: golden battery 15/15 on both forms; `test_stepper_components` 20/20 with two new FaceRaise tests; `test_pose_sequencer` 39/39; three control seeds re-run, 0 fields differ). `stepper/FaceRaise.hpp`, owned by PoseSequencer; the executor adds the raise at the step decision (`face_extra_`).
+- *The error*, per front swing, judged at the touch and the step energy's close: the current's peak over the swing less its stance level (> `face_cur_ratio` 4 × its running median, never under `face_cur_min_a` 0.15 A), the go-to-touch time (> `face_dur_ratio` 1.6 × median), the step energy over its stance baseline (> `face_energy_ratio` 8 × median). Any one = stopped. Medians are the body's own (seeded by the median of the first 9 swings, sign estimators, not learned from flagged swings). Offline on the 16 circuit bouts the relative form flags 29–49 % of face swings and 6–10 % of free ones (fixed thresholds: 46 / 6 %).
+- *The response*: that leg's next swings lift `face_raise_m` (1 cm) higher per stop, to `face_raise_max_m` (4 cm); an unflagged swing lowers it by `face_decay` 0.25 of a step; a landing ≥ `face_climb_m` 1.5 cm above the lift-off is a climb and clears it. A stop at the full raise is counted *refused* (not traversable; nothing reads it yet). **Per leg, never a place in the memory**: at the face the odometry ran on 19 cm against a still body, so a remembered place would slide off the toe; and the 2026-11-24 catch written as ground made a phantom floor. Diag `face`, `face_raise`, `face_refused` (body log `ps_face*`).
+- *Second form* (after the first bench): a raised lift that times out short of its target has found the reach there, and the leg's raise is capped at what the IK delivered (`face_cap_`); the time witness judges the time less what the raise itself adds and not at all for a lift short of reach; raised swings are judged against raised swings (a second set of medians, with its own warm-up during which the raise is held).
+
+**The block bench** (blk35 / blk45, torque-limited body, 12 seeds paired; base `zz_arm_lmr_esc_em_ex`, the explore bench's; lever `…_fr`):
+
+| context | arm | past the block | final z (m) | paired z | lift timeouts |
+|---|---|---|---|---|---|
+| blk35 | control (`X2_lmr_blk`) | 11/12 | 0.90 ± 0.21 | | 1.8 |
+| | first form | 8/12 | 0.75 ± 0.21 | −0.16 (10 of 12 down) | 5.3 |
+| | second form | 10/12 | 0.80 ± 0.19 | −0.10 (10 down) | 1.8 |
+| blk45 | control (`F_ctl45`) | 9/12 | 0.68 ± 0.18 | | 2.4 |
+| | first form | 9/12 | 0.75 ± 0.21 | +0.08 (7 up, 5 down) | 7.1 |
+| | second form | 6/12 | 0.62 ± 0.16 | −0.06 (8 down) | 3.0 |
+| blk35, robot pad (`PAD_MIN_LOAD` 0.1) | control (`P_ctl_blk`) | 11/12 | 0.91 ± 0.15 | | 0.8 |
+| | second form | 11/12 | 0.82 ± 0.17 | −0.08 (10 down) | 1.1 |
+
+- **The first form fed its own witnesses.** Raised swings take longer and shake the body more because they are raised; judged against unraised swings, 76 % of raised swings at the face and 65 % on the flat floor past the block were flagged (unraised at the face: 20 %), so the raise never fell. And raised lifts asked heights the IK could not reach from where the toe stood (front-leg lift timeouts 43 against 5), the wait read as a stop and raised them again.
+- **The second form does not** (raised swings flagged 11 %, timeouts at the control's level), and still loses 8–10 cm in 10 of 12 seeds in each context.
+- **The bench lacks the failure it targets.** In every context the simulated front toes climb the block early (climbs at body z ≈ 0.2: 2.6 a run at blk35, 6 at blk45), also with the robot-like pad that ignores a sideways touch; the sim's block failures are the rear legs (hangs, rear swing timeouts). Here the lever can only pay its cost: raised swings are slower, and stops flagged later (stepping off, a rear-leg turn's rock) re-raise the front legs after their climb.
+
+**Verdict.** `REGRESSION` (sim, n = 12 a context, a signal) **in a scenario that does not contain the robot's failure** (§3.1: the scenario was wrong for it); the cost it measures is real and consistent, ~8–10 cm over 180 s. The first form's self-excitation is a process lesson: a response that changes its own witnesses must be judged against what the body does *under* the response. *Re-use context:* the robot, where front swings stall at a ~30 mm face (circuit3 lap A); or a sim body whose front swings stall there (the soft stance's sag — the robot's swings cleared the edge by chance). Robot config prepared, not deployed: `picrawler_robot_circuit_lc3.json` = lc2 + `face_raise_m` 0.01, on the launcher allowlist, `crawl circuit` founds new lineages on it. A new lineage.

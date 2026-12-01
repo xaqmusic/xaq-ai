@@ -380,6 +380,11 @@ void StepExecutor::step_machine() {
                 }
                 if (h_path > base_h) { ++path_raises_; path_raise_sum_ += h_path - base_h; lift_h_ = std::max(lift_h_, h_path + lift_clear_m_); }
             }
+            if (face_extra_[size_t(leg_)] > 0.0) {   // a stopped swing of this leg raises its next (FaceRaise), within the reach this leg has shown
+                const double fr = std::min(face_extra_[size_t(leg_)], face_cap_[size_t(leg_)]);
+                face_applied_ = fr; face_short_ = false; face_dt_ = fr / std::max(1e-3, lift_v_) + fr / std::max(1e-3, lower_fast_v_ > 0.0 ? lower_fast_v_ : lower_v_);
+                if (fr > 0.0) { lift_h_ += fr; ++face_raised_; face_raise_sum_ += fr; }
+            } else if (face_cap_[size_t(leg_)] < 1.0 || face_applied_ != 0.0 || face_short_) { face_cap_[size_t(leg_)] = 1.0; face_applied_ = 0.0; face_dt_ = 0.0; face_short_ = false; }   // no raise: the reach is learned afresh at the next
             if (yank_.on()) { yank_.finish(); yank_step_n_ = 0; yank_stall_seen_ = stall_.episodes_; }   // a new step: its own budget of re-lifts; stall episodes begun before it are not its
             lift_dy_ = lift_h_ - stance_h;                           // the lift as a BODY-frame rise over the stance (a gravity conversion on a rolling body ran a target up and the leg into its stops, 2026-11-08)
             if (miss_reacquire_ > 0.0 && miss_count_[size_t(leg_)] > 0) { const double drop = std::min(0.01 * miss_count_[size_t(leg_)], std::max(0.0, lift_clear_m_ - 0.015)); lift_h_ -= drop; lift_dy_ -= drop; }   // a re-attempt lifts lower
@@ -485,7 +490,14 @@ void StepExecutor::step_machine() {
             ++rl_capped_n_; rl_armed_ = false;   // the cap: the step goes on as it would have
         }
         if (arrived && len(sub(kin_.toe_of(leg_, angles_[size_t(leg_)]), tg)) < 2.0 * kin_.p.ik_tol_m) { phase_ = Phase::Swing; phase_ticks_ = 0; }
-        else if (phase_ticks_ > phase_max_ticks_ * (freeing3 ? 2 : 1)) { ++phase_timeouts_; phase_ = Phase::Swing; phase_ticks_ = 0; }
+        else if (phase_ticks_ > phase_max_ticks_ * (freeing3 ? 2 : 1)) {
+            ++phase_timeouts_;
+            if (face_applied_ > 0.0) {   // a raised lift that never arrived: the reach at this pose is what the IK delivered
+                const double short_m = std::max(0.0, double(top.y) - double(kin_.toe_of(leg_, angles_[size_t(leg_)]).y));
+                face_cap_[size_t(leg_)] = std::max(0.0, face_applied_ - short_m - 0.005); face_short_ = true; ++face_shorts_;
+            }
+            phase_ = Phase::Swing; phase_ticks_ = 0;
+        }
         } else {
         Vec3f& tg = toe_tgt_[size_t(leg_)];
         const Vec3f goal(land_.x, float(-stand_h_m_ + lift_dy_), land_.z);

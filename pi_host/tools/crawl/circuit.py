@@ -40,7 +40,7 @@ SPECS = Path(__file__).resolve().parent / "specs"
 # The config a NEW lineage is founded on; a lineage keeps the config it was founded on (circuit_state.json "config"), and one
 # founded before 2026-11-29 evening without the key runs the reset navigator's (walk_leg_flat.json). A carried brain only
 # restores into the config it was saved from (the host refuses a hash mismatch), so a new config means a new lineage.
-CONFIG = "picrawler_robot_circuit_lc2.json"   # for NEW lineages (2026-11-30: lc1 + stage 1); a lineage keeps its own config
+CONFIG = "picrawler_robot_circuit_lc3.json"   # for NEW lineages (2026-11-30 night: lc2 + the stopped swing raises the next; lc2 = lc1 + stage 1); a lineage keeps its own config
 
 # The stepper's two modes, from the reset navigator's specs (walk_leg_flat: the defaults; turn_right_90_flat: the turn).
 WALK = {"advance_m": 0.015, "heading_room": 0.0, "heading_room_rad": 0.0, "hold_w": 0.0}
