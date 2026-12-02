@@ -13454,6 +13454,8 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 			var fcr: Array = ps.get("face_raise", []); var fcf: Array = ps.get("face_refused", [])
 			if fcr.size() >= 4: line["ps_face_r"] = [snappedf(float(fcr[0]), 0.0001), snappedf(float(fcr[1]), 0.0001), snappedf(float(fcr[2]), 0.0001), snappedf(float(fcr[3]), 0.0001)]
 			if fcf.size() >= 4: line["ps_face_ref"] = [int(fcf[0]), int(fcf[1]), int(fcf[2]), int(fcf[3])]
+			var fch: Array = ps.get("face_hold", [])   # the hold (2026-12-01), only when on: [climbs that held, released by a rear climb, ran out, front legs' swings left]
+			if fch.size() >= 5: line["ps_face_hold"] = [int(fch[0]), int(fch[1]), int(fch[2]), int(fch[3]), int(fch[4])]
 		if ps.has("inner_room"):   # the inner room (2026-11-25), only when on: [plans, of them leaving a planted toe inside the cap, summed smallest room m]
 			var inr: Array = ps.get("inner_room", [])
 			if inr.size() >= 3: line["ps_inr"] = [int(inr[0]), int(inr[1]), snappedf(float(inr[2]), 0.0001)]

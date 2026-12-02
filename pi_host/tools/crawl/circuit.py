@@ -40,7 +40,7 @@ SPECS = Path(__file__).resolve().parent / "specs"
 # The config a NEW lineage is founded on; a lineage keeps the config it was founded on (circuit_state.json "config"), and one
 # founded before 2026-11-29 evening without the key runs the reset navigator's (walk_leg_flat.json). A carried brain only
 # restores into the config it was saved from (the host refuses a hash mismatch), so a new config means a new lineage.
-CONFIG = "picrawler_robot_circuit_lc3.json"   # for NEW lineages (2026-11-30 night: lc2 + the stopped swing raises the next; lc2 = lc1 + stage 1); a lineage keeps its own config
+CONFIG = "picrawler_robot_circuit_lc4.json"   # for NEW lineages (2026-12-01: lc3 + the climbed raise held until a rear leg climbs; lc3 = lc2 + the stopped swing raises the next; lc2 = lc1 + stage 1); a lineage keeps its own config
 
 # The stepper's two modes, from the reset navigator's specs (walk_leg_flat: the defaults; turn_right_90_flat: the turn).
 WALK = {"advance_m": 0.015, "heading_room": 0.0, "heading_room_rad": 0.0, "hold_w": 0.0}
@@ -68,6 +68,9 @@ AIM_EVERY_S = 2.0            # the walk's heading target is re-aimed at most thi
 AIM_MIN_DEG = 4.0            # ... and only by more than this
 STUCK_S = 180.0              # a leg whose best distance has not improved by 3 cm in this long ends the lap
 TURN_S = 150.0               # a turn that has not arrived in this long ends the lap
+HEADING_FRESH_S = 60.0       # without the markers' heading, a bout starts on the last bout's only if the camera had given that
+                             # one a heading this recently (2026-12-01: circuit4 lap B's retries started on a heading 3 min past
+                             # its last camera fix, ~60-80 deg wrong, and walked off the safe floor twice); else the run stops
 LOST_S = 20.0                # the camera not finding the robot this long ends the lap
 LOOP_S = 1.0
 BOUT_S = 600.0               # the robot's cap: one lap must fit (a longer one resumes in the next experiment)
@@ -254,9 +257,15 @@ class Circuit:
         p = (here["x_cm"], here["y_cm"])
         h0 = here.get("cam_heading")
         last = lin.get("last") or {}
+        h_age0 = 0.0
         if h0 is None and last.get("h") is not None and math.hypot(p[0] - last["p"][0], p[1] - last["p"][1]) < 10.0:
-            h0 = last["h"]     # the markers hidden (the body across a block, 2026-11-29): where the last bout left it
-            self.say(f"circuit: no heading from the markers; the last bout's {h0:.0f} deg (it ended {math.hypot(p[0] - last['p'][0], p[1] - last['p'][1]):.0f} cm from here)")
+            age = float(last.get("h_age_s", math.inf))   # a record from before the age was kept is not trusted
+            if age > HEADING_FRESH_S:
+                self.say(f"circuit: no heading from the markers, and the last bout's {last['h']:.0f} deg is "
+                         f"{'of unknown age' if math.isinf(age) else f'{age:.0f} s'} past its last camera heading: not walking on it")
+                return {"ok": False, "why": "no trustworthy heading: the markers give none and the last bout's is stale"}
+            h0, h_age0 = last["h"], age   # the markers hidden (the body across a block, 2026-11-29): where the last bout left it
+            self.say(f"circuit: no heading from the markers; the last bout's {h0:.0f} deg (it ended {math.hypot(p[0] - last['p'][0], p[1] - last['p'][1]):.0f} cm from here, {age:.0f} s past its last camera heading)")
         if h0 is None:
             return {"ok": False, "why": "no trustworthy heading from the markers"}
         self.say(f"circuit: lap {kind} ({lineage}), from ({p[0]:.0f}, {p[1]:.0f}) heading {h0:.0f}, leg {wp_i + 1} of {len(wps)}"
@@ -274,7 +283,7 @@ class Circuit:
         eid = rep["id"]
         self.log_path = Path(rep["dir"]) / "circuit.jsonl"
         self.rec(ev="begin", lineage=lineage, kind=kind, wp_i=wp_i, p=p, h=h0, twist_deg=lin["twist_deg"], tempo=tempo)
-        res = self._drive(eid, kind, wps, wp_i, p, h0, lin)
+        res = self._drive(eid, kind, wps, wp_i, p, h0, lin, h_age0)
         # the experiment ends (lap done or an abort): wait for its card
         t_end = self.clock() + 120.0
         done, silent_since = None, None
@@ -307,8 +316,9 @@ class Circuit:
                  f" | {lap['charge_As']} A s | twist {lin['twist_deg']:+.0f} deg")
         return {"ok": True, **lap}
 
-    def _drive(self, eid: str, kind: str, wps: list, wp_i: int, p: tuple, h0: float, lin: dict) -> dict:
+    def _drive(self, eid: str, kind: str, wps: list, wp_i: int, p: tuple, h0: float, lin: dict, h_age0: float = 0.0) -> dict:
         t0 = self.clock()
+        h_fix = t0 - h_age0              # when the camera last gave the heading estimate a heading (the start's, or the last bout's)
         # wait for the stepper to take the legs and report its heading
         nav, align = None, None
         while self.clock() - t0 < 30.0:
@@ -364,6 +374,7 @@ class Circuit:
             if loc.get("ok"):
                 if loc.get("cam_heading") is not None and not on_blk:   # on a block both headings jump: keep the last
                     align = blend_align(align, loc["cam_heading"] + math.degrees(yaw))
+                    h_fix = now
                 if not loc.get("body_safe", True):
                     self._abort(f"left the safe floor at ({p[0]:.0f}, {p[1]:.0f})")
                     return {"lap_done": False, "why": "left the safe floor", "wp_i": wp_i, "legs": legs, "t_s": round(now - t0, 1)}
@@ -374,7 +385,7 @@ class Circuit:
                 self._abort(f"the camera has not found the robot for {LOST_S:.0f} s")
                 return {"lap_done": False, "why": "lost", "wp_i": wp_i, "legs": legs, "t_s": round(now - t0, 1)}
             h = cam_heading_from_yaw(align, yaw)
-            self._last = {"p": [round(p[0], 1), round(p[1], 1)], "h": round(h, 1)}
+            self._last = {"p": [round(p[0], 1), round(p[1], 1)], "h": round(h, 1), "h_age_s": round(now - h_fix, 1)}
             self.rec(t=round(now - t0, 1), p=[round(p[0], 1), round(p[1], 1)], h=round(h, 1), fix=bool(loc.get("ok")),
                      mode=mode, wp=wp_i, align=round(align, 1), twist=round(lin["twist_deg"], 1), q=nav.get("charge_As"),
                      ld=nav.get("landings"))

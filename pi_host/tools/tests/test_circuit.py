@@ -274,3 +274,53 @@ def test_a_lineage_keeps_the_config_it_was_founded_on(rig):
     assert w.configs[0] == C.CONFIG and w.configs[-1] == base and C.CONFIG != base, w.configs
     st = json.loads(C.STATE.read_text())["lineages"]
     assert st["new"]["config"] == C.CONFIG and st["old"]["config"] == base
+
+
+def _cut_after_aims(c, w, monkeypatch, n_aims):
+    """The experiment ends (the robot's deadline) at the n-th aim."""
+    real_aim, calls = c._aim, {"n": 0}
+
+    def aim(*a, **k):
+        real_aim(*a, **k)
+        calls["n"] += 1
+        if calls["n"] == n_aims:
+            w.running = False
+            w.done.append({"id": w.eid, "why": "deadline"})
+    monkeypatch.setattr(c, "_aim", aim)
+    return real_aim
+
+
+def test_a_resume_without_the_markers_heading_uses_the_last_bouts_only_while_it_is_fresh(rig, monkeypatch):
+    """2026-12-01: circuit4 lap B's stuck retries started on the last bout's heading, 3 min past its last camera fix and
+    ~60-80 deg wrong, and walked off the safe floor. A fresh last heading is still used; a stale one stops the run."""
+    c, w, lines = rig
+    w.hide_heading = False
+    loc0 = c.locate
+
+    def locate(frame, near):
+        r = loc0(frame, near)
+        return {**r, "heading_deg": None} if w.hide_heading else r
+    c.locate = locate
+    real_aim = _cut_after_aims(c, w, monkeypatch, 8)
+    r = c.run_lap("hf")
+    assert r["ok"] and not r["done"]
+    last = json.loads(C.STATE.read_text())["lineages"]["hf"]["last"]
+    assert last["h_age_s"] < C.HEADING_FRESH_S, last         # the markers gave headings all bout
+    w.hide_heading = True
+    monkeypatch.setattr(c, "_aim", real_aim)
+    r2 = c.run_lap("hf")
+    assert r2["ok"], (r2, lines[-4:])                          # a fresh last heading: the bout walks on it
+    assert any("the last bout's" in l and "past its last camera heading)" in l for l in lines)
+    # a bout that ends long after its last camera heading (the markers hidden mid-bout): the next start refuses
+    st = json.loads(C.STATE.read_text())
+    st["lineages"]["hf"]["open"] = {"kind": "A", "wp_i": 1}
+    st["lineages"]["hf"]["last"] = {**st["lineages"]["hf"]["last"], "p": [w.x, w.y], "h_age_s": C.HEADING_FRESH_S + 100.0}
+    C.STATE.write_text(json.dumps(st))
+    n_exp = w.eid
+    r3 = c.run_lap("hf")
+    assert not r3["ok"] and "stale" in r3["why"], r3
+    assert w.eid == n_exp, "no experiment was started"
+    st["lineages"]["hf"]["last"].pop("h_age_s")                # a record from before the age was kept
+    C.STATE.write_text(json.dumps(st))
+    r4 = c.run_lap("hf")
+    assert not r4["ok"] and "stale" in r4["why"], r4

@@ -587,3 +587,46 @@ TEST(FaceRaise, TheRaiseStopsAtTheReach_ALiftShortOfItIsNotAStopOnTime_TheRaises
     swing(f, 50, 9.0, false, 0.0, 0.012);
     EXPECT_EQ(f.refused_[0], 1) << "a stop at the reach is refused";
 }
+
+
+TEST(FaceRaise, TheHold_AClimbedRaiseSurvivesTheStepBackDown_ARearClimbReleasesIt_OffTheClimbClears) {
+    using ogma::stepper::FaceRaise;
+    const double dt = 0.02;
+    int64_t tick = 0, seq = 0, esteps = 0;
+    // one swing of `leg` lifting off at h0 and touching at h0 + dh, then its step energy `en` x the stance
+    auto swing = [&](FaceRaise& f, int leg, int air, double en, double h0, double dh) {
+        for (int k = 0; k < 20; ++k) { f.sample(0.3); f.observe(++tick, false, false, leg, h0, seq, leg, true, h0, esteps, leg, 1.0, 1.0, dt); }
+        for (int k = 0; k < air; ++k) { f.sample(0.4); f.observe(++tick, false, true, leg, h0, seq, leg, true, h0, esteps, leg, 1.0, 1.0, dt); }
+        ++seq; f.observe(++tick, false, false, leg, h0, seq, leg, true, h0 + dh, esteps, leg, 1.0, 1.0, dt);
+        ++esteps; f.observe(++tick, false, false, leg, h0, seq, leg, true, h0 + dh, esteps, leg, en, 1.0, dt);
+    };
+    auto face = [&](FaceRaise& f) {   // warm up, then two stops raise leg 0 to 2 cm, then it climbs 3 cm
+        swing(f, 0, 50, 0.6, -0.08, 0.0); swing(f, 1, 50, 0.6, -0.08, 0.0);
+        swing(f, 0, 50, 9.0, -0.08, 0.0); swing(f, 0, 50, 9.0, -0.08, 0.0);
+        EXPECT_NEAR(f.raise_[0], 0.02, 1e-12);
+        swing(f, 0, 50, 9.0, -0.08, 0.03);
+        EXPECT_EQ(f.climbs_, 1);
+    };
+    FaceRaise off; off.step_m_ = 0.01; off.warm_ = 2; face(off);
+    EXPECT_EQ(off.raise_[0], 0.0) << "hold off: the climb clears the raise, as before";
+    EXPECT_EQ(off.holds_, 0);
+
+    FaceRaise f; f.step_m_ = 0.01; f.warm_ = 2; f.hold_n_ = 3; face(f);
+    EXPECT_NEAR(f.raise_[0], 0.02, 1e-12) << "the climbed raise is held";
+    EXPECT_EQ(f.holds_, 1); EXPECT_EQ(f.hold_left_[0], 3);
+    swing(f, 0, 50, 0.6, -0.05, -0.03);   // the toe sets down on the floor again, a free swing
+    EXPECT_NEAR(f.raise_[0], 0.02, 1e-12) << "a held raise does not decay";
+    EXPECT_EQ(f.hold_left_[0], 2);
+    swing(f, 2, 50, 0.6, -0.08, 0.0);     // a rear leg's flat step releases nothing
+    EXPECT_NEAR(f.raise_[0], 0.02, 1e-12);
+    swing(f, 3, 50, 0.6, -0.08, 0.03);    // a rear leg climbs: the body is crossing
+    EXPECT_EQ(f.raise_[0], 0.0); EXPECT_EQ(f.hold_left_[0], 0); EXPECT_EQ(f.releases_, 1) << "a rear climb releases the hold";
+    swing(f, 3, 50, 0.6, -0.05, 0.03);    // another rear climb with nothing held counts no release
+    EXPECT_EQ(f.releases_, 1);
+
+    FaceRaise g; g.step_m_ = 0.01; g.warm_ = 2; g.hold_n_ = 2; face(g);
+    swing(g, 0, 50, 0.6, -0.05, 0.0); swing(g, 0, 50, 0.6, -0.05, 0.0);
+    EXPECT_NEAR(g.raise_[0], 0.02, 1e-12); EXPECT_EQ(g.hold_expired_, 1) << "the hold runs out its swings";
+    swing(g, 0, 50, 0.6, -0.05, 0.0);
+    EXPECT_NEAR(g.raise_[0], 0.02 - 0.25 * 0.01, 1e-12) << "then decays as before";
+}

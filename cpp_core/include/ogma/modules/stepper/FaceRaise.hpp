@@ -30,6 +30,13 @@
 // ledger 2026-11-30 evening): a stop written at a remembered place would slide away from the toe at the rate the error grows.
 // The raise rides with the leg, and the leg is at the face.  And a stop is never written into the terrain memory as ground:
 // the catch written as ground made a phantom floor (ledger 2026-11-24).
+// THE HOLD (2026-12-01; hold_n 0 = off, the climb clears the raise as above).  The robot at the second block face of circuit4 lap B
+// (2026-12-01): the front-left toe climbed onto the block at a 3.5 cm raise, its raise returned to 0, the body did not follow,
+// and the toe's next swings set it down on the floor again in front of the face -- which it met from no raise, flagged up
+// from 1 cm, climbed, and was cleared again, four times in one bout.  A front climb says the face is traversable at that
+// height, not that the body is over it.  With the hold on, a raised front leg that climbs KEEPS its raise: its next hold_n
+// unflagged swings do not lower it (a flagged one still raises it), and it is released -- returned to 0 -- when a leg it does
+// not judge (a rear leg) climbs: the body is crossing.  A hold that runs out its swings decays as before.
 // Witnesses NOT used: the body's attitude (it fires on the backward tip, 2026-11-25), the toe's own pad and the stepper's
 // odometry over the step (chance at the face, 2026-11-30).
 #include <algorithm>
@@ -46,6 +53,7 @@ struct FaceRaise {
     double step_m_ = 0.0;        // 0 = off
     double max_m_ = 0.04, decay_ = 0.25, climb_m_ = 0.015;
     double cur_ratio_ = 4.0, cur_min_a_ = 0.15, dur_ratio_ = 1.6, en_ratio_ = 8.0, eta_ = 0.05;
+    int hold_n_ = 0;               // the hold: unflagged swings a climbed raise survives until a rear leg climbs (0 = off)
     int warm_ = 9; int legs_ = 3;   // the legs it judges and raises, a bit mask in the stepper's order (3 = the two front legs)
     double cur_tau_ticks_ = 3.0, stance_tau_ticks_ = 50.0; int wait_ticks_ = 100;
     bool on() const { return step_m_ > 0.0; }
@@ -58,9 +66,11 @@ struct FaceRaise {
     // books (carried)
     int64_t judged_ = 0, flagged_ = 0, by_cur_ = 0, by_dur_ = 0, by_en_ = 0, climbs_ = 0, climbs_raised_ = 0, dropped_ = 0, no_energy_ = 0;
     std::array<int64_t, 4> refused_{}, flags_leg_{};
+    int64_t holds_ = 0, releases_ = 0, hold_expired_ = 0;   // climbs that held their raise; holds released by a rear climb; holds that ran out
     double last_di_ = 0.0, last_dur_ = 0.0, last_en_ = -1.0; int last_flags_ = 0; int last_leg_ = -1;
     // episode: the raise per leg, the current's filters, the swing under way
     std::array<double, 4> raise_{};
+    std::array<int, 4> hold_left_{}; std::array<double, 4> h_lift_{};   // the hold's swings left per leg; every leg's last lift-off height
     bool have_i_ = false; double i_f_ = 0.0, i_st_ = 0.0;
     int64_t seq_ = 0; bool was_air_ = false; int leg_ = -1; int stage_ = 0;   // 0 none, 1 in the air, 2 landed (waiting for its energy)
     int64_t t0_ = 0, t_land_ = 0, e_steps0_ = 0; double i_pre_ = 0.0, peak_ = 0.0, h0_ = 0.0, dur_ = 0.0, di_ = 0.0; bool short_ = false; double cap_ = 1.0; int cls_ = 0;
@@ -83,8 +93,15 @@ struct FaceRaise {
             if (e_steps != e_steps0_ && e_leg == leg_) judge(e_base > 1e-12 ? e_ms / e_base : -1.0, false);
             else if (tick - t_land_ > wait_ticks_ || (air && !was_air_)) judge(-1.0, true);   // it never came (no IMU): judged without it
         }
+        // the hold's release: a leg it does not judge (a rear leg) landed climb_m above its lift-off -- the body is crossing
+        if (hold_n_ > 0 && landed && out_touched && out_leg >= 0 && out_leg < 4 && !covers(out_leg) && h_land - h_lift_[size_t(out_leg)] >= climb_m_) {
+            bool any = false;
+            for (size_t l = 0; l < 4; ++l) if (hold_left_[l] > 0) { hold_left_[l] = 0; raise_[l] = 0.0; any = true; }
+            if (any) ++releases_;
+        }
         // a step goes: a new swing, or the same step's re-lift (a hang or a stall's back-off set the toe down without a touch)
         if (air && !was_air_) {
+            if (ex_leg >= 0 && ex_leg < 4) h_lift_[size_t(ex_leg)] = h_from;
             if (stage_ == 1 && ex_leg != leg_) { ++dropped_; stage_ = 0; }
             if (stage_ == 0 && covers(ex_leg)) {
                 stage_ = 1; leg_ = ex_leg; t0_ = tick; i_pre_ = i_st_; peak_ = i_f_; h0_ = h_from; e_steps0_ = e_steps;
@@ -97,7 +114,9 @@ struct FaceRaise {
             short_ = short_lift; cap_ = cap; cls_ = raise_dt > 0.0 ? 1 : 0;
             if (out_touched && h_land - h0_ >= climb_m_) {   // climbed: the face was traversable at this height
                 ++climbs_; if (raise_[size_t(leg_)] > 0.0) ++climbs_raised_;
-                raise_[size_t(leg_)] = 0.0; stage_ = 0; last_leg_ = leg_; last_flags_ = 8;
+                if (hold_n_ > 0 && raise_[size_t(leg_)] > 0.0) { if (hold_left_[size_t(leg_)] == 0) ++holds_; hold_left_[size_t(leg_)] = hold_n_; }   // held until the body crosses
+                else raise_[size_t(leg_)] = 0.0;
+                stage_ = 0; last_leg_ = leg_; last_flags_ = 8;
                 return;
             }
             stage_ = 2; t_land_ = tick;
@@ -134,7 +153,8 @@ private:
             raise_[l] = std::min(lim, raise_[l] + step_m_);
             return;
         }
-        raise_[l] = std::max(0.0, raise_[l] - decay_ * step_m_);
+        if (hold_left_[l] > 0) { if (--hold_left_[l] == 0) ++hold_expired_; }   // a held raise does not decay until its swings run out
+        else raise_[l] = std::max(0.0, raise_[l] - decay_ * step_m_);
         ++n_;
         for (size_t c = 0; c < 3; ++c) {
             if (v[c] < 0.0) continue;
@@ -150,6 +170,7 @@ public:
         SP_PUT(keep, medc_); SP_PUT(keep, nc_); SP_PUT(keep, wb0_); SP_PUT(keep, wb1_);
         SP_PUT(keep, judged_); SP_PUT(keep, flagged_); SP_PUT(keep, by_cur_); SP_PUT(keep, by_dur_); SP_PUT(keep, by_en_); SP_PUT(keep, climbs_); SP_PUT(keep, climbs_raised_);
         SP_PUT(keep, dropped_); SP_PUT(keep, no_energy_); SP_PUT(keep, refused_); SP_PUT(keep, flags_leg_);
+        if (hold_n_ > 0) { SP_PUT(keep, holds_); SP_PUT(keep, releases_); SP_PUT(keep, hold_expired_); SP_PUT(ep, hold_left_); SP_PUT(ep, h_lift_); }
         SP_PUT(keep, last_di_); SP_PUT(keep, last_dur_); SP_PUT(keep, last_en_); SP_PUT(keep, last_flags_); SP_PUT(keep, last_leg_);
         SP_PUT(ep, raise_); SP_PUT(ep, seq_); SP_PUT(ep, have_i_); SP_PUT(ep, i_f_); SP_PUT(ep, i_st_); SP_PUT(ep, was_air_); SP_PUT(ep, leg_); SP_PUT(ep, stage_);
         SP_PUT(ep, t0_); SP_PUT(ep, t_land_); SP_PUT(ep, e_steps0_); SP_PUT(ep, i_pre_); SP_PUT(ep, peak_); SP_PUT(ep, h0_); SP_PUT(ep, dur_); SP_PUT(ep, di_); SP_PUT(ep, short_); SP_PUT(ep, cap_); SP_PUT(ep, cls_);
@@ -158,8 +179,10 @@ public:
         SP_GET(keep, medc_); SP_GET(keep, nc_); SP_GET(keep, wb0_); SP_GET(keep, wb1_);
         SP_GET(keep, judged_); SP_GET(keep, flagged_); SP_GET(keep, by_cur_); SP_GET(keep, by_dur_); SP_GET(keep, by_en_); SP_GET(keep, climbs_); SP_GET(keep, climbs_raised_);
         SP_GET(keep, dropped_); SP_GET(keep, no_energy_); SP_GET(keep, refused_); SP_GET(keep, flags_leg_);
+        SP_GET(keep, holds_); SP_GET(keep, releases_); SP_GET(keep, hold_expired_);
         SP_GET(keep, last_di_); SP_GET(keep, last_dur_); SP_GET(keep, last_en_); SP_GET(keep, last_flags_); SP_GET(keep, last_leg_);
         if (!ep) return;
+        SP_GET(*ep, hold_left_); SP_GET(*ep, h_lift_);
         SP_GET(*ep, raise_); SP_GET(*ep, seq_); SP_GET(*ep, have_i_); SP_GET(*ep, i_f_); SP_GET(*ep, i_st_); SP_GET(*ep, was_air_); SP_GET(*ep, leg_); SP_GET(*ep, stage_);
         SP_GET(*ep, t0_); SP_GET(*ep, t_land_); SP_GET(*ep, e_steps0_); SP_GET(*ep, i_pre_); SP_GET(*ep, peak_); SP_GET(*ep, h0_); SP_GET(*ep, dur_); SP_GET(*ep, di_); SP_GET(*ep, short_); SP_GET(*ep, cap_); SP_GET(*ep, cls_);
     }
