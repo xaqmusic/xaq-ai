@@ -178,7 +178,9 @@ const TOF8_COL_CLOSE := Color(1.00, 0.15, 0.15, 1.00)
 var _tof8_geom = null             # tof8.gd Model, used for its mount geometry only
 var _tof8_mmi: MultiMeshInstance3D = null
 var _tof8_show := true
-var _tof8_mirror := false         # swap left and right (the part's column order on this mount is not yet established)
+# The part's column 0 is on the ROBOT'S LEFT on this mount (operator, 2026-12-05, against a desk scene); the sim
+# model's beams put column 0 at body -X, the right, so the robot's columns are swapped onto it.  [H] undoes the swap.
+var _tof8_mirror := true
 var _tof8_seq := -1
 var _tof8_lbl: Label = null
 var _tof8_text := ""
@@ -1848,9 +1850,9 @@ func _tof8_update() -> void:
 		var sz: float = sizes[i]
 		mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(sz, sz, sz)), pts[i]))
 		mm.set_instance_color(i, cols[i])
-	_tof8_text = "8x8: %d/64 zones  %.1f Hz  nearest thing %s\n     mount pitch %.0f° down [PgUp/PgDn]%s   [T] %s   [H] mirror" % [
+	_tof8_text = "8x8: %d/64 zones  %.1f Hz  nearest thing %s\n     mount pitch %.0f° down [PgUp/PgDn]%s   [T] %s   [H] swap left-right" % [
 		pts.size(), float(b.get("hz", 0.0)), ("%.2f m" % nearest_thing) if is_finite(nearest_thing) else "none",
-		_tof8_geom.pitch_deg, " · MIRRORED" if _tof8_mirror else "", "hide" if _tof8_show else "show"]
+		_tof8_geom.pitch_deg, "" if _tof8_mirror else " · LEFT-RIGHT SWAPPED", "hide" if _tof8_show else "show"]
 
 
 func _clear_touches() -> void:

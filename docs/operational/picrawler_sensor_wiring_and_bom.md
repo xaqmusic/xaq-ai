@@ -3143,9 +3143,10 @@ Open before it goes into benchd:
    64-byte transactions (`--tof8-hz`, `pi_host/PROTOCOL.md`): tick p95 22–28 % of budget
    against 14 % with the thread off, no overruns, one trial at rest. Under a brain it is
    still not read.
-2. **No tape check yet.** The distances have not been compared with a ruler, and the
-   grid's orientation relative to the body (which row is forward, which column is left)
-   is not established.
+2. **No tape check yet.** The distances have not been compared with a ruler. The grid's
+   orientation is established (2026-12-05, a box set at an angle on the desk, seen by the
+   overhead webcam): row 0 is the top of the field and column 0 is the robot's left. The
+   box face's angle read 36.5° from the field and 37.5° from the webcam image.
 3. **A re-init is a 2.3 s firmware upload**, so recovery after an 8x8 reset cannot run
    inside the tick the way the belly part's does.
 

@@ -331,7 +331,7 @@ that reads the VL53L5CX at `0x2A` on its own bus handle, in 64-byte transactions
              "last_error", "mm": [64], "status": [64], "ok": [64]}
 
 `mm` is the part's distance per zone **along its optical axis** (not the slant range `sense.tof8` carries), row-major
-in the part's own order; `status` is ST's target status; `ok` is 1 where a target was detected with status 5 or 9.
+in the part's own order (row 0 the top of the field, column 0 the robot's left); `status` is ST's target status; `ok` is 1 where a target was detected with status 5 or 9.
 A zone with `ok` 0 still has a number in `mm`, and it means nothing. `tof8` is `null` without the flag.
 
 Cost on the servo tick, robot at rest, one trial each (tick wall time as a share of the 20 ms budget):
@@ -346,8 +346,9 @@ The bench dashboard (`the_bench.tscn`) draws each new frame at once and keeps no
 the point it saw, sized to the zone's footprint, placed with the sim's mount model (`scripts/tof8.gd`) at 62 mm
 above the chassis bottom and a pitch of 16° down (fitted from a floor capture; `[PgUp]`/`[PgDn]` change it by 1°,
 `OGMA_BENCH_TOF8_PITCH_DEG` sets it). Green = the zone reaches the floor the belly clearance predicts, orange = it
-stops short (a thing), red = inside 10 cm; this colouring is a display rule. `[T]` hides the field, `[H]` swaps left
-and right (the part's column order on this mount is not yet established). `OGMA_BENCH_FAKE_TOF8=1` draws a flat floor
+stops short (a thing), red = inside 10 cm; this colouring is a display rule. `[T]` hides the field. The part's column 0 is on the
+robot's left on this mount (operator, 2026-12-05, against a desk scene), and the dashboard draws it there; `[H]`
+swaps left and right. `OGMA_BENCH_FAKE_TOF8=1` draws a flat floor
 with no robot.
 
 ## The staircase and the terrain memory (2026-11-07)
