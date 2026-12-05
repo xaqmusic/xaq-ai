@@ -18,7 +18,7 @@ HAT pinout from [SunFounder's hardware introduction](https://docs.sunfounder.com
 | **SPI** | 7-pin P2.54: `BSY(GPIO6) · CS(CE0/GPIO8) · SCK(GPIO11) · MI(GPIO9) · MO(GPIO10) · 3V3 · GND` | **ICM-20948** |
 | ADC | **A0–A3** user, 3-pin P2.54, **12-bit, 3.3 V reference**; A4 = battery via 20K/10K | 4 × FSR |
 | Servo PWM | **12 channels P0–P11**, 3-pin P2.54, **5 V rail** | the 12 MG90S (existing) |
-| Digital | D0→GPIO17, D1→GPIO4, D2→GPIO27, D3→GPIO22 | **ultrasonic trig = D2, echo = D3** — ✅ **MEASURED 2026-08-30** (§7); **D0/D1 are the free pair**, not D2/D3 |
+| Digital | D0→GPIO17, D1→GPIO4, D2→GPIO27, D3→GPIO22 | **ultrasonic trig = D2, echo = D3** — ✅ **MEASURED 2026-08-30** (§7); **D0 = the belly ToF's XSHUT (2026-12-05, §9.0)**; D1 is the one free pin |
 | Power in | 6.0–8.4 V, XH2.54 3-pin — **`−` / mid tap / `+`**, ✅ MEASURED 2026-09-05 (§3.2) | the INA219 goes **here**, in the `+` leg only (§3) |
 
 ⚠ **Almost every GPIO is consumed by the HAT.** Only GPIO7 (CE1) and GPIO20 (NC) are unlisted,
@@ -31,6 +31,7 @@ connectors** — which, as it happens, it all does.
 |---|---|---|
 | `0x14` | HAT MCU — servos + ADC | I²C |
 | `0x29` | VL53L0X belly ToF | I²C — ✅ **PRESENT 2026-09-07**, model ID `0xEE` (§9) |
+| `0x2A` | 8x8 multizone ToF (id `0xF0`, rev `0x02`) | I²C — ✅ **PRESENT 2026-12-05**. Powers up at `0x29`; benchd moves it at start-up (§9.0). Ranges from the bench tool; not yet read by benchd |
 | `0x40` | INA219 | I²C |
 | — | ICM-20948 | **SPI CE0** (off the I²C bus by design) — ✅ **PRESENT 2026-09-10**, `WHO_AM_I` `0xEA` (§4.0) |
 
@@ -3085,6 +3086,67 @@ capture in §3.5–§3.9 predates benchd owning the part and is unaffected.
 
 ## 9. The VL53L0X belly rangefinder — ✅ FITTED AND CALIBRATED 2026-09-07
 
+### 9.0 Two ToF parts on one bus (2026-12-05)
+
+An 8x8 multizone ToF (pins `LPn INT SDA SCL GND VIN`; device id `0xF0`, revision `0x02`)
+was added on the QWIIC connector. It powers up at `0x29`, the belly part's address, and
+either part forgets a changed address when it loses power.
+
+| Wire | From | To |
+|---|---|---|
+| QWIIC black / red / blue / yellow | HAT `GND` / `3V3` / `SDA` / `SCL` | 8x8 `GND` / `VIN` / `SDA` / `SCL` |
+| one signal wire | HAT **D0** signal pin (GPIO17) | belly VL53L0X **`XSHUT`** |
+| — | 8x8 `LPn`, `INT` | not connected |
+
+`ogma_benchd` separates them at start-up (`pi_host/include/ogma/hw/TofPair.hpp`): XSHUT
+low, move the 8x8 to `0x2A`, XSHUT high, then the belly part's usual init. The belly part
+keeps `0x29`. `--tof-xshut-gpio -1` turns the sequence off.
+
+Every 2 s benchd checks that `0x2A` still answers. An 8x8 that reset is back at `0x29` on
+top of the belly part; benchd then repeats the sequence and re-initialises the belly part.
+The frame carries `tof_pair: {outcome, present_8x8, splits, lost}`.
+
+Bench check 2026-12-05, robot at rest, one run of each case:
+
+| Case | Result |
+|---|---|
+| Cold start, both parts at `0x29` | `split`; belly 81–82 mm `valid` |
+| 8x8 put back at `0x29` while benchd ran | belly read 17 mm with status `hardware` (flagged invalid) until the next check; then `lost 1`, `splits 2`, `reinits 1`, belly 81 mm `valid` |
+| Restart with the pair already separated | `already_split`; belly part not reset |
+
+During the up-to-2 s window after an 8x8 reset the belly reading is two chips answering at
+once. In this one case its status was not `valid`; that is one observation, not a guarantee.
+
+**Ranging (bench tool only).** The part is a VL53L5CX. It runs firmware the host uploads at
+every power-up; `pi_host/src/Vl53l5cx.cpp` drives ST's own API (stm32duino/VL53L5CX 1.2.3,
+BSD-3-Clause, fetched at build time) over `I2cBus`. `hat_tool tof8 probe` prints one 8x8
+frame in mm; `hat_tool tof8 watch [sec] [hz]` prints a stream and the bus cost. Stop
+`ogma-benchd` first (the bus has one owner) and start it again afterwards.
+
+First run 2026-12-05, robot at rest, sensor as mounted, 10 Hz, one 3 s run:
+
+| Quantity | Value |
+|---|---|
+| Firmware upload + init | 2260 ms (bus at 400 kHz) |
+| Frames | 31 in 3.1 s |
+| Bus time per frame read | 16.8 ms mean and max (three transactions of up to 256 bytes) |
+| Bus time per empty poll | 0.25 ms |
+| Zones not usable | 3.8 %, of which the first frame (status 6 in every zone) is 3.2 % |
+
+The frame carries distance, ST's target status, range sigma, signal rate and target count
+per zone; a zone is usable when a target is detected and the status is 5 or 9.
+
+Open before it goes into benchd:
+
+1. **Bus cost.** 16.8 ms per frame is most of the 20 ms servo tick, on the bus the servos
+   and the belly ToF share. It needs fewer outputs per frame, or a read split across
+   ticks, before it can run under a brain.
+2. **No tape check yet.** The distances have not been compared with a ruler, and the
+   grid's orientation relative to the body (which row is forward, which column is left)
+   is not established.
+3. **A re-init is a 2.3 s firmware upload**, so recovery after an 8x8 reset cannot run
+   inside the tick the way the belly part's does.
+
 The downward belly-clearance channel: the `gc_raw` / `gc_norm` signal the promoted height
 homeostat rides. **Not** the forward ultrasonic (§7) — separate sensors, separate jobs, and
 crossing them would corrupt a promoted lever silently.
@@ -3101,7 +3163,7 @@ the module about **4 mm below the top of the HAT**, looking down.
 | which face points down | the one carrying the **two shiny apertures** — VCSEL emitter and SPAD receiver, ~2.8 mm apart. On this breakout the chip is on the component side, so the **board mounts component-side-down**, connector facing up |
 | cover glass | **none.** Open path to the floor. Any window over the aperture couples emitter light straight into the receiver, and fixing that needs an air gap, an opaque barrier between the apertures, and a crosstalk calibration |
 | protective film | **removed.** Left on it does not block the reading — it gives a plausible wrong one |
-| XSHUT | **not wired.** The breakout pulls it up; `0x29` answering is the proof |
+| XSHUT | **HAT D0 (GPIO17) since 2026-12-05** (§9.0); before that, not wired. The breakout pulls it up |
 | rigidity | boom + standoff, no tape. Measured sd is **1.51 mm, identical to the same sensor's sd on a static bench target** — so the mount contributes no measurable noise, and the spread is all sensor |
 
 ⚠ **The cone is ~25° full angle**, so the spot is `0.44 × distance` across: ~29 mm at the

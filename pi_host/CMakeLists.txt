@@ -19,6 +19,7 @@ add_library(ogma_hw
   src/McuReset.cpp
   src/Ina219.cpp
   src/Vl53l0x.cpp
+  src/TofPair.cpp
   src/Icm20948.cpp
   src/ResourceMonitor.cpp
 )
@@ -33,8 +34,28 @@ target_include_directories(ogma_hw PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
 # note in cpp_core/CMakeLists.txt for the measurement.  No-op on x86.
 target_compile_options(ogma_hw PRIVATE -Wall -Wextra -ffp-contract=off)
 
+# ogma_tof8 — the VL53L5CX 8x8 ToF.  ST's API is compiled unmodified from ST's Arduino
+# library (BSD-3-Clause; it carries the firmware image the part needs at every power-up),
+# against a two-header stand-in for the Arduino core; src/Vl53l5cx.cpp is the platform
+# layer and the only file that sees ST's headers.  A separate library so ogma_hw's build
+# stays seconds long.  Pinned by commit (tag 1.2.3).
+include(FetchContent)
+FetchContent_Declare(st_vl53l5cx
+  GIT_REPOSITORY https://github.com/stm32duino/VL53L5CX.git
+  GIT_TAG e904f764c1bdd2c35032cb4e9f9bbfdd94329865)
+FetchContent_MakeAvailable(st_vl53l5cx)
+add_library(ogma_tof8 src/Vl53l5cx.cpp ${st_vl53l5cx_SOURCE_DIR}/src/vl53l5cx_api.cpp)
+target_include_directories(ogma_tof8 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/include
+                                     PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/third_party/vl53l5cx_shim
+                                             ${st_vl53l5cx_SOURCE_DIR}/src)
+# Outputs the frame does not carry are switched off in ST's code: every one is bus time.
+target_compile_definitions(ogma_tof8 PRIVATE VL53L5CX_DISABLE_AMBIENT_PER_SPAD VL53L5CX_DISABLE_NB_SPADS_ENABLED
+                                             VL53L5CX_DISABLE_REFLECTANCE_PERCENT VL53L5CX_DISABLE_MOTION_INDICATOR)
+set_source_files_properties(${st_vl53l5cx_SOURCE_DIR}/src/vl53l5cx_api.cpp PROPERTIES COMPILE_OPTIONS "-w")
+target_link_libraries(ogma_tof8 PUBLIC ogma_hw)
+
 add_executable(hat_tool tools/hat_tool.cpp)
-target_link_libraries(hat_tool PRIVATE ogma_hw)
+target_link_libraries(hat_tool PRIVATE ogma_hw ogma_tof8)
 
 # ogma_benchd — the bench daemon (PROTOCOL.md): ZMQ REP verbs + PUB telemetry over the driver.
 find_package(PkgConfig REQUIRED)
@@ -91,7 +112,7 @@ if(PI_HOST_BUILD_TESTS)
   enable_testing()
   # test_leg_model runs the stepper's own solver on the packed model: LegSolver is a plain component (no bus, no core
   # library), so its one source is compiled into the test and the seconds-long loop stays.
-  add_executable(test_hw tests/test_hw.cpp tests/test_brain_inputs.cpp tests/test_actuation.cpp tests/test_leg_model.cpp
+  add_executable(test_hw tests/test_hw.cpp tests/test_tof_pair.cpp tests/test_brain_inputs.cpp tests/test_actuation.cpp tests/test_leg_model.cpp
                  ${CMAKE_CURRENT_SOURCE_DIR}/../cpp_core/src/ogma/body/LegSolver.cpp)
   target_link_libraries(test_hw PRIVATE ogma_hw gtest_main nlohmann_json::nlohmann_json)
   # The brain-input tests read the REAL calibration files (servo map, exported body), so a

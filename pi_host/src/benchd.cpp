@@ -29,6 +29,7 @@
 #include "ogma/hw/Ina219.hpp"
 #include "ogma/hw/Vl53l0x.hpp"
 #include "ogma/hw/TofRecovery.hpp"
+#include "ogma/hw/TofPair.hpp"
 #include "ogma/hw/RailGuard.hpp"
 #include "ogma/body/StrideOdometry.hpp"   // ground_clearance_boom
 #include "ogma/hw/Icm20948.hpp"
@@ -133,6 +134,9 @@ bool   g_tof_override = false;
 // belly's 0-56 mm range clears the part's unreliable short end, and only a tape measure
 // knows by how much.  0 = flush, which is the pre-bench default and not a fitted value.
 double g_tof_offset_mm = 0.0;
+// The belly part's XSHUT line (TofPair.hpp): HAT D0 = GPIO17.  -1 = not wired, and the
+// daemon then never touches a GPIO or the 8x8's address.
+int    g_tof_xshut_gpio = 17;
 // Boom geometry (BOM §9.1 "as built").  ⚠ sensor-above-belly is the SAME fitted number as
 // the mount offset -- expressing the offset from the belly plane is what removes the need
 // for a third constant the robot has never measured (see ground_clearance_boom).
@@ -343,6 +347,13 @@ struct State {
     // Belly clearance (BOM 2 #4).  Instrument only -- nothing in this daemon steers on
     // it.  null when the part is absent, and benchd then behaves exactly as before.
     std::unique_ptr<Vl53l0x> tof;
+    // ---- the 8x8 on the same bus (TofPair.hpp, 2026-12-05) ---------------------------
+    std::unique_ptr<GpioOut> tof_xshut;    // null: line not wired or not available
+    std::string tof_pair   = "off";        // outcome of the last split()
+    bool    tof8_present   = false;        // the 8x8 answered at its moved address
+    int     tof_pair_splits = 0;           // times the 8x8 had to be moved (1 = power-on)
+    int     tof8_lost      = 0;            // times its address went silent afterwards
+    int64_t tof8_check_ms  = 0;
     bool    tof_ok        = false;
     uint16_t tof_raw_mm   = 0;        // as the chip reported it, before the offset
     double  tof_m         = 0.0;      // belly clearance, m -- raw minus the mount offset
@@ -552,6 +563,39 @@ struct State {
     // between restarts and reinits is diagnostic: if a cheap restart keeps working, the
     // part is losing its ranging state; if only a full init does, it is losing config.
     TofRecoveryPolicy tof_policy{};
+
+    // Separate the two parts.  Returns true when the belly part went through a hardware
+    // reset and therefore needs init() before it can range.
+    bool tof_split() {
+        if (!tof_xshut) return false;
+        const auto r = TofPair::split(bus, [this](bool h) { tof_xshut->set(h); });
+        tof_pair = TofPair::name(r.outcome);
+        tof8_present = r.outcome == TofPair::Outcome::Split || r.outcome == TofPair::Outcome::AlreadySplit;
+        if (r.outcome == TofPair::Outcome::Split) ++tof_pair_splits;
+        record("tof_pair", {{"outcome", tof_pair}, {"detail", r.detail},
+                            {"belly_reset", r.belly_was_reset}, {"splits", tof_pair_splits}});
+        return r.belly_was_reset;
+    }
+
+    // An 8x8 that reset is back at 0x29 on top of the belly part, and the belly readings
+    // are then two chips answering at once -- a confound that looks like a reading.  One
+    // two-byte write every 2 s asks whether it is still where it was put.
+    void watch_tof8() {
+        if (!tof8_present) return;
+        const int64_t now = mono_ms();
+        if (now - tof8_check_ms < 2000) return;
+        tof8_check_ms = now;
+        bool there = true;
+        try { bus.write(TofPair::ADDR_8X8, {0x00, 0x00}); } catch (const std::exception&) { there = false; }
+        if (there) return;
+        ++tof8_lost;
+        record("tof8_lost", {{"count", tof8_lost}});
+        const bool belly_reset = tof_split();
+        if (belly_reset && tof) {
+            try { tof->init(); tof->start_continuous(); ++tof_reinits; }
+            catch (const std::exception& e) { ++tof_errors; record("tof_recover_failed", {{"what", e.what()}, {"after", "tof8_lost"}}); }
+        }
+    }
 
     void tof_recover(int64_t age_ms, bool full) {
         const int64_t t0 = mono_ms();
@@ -981,6 +1025,7 @@ struct State {
             if (bus_errors % 50 == 1) record("bus_error", {{"where", "adc"}, {"what", e.what()}, {"count", bus_errors}});
         }
         sample_ina();
+        watch_tof8();
         sample_tof();
         const double vbat = adc[4].get<int>() * RobotHat::ADC_VREF / RobotHat::ADC_MAX * RobotHat::VBAT_DIV;
         // SPEC 4.6 — low-voltage auto-safe.  The HAT powers the Pi too, so a dying pack
@@ -1150,6 +1195,8 @@ struct State {
                                    {"age_ms", tof_fresh_ms ? std::max<int64_t>(0, now - tof_fresh_ms) : -1},
                                    {"errors", tof_errors}}
                              : json(nullptr)},
+                {"tof_pair", {{"outcome", tof_pair}, {"present_8x8", tof8_present},
+                              {"splits", tof_pair_splits}, {"lost", tof8_lost}}},
                 // Attitude.  ⚠ There is NO ground truth on hardware, so the honest health
                 // reading is disagree_deg -- accelerometer-only gravity-up against the
                 // fused estimate, both computable on-robot.  When the filter is working
@@ -2110,6 +2157,7 @@ int main(int argc, char** argv) {
         else if (a == "--pose-stagger-ms") g_pose_stagger_ticks = std::max(0, std::atoi(argv[i + 1]) / 20);
         else if (a == "--r-shunt") { g_r_shunt = std::atof(argv[i + 1]); g_r_shunt_override = true; }
         else if (a == "--tof-offset") { g_tof_offset_mm = std::atof(argv[i + 1]); g_tof_override = true; }
+        else if (a == "--tof-xshut-gpio") g_tof_xshut_gpio = std::atoi(argv[i + 1]);
         else if (a == "--normal-slew") g_normal_slew_us = std::max(1, std::atoi(argv[i + 1]));
         else if (a == "--state-pub") g_state_pub_port = std::max(0, std::atoi(argv[i + 1]));
         else if (a == "--vbat-sustain-ms") g_vbat_sustain_ms = std::max(0, std::atoi(argv[i + 1]));
@@ -2161,6 +2209,17 @@ int main(int argc, char** argv) {
     } catch (const std::exception& e) {
         S.ina.reset();
         std::fprintf(stderr, "benchd: no INA219 (%s) — current telemetry disabled\n", e.what());
+    }
+    // Before either ToF is spoken to: the 8x8 powers up at the belly part's address.
+    if (g_tof_xshut_gpio >= 0) {
+        try {
+            S.tof_xshut = std::make_unique<GpioOut>(unsigned(g_tof_xshut_gpio), true, "ogma_benchd ToF XSHUT");
+            S.tof_split();
+            std::printf("ogma_benchd: ToF pair %s (XSHUT on GPIO%d; 8x8 %s)\n", S.tof_pair.c_str(),
+                        g_tof_xshut_gpio, S.tof8_present ? "at 0x2A" : "absent");
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "benchd: no ToF XSHUT line (%s) — the 8x8, if fitted, stays at 0x29\n", e.what());
+        }
     }
     // Same contract: instrument only, absent part => "tof": null and nothing else moves.
     // init() is the whole ~80-write boot sequence; it either completes or throws, because

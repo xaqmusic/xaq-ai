@@ -18,7 +18,10 @@
 #include "ogma/hw/ServoDriver.hpp"
 #include "ogma/hw/Ina219.hpp"
 #include "ogma/hw/Vl53l0x.hpp"
+#include "ogma/hw/Vl53l5cx.hpp"
+#include "ogma/hw/TofPair.hpp"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
@@ -45,7 +48,7 @@ static void run_ticks(ServoDriver& d, RobotHat& hat, int ch, int n, bool show_vb
 }
 
 int main(int argc, char** argv) {
-    if (argc < 2) { std::fprintf(stderr, "usage: hat_tool vbat|adc|limp|pulse|sweep|ina|tof ...\n"); return 2; }
+    if (argc < 2) { std::fprintf(stderr, "usage: hat_tool vbat|adc|limp|pulse|sweep|ina|tof|tof8 ...\n"); return 2; }
     const std::string verb = argv[1];
     try {
         LinuxI2cBus bus("/dev/i2c-1");
@@ -153,6 +156,63 @@ int main(int argc, char** argv) {
             }
             std::fprintf(stderr, "usage: hat_tool ina probe|capture|sag ...\n");
             return 2;
+        }
+        if (verb == "tof8") {
+            // The 8x8 (Vl53l5cx.hpp).  It must already be at 0x2A: benchd's start-up moves
+            // it there (TofPair.hpp).  ⚠ Its frames are ~16 ms of bus time each, so run
+            // this with the robot at rest, not under a brain.
+            const std::string sub = argc > 2 ? argv[2] : "probe";
+            if (sub != "probe" && sub != "watch") { std::fprintf(stderr, "usage: hat_tool tof8 probe | watch [sec] [hz]\n"); return 2; }
+            const double secs = sub == "watch" && argc > 3 ? std::atof(argv[3]) : 0.0;
+            const int    hz   = argc > 4 ? std::atoi(argv[4]) : 10;
+            using clk = std::chrono::steady_clock;
+            auto ms_since = [](clk::time_point t) { return std::chrono::duration<double, std::milli>(clk::now() - t).count(); };
+            if (!TofPair::is_8x8(bus, Vl53l5cx::ADDR_MOVED)) {
+                std::fprintf(stderr, "no 8x8 at 0x%02X — if it is at 0x29, start ogma_benchd once to move it\n", Vl53l5cx::ADDR_MOVED);
+                return 1;
+            }
+            Vl53l5cx tof8(bus);
+            auto t0 = clk::now();
+            tof8.init();
+            std::printf("VL53L5CX 0x%02X   firmware upload + init %.0f ms\n", Vl53l5cx::ADDR_MOVED, ms_since(t0));
+            tof8.start(hz);
+            auto print_frame = [](const Vl53l5cx::Frame& f) {
+                int nvalid = 0;
+                for (int row = 0; row < 8; ++row) {
+                    for (int col = 0; col < 8; ++col) {
+                        const int z = row * 8 + col;
+                        if (f.valid[z]) { std::printf(" %5d", int(f.distance_mm[z])); ++nvalid; }
+                        else            std::printf("  x(%2u)", unsigned(f.status[z]));
+                    }
+                    std::printf("\n");
+                }
+                return nvalid;
+            };
+            Vl53l5cx::Frame f;
+            long n = 0, zones_bad = 0; double read_ms_sum = 0, read_ms_max = 0, idle_ms_sum = 0; long idle_n = 0;
+            const auto start = clk::now();
+            while (true) {
+                const auto r0 = clk::now();
+                const bool got = tof8.read_ready(f);
+                const double took = ms_since(r0);
+                if (!got) {
+                    idle_ms_sum += took; ++idle_n;
+                    if (ms_since(start) > (secs > 0 ? secs * 1000.0 : 3000.0) + 3000.0) break;
+                    std::this_thread::sleep_for(std::chrono::milliseconds(5));
+                    continue;
+                }
+                read_ms_sum += took; read_ms_max = std::max(read_ms_max, took); ++n;
+                std::printf("frame %ld   %.0f ms   (mm; x(status) = not a usable range)\n", n, ms_since(start));
+                zones_bad += 64 - print_frame(f);
+                std::fflush(stdout);
+                if (secs <= 0.0 || ms_since(start) >= secs * 1000.0) break;
+            }
+            tof8.stop();
+            std::printf("%ld frames in %.1f s at %d Hz asked; %.1f%% of zones unusable\n"
+                        "bus time: frame read mean %.1f ms, max %.1f ms; empty poll mean %.2f ms\n",
+                        n, ms_since(start) / 1000.0, hz, n ? 100.0 * zones_bad / (64.0 * n) : 0.0,
+                        n ? read_ms_sum / n : 0.0, read_ms_max, idle_n ? idle_ms_sum / idle_n : 0.0);
+            return n > 0 ? 0 : 1;
         }
         if (verb == "tof") {
             const std::string sub = argc > 2 ? argv[2] : "probe";
