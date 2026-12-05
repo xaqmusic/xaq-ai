@@ -30,6 +30,7 @@
 #include "ogma/hw/Vl53l0x.hpp"
 #include "ogma/hw/TofRecovery.hpp"
 #include "ogma/hw/TofPair.hpp"
+#include "ogma/hw/Vl53l5cx.hpp"
 #include "ogma/hw/RailGuard.hpp"
 #include "ogma/body/StrideOdometry.hpp"   // ground_clearance_boom
 #include "ogma/hw/Icm20948.hpp"
@@ -137,6 +138,11 @@ double g_tof_offset_mm = 0.0;
 // The belly part's XSHUT line (TofPair.hpp): HAT D0 = GPIO17.  -1 = not wired, and the
 // daemon then never touches a GPIO or the 8x8's address.
 int    g_tof_xshut_gpio = 17;
+// The 8x8 (Vl53l5cx.hpp): frames per second read by tof8_thread, 0 = the part is never
+// spoken to after the address split.  Read in BENCH mode only: under a brain its bus
+// traffic would change the conditions of every run, and it is not an admitted channel.
+int    g_tof8_hz = 0;
+std::string g_i2c_dev = "/dev/i2c-1";
 // Boom geometry (BOM §9.1 "as built").  ⚠ sensor-above-belly is the SAME fitted number as
 // the mount offset -- expressing the offset from the belly plane is what removes the need
 // for a third constant the robot has never measured (see ground_clearance_boom).
@@ -354,6 +360,23 @@ struct State {
     int     tof_pair_splits = 0;           // times the 8x8 had to be moved (1 = power-on)
     int     tof8_lost      = 0;            // times its address went silent afterwards
     int64_t tof8_check_ms  = 0;
+    // ---- the 8x8's frames (tof8_thread writes, frame() reads; tof8_m guards) ----------
+    std::mutex tof8_m;
+    Vl53l5cx::Frame tof8_frame{};
+    std::string tof8_state = "off";        // off | init | ranging | paused | fault
+    uint64_t tof8_seq      = 0;
+    int64_t tof8_frame_ms  = 0;
+    double  tof8_hz_meas   = 0.0;
+    double  tof8_read_ms   = 0.0;          // bus time of the last frame read
+    int     tof8_inits     = 0;
+    int     tof8_errors    = 0;
+    std::string tof8_last_error;
+    // The hand-off for an 8x8 that stopped answering: the thread raises the request and
+    // goes quiet; the tick thread runs the address split (it owns the belly part and the
+    // XSHUT line) and bumps the generation; the thread then re-initialises.
+    std::atomic<bool> tof8_thread_on{false};
+    std::atomic<bool> tof8_split_wanted{false};
+    std::atomic<int>  tof8_split_gen{0};
     bool    tof_ok        = false;
     uint16_t tof_raw_mm   = 0;        // as the chip reported it, before the offset
     double  tof_m         = 0.0;      // belly clearance, m -- raw minus the mount offset
@@ -581,6 +604,22 @@ struct State {
     // are then two chips answering at once -- a confound that looks like a reading.  One
     // two-byte write every 2 s asks whether it is still where it was put.
     void watch_tof8() {
+        if (tof8_thread_on && !brain_mode()) {
+            // In bench mode the thread speaks to the part all the time, so it is the
+            // liveness check, and a probe from here would move the part's read index under
+            // it.  Under a brain the thread is quiet and the probe below runs as before.
+            if (!tof8_split_wanted) return;
+            ++tof8_lost;
+            record("tof8_lost", {{"count", tof8_lost}, {"by", "tof8_thread"}});
+            const bool reset = tof_split();
+            if (reset && tof) {
+                try { tof->init(); tof->start_continuous(); ++tof_reinits; }
+                catch (const std::exception& e) { ++tof_errors; record("tof_recover_failed", {{"what", e.what()}, {"after", "tof8_lost"}}); }
+            }
+            tof8_split_wanted = false;
+            ++tof8_split_gen;
+            return;
+        }
         if (!tof8_present) return;
         const int64_t now = mono_ms();
         if (now - tof8_check_ms < 2000) return;
@@ -595,6 +634,25 @@ struct State {
             try { tof->init(); tof->start_continuous(); ++tof_reinits; }
             catch (const std::exception& e) { ++tof_errors; record("tof_recover_failed", {{"what", e.what()}, {"after", "tof8_lost"}}); }
         }
+    }
+
+    // The 8x8's latest frame.  mm is ST's distance per zone, row-major as the part
+    // reports it; ok[z] is the usable test (a target, status 5 or 9).  A zone that is not
+    // ok still carries a number, and that number means nothing.
+    json tof8_json(int64_t now) {
+        if (g_tof8_hz <= 0) return json(nullptr);
+        std::lock_guard<std::mutex> lk(tof8_m);
+        json j{{"state", tof8_state}, {"seq", tof8_seq}, {"hz", tof8_hz_meas}, {"read_ms", tof8_read_ms},
+               {"age_ms", tof8_frame_ms ? std::max<int64_t>(0, now - tof8_frame_ms) : -1},
+               {"inits", tof8_inits}, {"errors", tof8_errors}, {"last_error", tof8_last_error}};
+        if (tof8_seq > 0) {
+            json mm = json::array(), st = json::array(), ok = json::array();
+            for (int z = 0; z < Vl53l5cx::ZONES; ++z) {
+                mm.push_back(tof8_frame.distance_mm[z]); st.push_back(tof8_frame.status[z]); ok.push_back(tof8_frame.valid[z] ? 1 : 0);
+            }
+            j["mm"] = std::move(mm); j["status"] = std::move(st); j["ok"] = std::move(ok);
+        }
+        return j;
     }
 
     void tof_recover(int64_t age_ms, bool full) {
@@ -1197,6 +1255,7 @@ struct State {
                              : json(nullptr)},
                 {"tof_pair", {{"outcome", tof_pair}, {"present_8x8", tof8_present},
                               {"splits", tof_pair_splits}, {"lost", tof8_lost}}},
+                {"tof8", tof8_json(now)},
                 // Attitude.  ⚠ There is NO ground truth on hardware, so the honest health
                 // reading is disagree_deg -- accelerometer-only gravity-up against the
                 // fused estimate, both computable on-robot.  When the filter is working
@@ -1633,6 +1692,60 @@ void telemetry_thread(State& S, void* pub) {
         // multi-part messages, and SUB filtering is a prefix match, so the topic rides in-band.
         const std::string msg = "bench " + body;
         zmq_send(pub, msg.data(), msg.size(), ZMQ_DONTWAIT);
+    }
+}
+
+// The 8x8 ToF, on its own thread and its own bus handle (Vl53l5cx.hpp).  A frame is ~700
+// bytes; read here in 64-byte transactions (~1.6 ms each at 400 kHz) with a 2 ms pause
+// between them, so the servo tick's own transactions get through in the pauses.  The handle is a second,
+// unclaimed one: this thread only ever addresses 0x2A, and nothing else in the daemon
+// does while it runs (watch_tof8 stands down), so the two handles cannot cross.
+// BENCH MODE ONLY: under a brain the part is left ranging and is not read.
+void tof8_thread(State& S) {
+    using clk = std::chrono::steady_clock;
+    auto set_state = [&](const char* st) { std::lock_guard<std::mutex> lk(S.tof8_m); S.tof8_state = st; };
+    auto nap = [](int ms) { for (int i = 0; i < ms / 20 && g_run; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20)); };
+    int failures = 0;
+    while (g_run) {
+        try {
+            set_state("init");
+            LinuxI2cBus bus(g_i2c_dev, false);
+            Vl53l5cx dev(bus);
+            dev.set_chunk(64, 2);
+            dev.init();
+            dev.start(g_tof8_hz);
+            { std::lock_guard<std::mutex> lk(S.tof8_m); ++S.tof8_inits; S.tof8_state = "ranging"; }
+            S.record("tof8_init", {{"hz", g_tof8_hz}});
+            failures = 0;
+            const int poll_ms = std::max(5, 1000 / g_tof8_hz / 4);
+            auto last = clk::now();
+            bool paused = false;
+            while (g_run) {
+                bool brain; { std::lock_guard<std::mutex> lk(S.m); brain = S.brain_mode(); }
+                if (brain != paused) { paused = brain; set_state(paused ? "paused" : "ranging"); }
+                if (paused) { std::this_thread::sleep_for(std::chrono::milliseconds(100)); continue; }
+                Vl53l5cx::Frame f;
+                const auto t0 = clk::now();
+                if (!dev.read_ready(f)) { std::this_thread::sleep_for(std::chrono::milliseconds(poll_ms)); continue; }
+                const auto t1 = clk::now();
+                const double dt = std::chrono::duration<double>(t1 - last).count();
+                last = t1;
+                std::lock_guard<std::mutex> lk(S.tof8_m);
+                S.tof8_frame = f; ++S.tof8_seq; S.tof8_frame_ms = mono_ms();
+                S.tof8_read_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                if (dt > 0.0 && dt < 2.0) S.tof8_hz_meas += 0.2 * (1.0 / dt - S.tof8_hz_meas);
+            }
+            try { dev.stop(); } catch (const std::exception&) {}
+        } catch (const std::exception& e) {
+            { std::lock_guard<std::mutex> lk(S.tof8_m); ++S.tof8_errors; S.tof8_last_error = e.what(); S.tof8_state = "fault"; }
+            S.record("tof8_fault", {{"what", e.what()}, {"failures", failures + 1}});
+            // Most likely the part reset and is back at 0x29 on top of the belly part: ask
+            // the tick thread for the address split and wait for it before trying again.
+            const int gen = S.tof8_split_gen;
+            S.tof8_split_wanted = true;
+            for (int i = 0; i < 150 && g_run && S.tof8_split_gen == gen; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            nap(++failures <= 3 ? 1000 : 30000);
+        }
     }
 }
 
@@ -2149,7 +2262,7 @@ int main(int argc, char** argv) {
     int rep_port = 5590, pub_port = 5591; std::string rescue_name_arg = "rescue";
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i];
-        if (a == "--body") body = argv[i + 1]; else if (a == "--i2c") dev = argv[i + 1];
+        if (a == "--body") body = argv[i + 1]; else if (a == "--i2c") { dev = argv[i + 1]; g_i2c_dev = dev; }
         else if (a == "--rep") rep_port = std::atoi(argv[i + 1]); else if (a == "--pub") pub_port = std::atoi(argv[i + 1]);
         else if (a == "--log-dir") log_dir = argv[i + 1]; else if (a == "--map") map_path = argv[i + 1];
         else if (a == "--poses") poses_path = argv[i + 1]; else if (a == "--rescue") rescue_name_arg = argv[i + 1];
@@ -2158,6 +2271,7 @@ int main(int argc, char** argv) {
         else if (a == "--r-shunt") { g_r_shunt = std::atof(argv[i + 1]); g_r_shunt_override = true; }
         else if (a == "--tof-offset") { g_tof_offset_mm = std::atof(argv[i + 1]); g_tof_override = true; }
         else if (a == "--tof-xshut-gpio") g_tof_xshut_gpio = std::atoi(argv[i + 1]);
+        else if (a == "--tof8-hz") g_tof8_hz = std::clamp(std::atoi(argv[i + 1]), 0, 15);
         else if (a == "--normal-slew") g_normal_slew_us = std::max(1, std::atoi(argv[i + 1]));
         else if (a == "--state-pub") g_state_pub_port = std::max(0, std::atoi(argv[i + 1]));
         else if (a == "--vbat-sustain-ms") g_vbat_sustain_ms = std::max(0, std::atoi(argv[i + 1]));
@@ -2361,6 +2475,15 @@ int main(int argc, char** argv) {
     std::thread ti(imu_thread, std::ref(S));
     std::thread tc(ina_capture_thread, std::ref(S));
     std::thread tv(vc_thread, std::ref(S));
+    std::thread t8;
+    if (g_tof8_hz > 0 && S.tof8_present) {
+        S.tof8_thread_on = true;
+        t8 = std::thread(tof8_thread, std::ref(S));
+        std::printf("ogma_benchd: 8x8 ToF thread ON  %d Hz, bench mode only, telemetry `tof8`\n", g_tof8_hz);
+    } else if (g_tof8_hz > 0) {
+        std::printf("ogma_benchd: --tof8-hz given but no 8x8 at 0x2A — not started\n");
+    }
+    std::fflush(stdout);
     while (g_run) {
         zmq_pollitem_t items[] = {{rep, 0, ZMQ_POLLIN, 0}, {ctl, 0, ZMQ_POLLIN, 0}};
         if (zmq_poll(items, ctl ? 2 : 1, 100) <= 0) continue;
@@ -2388,6 +2511,7 @@ int main(int argc, char** argv) {
         }
     }
     tt.join(); tl.join(); ti.join(); tc.join(); tv.join();
+    if (t8.joinable()) t8.join();
     {
         std::lock_guard<std::mutex> lk(S.m);
         // Leave the ToF stopped rather than free-running after we are gone: the part

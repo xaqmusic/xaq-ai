@@ -164,6 +164,24 @@ var _toe_calib: Dictionary = {}      # "FL" -> [a_mm, b_mm_per_rad_knee, c_mm_pe
 var _toe_calib_note := ""
 var _toe_calib_belly_mm := NAN        # the calibration's floor anchor below the body origin; NAN = the body file's box
 const TOUCH_LOCAL_COLOR := Color(0.62, 0.25, 0.95)
+# THE 8x8 FIELD, LIVE (2026-12-05).  benchd reads the robot's VL53L5CX in bench mode (--tof8-hz) and
+# carries the latest frame in telemetry `tof8`; each new frame REPLACES the drawing (no memory, unlike
+# the touch clouds), one cube per usable zone at the point the zone saw, sized to the zone's footprint.
+# The mount is the sim's model (scripts/tof8.gd) with the robot's numbers: 62 mm above the chassis
+# bottom (operator's measurement), pitch fitted from a floor capture (16 deg) and adjustable here.
+# The colours are a DISPLAY rule, the sim's: green where a zone reaches 85 % of the way to the floor
+# the belly clearance predicts, orange where it stops short (a thing), red inside 10 cm.
+const Tof8Script = preload("res://scripts/tof8.gd")
+const TOF8_COL_FLOOR := Color(0.30, 0.90, 0.45, 0.80)
+const TOF8_COL_THING := Color(1.00, 0.62, 0.10, 0.92)
+const TOF8_COL_CLOSE := Color(1.00, 0.15, 0.15, 1.00)
+var _tof8_geom = null             # tof8.gd Model, used for its mount geometry only
+var _tof8_mmi: MultiMeshInstance3D = null
+var _tof8_show := true
+var _tof8_mirror := false         # swap left and right (the part's column order on this mount is not yet established)
+var _tof8_seq := -1
+var _tof8_lbl: Label = null
+var _tof8_text := ""
 const TOUCH_BRAIN_COLOR := Color(0.80, 0.62, 1.00)
 # MIDI (2026-11-01, scripts/midi_servo_map.gd): a controller's faders and knobs on the twelve
 # servos.  A mapped control moves its row's slider, and a slider moves its servo (operator,
@@ -378,6 +396,8 @@ func _build_ui() -> void:
 	var lv := VBoxContainer.new(); lroot.add_child(lv); _tele_content = lv
 	for key in ["range", "belly", "adc", "tick_hz", "cost", "cost_split", "mem", "overruns", "watchdog_trips", "deadman_ms_left", "armed_ch", "cal_ch", "age"]:
 		var l := _lbl(key + ": —"); _tele_lbls[key] = l; lv.add_child(l)
+		if key == "adc":      # the 8x8 field's status line, under the two other range rows
+			_tof8_lbl = _lbl("8x8: —"); _tof8_lbl.add_theme_color_override("font_color", Color(0.55, 0.95, 0.65)); lv.add_child(_tof8_lbl)
 		if key == "cost":
 			_tick_meter = (load("res://scripts/tick_meter.gd") as Script).new()
 			_tick_meter.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1060,6 +1080,18 @@ func _input(event: InputEvent) -> void:
 		var k: int = FSR_CONTACT_CHOICES.find(_fsr_contact_counts)
 		_fsr_contact_counts = int(FSR_CONTACT_CHOICES[(k + 1) % FSR_CONTACT_CHOICES.size()])
 	elif event is InputEventKey and event.pressed and not event.echo \
+			and (event as InputEventKey).keycode == KEY_T and not _text_focused():
+		_tof8_show = not _tof8_show
+		if _tof8_mmi != null: _tof8_mmi.visible = _tof8_show
+	elif event is InputEventKey and event.pressed and not event.echo \
+			and (event as InputEventKey).keycode == KEY_H and not _text_focused():
+		_tof8_mirror = not _tof8_mirror; _tof8_seq = -1
+	elif event is InputEventKey and event.pressed \
+			and (event as InputEventKey).keycode in [KEY_PAGEDOWN, KEY_PAGEUP] and not _text_focused():
+		_tof8_ensure()
+		_tof8_geom.pitch_deg = clampf(_tof8_geom.pitch_deg + (-1.0 if (event as InputEventKey).keycode == KEY_PAGEUP else 1.0), -30.0, 90.0)
+		_tof8_seq = -1
+	elif event is InputEventKey and event.pressed and not event.echo \
 			and (event as InputEventKey).keycode == KEY_M and not _text_focused():
 		_send_mark()
 
@@ -1221,6 +1253,7 @@ func _process(delta: float) -> void:
 	_update_labels()
 	_drive_body()
 	_touch_views_update()
+	_tof8_update()
 	_grids_update()
 	_midi_refresh()
 	_screenshot_hook()
@@ -1637,6 +1670,7 @@ func _midi_refresh() -> void:
 	if _midi_lbl == null or _midi == null: return
 	_midi_lbl.text = _midi.describe() + ((" · " + _midi_last) if _midi_last != "" else "")
 	if _touch_lbl != null: _touch_lbl.text = _touch_label_text()
+	if _tof8_lbl != null: _tof8_lbl.text = _tof8_text
 
 
 func _text_focused() -> bool:
@@ -1719,6 +1753,106 @@ func _touch_label_text() -> String:
 
 # [C] / the button: the TWIN's voxels go; the brain's cloud is the module's own state and stays
 # (it is cleared by the brain run ending, or by the module's snapshot being discarded).
+# ======================================================================================
+# The 8x8 field, live (see the constants at the top)
+# ======================================================================================
+func _tof8_ensure() -> void:
+	if _tof8_geom == null:
+		_tof8_geom = Tof8Script.Model.new()
+		_tof8_geom.height_above_bottom_m = 0.062
+		_tof8_geom.pitch_deg = 16.0
+		var e := OS.get_environment("OGMA_BENCH_TOF8_PITCH_DEG")
+		if e != "": _tof8_geom.pitch_deg = e.to_float()
+	if _tof8_mmi == null:
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		mat.vertex_color_use_as_albedo = true
+		var mesh := BoxMesh.new(); mesh.size = Vector3.ONE; mesh.material = mat
+		var mm := MultiMesh.new()
+		mm.transform_format = MultiMesh.TRANSFORM_3D; mm.use_colors = true; mm.mesh = mesh; mm.instance_count = 0
+		_tof8_mmi = MultiMeshInstance3D.new(); _tof8_mmi.name = "Tof8Live"; _tof8_mmi.multimesh = mm
+		_tof8_mmi.top_level = true
+		_tof8_mmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_tof8_mmi.visible = _tof8_show
+		add_child(_tof8_mmi)
+
+
+# OGMA_BENCH_FAKE_TOF8=1: a development hook with no robot — a flat floor seen from the mount, so the
+# drawing can be checked from a screenshot run.
+func _tof8_fake_block() -> Dictionary:
+	_tof8_ensure()
+	var mm_a: Array = []; var ok_a: Array = []
+	for z in range(Tof8Script.ZONES):
+		var d: Vector3 = _tof8_geom.local_dir(z)
+		var down: float = -d.y
+		var r: float = (0.062 / down) if down > 0.05 else 0.9
+		r = minf(r, 0.9)
+		mm_a.append(int(round(r * float(_tof8_geom._beams[z].z) * 1000.0))); ok_a.append(1)
+	return {"state": "fake", "seq": Engine.get_process_frames() / 6, "hz": 10.0, "mm": mm_a, "ok": ok_a}
+
+
+func _tof8_update() -> void:
+	if _body == null: return
+	var blk: Variant = _tele.get("tof8") if _tele_fresh() else null
+	if blk == null and OS.get_environment("OGMA_BENCH_FAKE_TOF8") != "": blk = _tof8_fake_block()
+	if not (blk is Dictionary):
+		_tof8_text = "8x8: —" if not _tele_fresh() else "8x8: not in telemetry (benchd without --tof8-hz, or no part)"
+		if _tof8_mmi != null and _tof8_mmi.multimesh.instance_count != 0: _tof8_mmi.multimesh.instance_count = 0
+		_tof8_seq = -1
+		return
+	var b: Dictionary = blk
+	var state := str(b.get("state", "?"))
+	if not (b.get("mm") is Array) or (state != "ranging" and state != "fake"):
+		_tof8_text = "8x8: %s%s" % [state, (" — " + str(b.get("last_error"))) if str(b.get("last_error", "")) != "" else ""]
+		if state != "ranging" and _tof8_mmi != null and _tof8_mmi.multimesh.instance_count != 0: _tof8_mmi.multimesh.instance_count = 0
+		return
+	var seq := int(b.get("seq", 0))
+	if seq == _tof8_seq: return
+	_tof8_seq = seq
+	_tof8_ensure()
+	var chassis: Variant = _body.get("_chassis")
+	if chassis == null: return
+	var xf: Transform3D = (chassis as Node3D).global_transform
+	var mm_a: Array = b["mm"]; var ok_a: Array = b.get("ok", [])
+	var clearance := 0.0
+	var tof_v: Variant = _tele.get("tof")
+	if tof_v is Dictionary and bool((tof_v as Dictionary).get("ok", false)) and bool((tof_v as Dictionary).get("valid", false)):
+		clearance = maxf(0.0, float((tof_v as Dictionary).get("m", 0.0)))
+	var h_sensor: float = clearance + _tof8_geom.height_above_bottom_m
+	var origin: Vector3 = xf * _tof8_geom.local_origin(float(_body.get("_chassis_bottom_local")), float(_body.get("CHASSIS_Z")))
+	var zone_tan: float = tan(deg_to_rad(Tof8Script.FOV_DEG / float(Tof8Script.COLS)))
+	var pts: Array = []; var cols: Array = []; var sizes: Array = []
+	var nearest_thing := INF
+	for z in range(mini(Tof8Script.ZONES, mm_a.size())):
+		if z < ok_a.size() and int(ok_a[z]) == 0: continue
+		var axial: float = float(mm_a[z]) / 1000.0
+		if axial <= 0.0: continue
+		var zz: int = z
+		if _tof8_mirror: zz = (z / Tof8Script.COLS) * Tof8Script.COLS + (Tof8Script.COLS - 1 - z % Tof8Script.COLS)
+		# The part reports the distance ALONG ITS AXIS; the slant range is that over the beam's axial cosine.
+		var r: float = axial / maxf(0.2, float(_tof8_geom._beams[zz].z))
+		var d: Vector3 = (xf.basis * _tof8_geom.local_dir(zz)).normalized()
+		var col: Color = TOF8_COL_THING
+		if r < Tof8Script.TOO_CLOSE_M:
+			col = TOF8_COL_CLOSE; nearest_thing = minf(nearest_thing, r)
+		else:
+			var down: float = -d.y
+			var floor_dist: float = (h_sensor / down) if down > 0.05 else INF
+			if r >= Tof8Script.FLOOR_SAFETY * floor_dist: col = TOF8_COL_FLOOR
+			else: nearest_thing = minf(nearest_thing, r)
+		pts.append(origin + d * r); cols.append(col); sizes.append(clampf(r * zone_tan * 0.85, 0.006, 0.08))
+	var mm := _tof8_mmi.multimesh
+	if mm.instance_count != pts.size(): mm.instance_count = pts.size()
+	for i in range(pts.size()):
+		var sz: float = sizes[i]
+		mm.set_instance_transform(i, Transform3D(Basis().scaled(Vector3(sz, sz, sz)), pts[i]))
+		mm.set_instance_color(i, cols[i])
+	_tof8_text = "8x8: %d/64 zones  %.1f Hz  nearest thing %s\n     mount pitch %.0f° down [PgUp/PgDn]%s   [T] %s   [H] mirror" % [
+		pts.size(), float(b.get("hz", 0.0)), ("%.2f m" % nearest_thing) if is_finite(nearest_thing) else "none",
+		_tof8_geom.pitch_deg, " · MIRRORED" if _tof8_mirror else "", "hide" if _tof8_show else "show"]
+
+
 func _clear_touches() -> void:
 	if _touch_local != null: _touch_local.clear()
 	if _touch_view_local != null: _touch_view_local.show([], Transform3D(), 0.0)

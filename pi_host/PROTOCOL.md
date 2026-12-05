@@ -313,13 +313,42 @@ the body log carries `tof8` (cm) and its summary every row. The field's returns 
 the sensor's reach) also feed a body-locked cloud of their own (3 cm voxels, green where the body read floor, yellow where it read a thing), beside the purple
 touch cloud; **every cloud's voxel lives 30 s** (operator, 2026-11-04: the odometry drifts, so an older claim is about
 a place the body can no longer locate) — `TouchMemory max_age_ticks` 1500 at 50 Hz, the bench twin 300 at its 10 Hz,
-0 = forever. The robot's host publishes the same topic from the
-part when it is fitted (not yet: the driver is the next piece). **What reads it** (2026-11-05): `Tof8Range` reduces
+0 = forever. The robot's part is fitted (2026-12-05) and read by `ogma_benchd`, in bench
+mode, for the dashboard only (below); it is not yet published to the brain as `sense.tof8`. **What reads it** (2026-11-05): `Tof8Range` reduces
 the field to the nearest FEATURE ahead on `sense.range_tof` as ProprioToken [distance_m, valid], the sonar's own
 contract — the floor is a plane fitted to the field's bottom rows (no IMU; the robot's reading is the sim's), a return
 2 cm above it is a thing, 2 cm below it a drop, either a feature; no feature = [max_range, 0]; a second token
 `reality.proprio.tof8_cols` [8] is the nearest feature per column. `StuckSense` reads `sense.range_tof` on its
 closing-rate channel in the terrain configs, so the stall sense works through soft, dark and distant things.
+
+### The robot's 8x8 in telemetry and on the dashboard (2026-12-05)
+
+`ogma_benchd --tof8-hz N` (1–15; the unit file passes 10; 0 or absent = the part is never read) starts a thread
+that reads the VL53L5CX at `0x2A` on its own bus handle, in 64-byte transactions with a 2 ms pause between them,
+**in bench mode only** — under a brain the thread is quiet (`state: paused`). The telemetry frame carries
+
+    "tof8": {"state": "init|ranging|paused|fault", "seq", "hz", "read_ms", "age_ms", "inits", "errors",
+             "last_error", "mm": [64], "status": [64], "ok": [64]}
+
+`mm` is the part's distance per zone **along its optical axis** (not the slant range `sense.tof8` carries), row-major
+in the part's own order; `status` is ST's target status; `ok` is 1 where a target was detected with status 5 or 9.
+A zone with `ok` 0 still has a number in `mm`, and it means nothing. `tof8` is `null` without the flag.
+
+Cost on the servo tick, robot at rest, one trial each (tick wall time as a share of the 20 ms budget):
+
+| | p50 | p95 | max | overruns |
+|---|---|---|---|---|
+| thread off | 13 % | 14 % | — | 0 |
+| 64-byte chunks, no pause | 13 % | 71–94 % | 96–101 % | 42 during the firmware upload |
+| 64-byte chunks, 2 ms pause (as shipped) | 14 % | 22–28 % | 23–40 % | 0 |
+
+The bench dashboard (`the_bench.tscn`) draws each new frame at once and keeps nothing: one cube per usable zone at
+the point it saw, sized to the zone's footprint, placed with the sim's mount model (`scripts/tof8.gd`) at 62 mm
+above the chassis bottom and a pitch of 16° down (fitted from a floor capture; `[PgUp]`/`[PgDn]` change it by 1°,
+`OGMA_BENCH_TOF8_PITCH_DEG` sets it). Green = the zone reaches the floor the belly clearance predicts, orange = it
+stops short (a thing), red = inside 10 cm; this colouring is a display rule. `[T]` hides the field, `[H]` swaps left
+and right (the part's column order on this mount is not yet established). `OGMA_BENCH_FAKE_TOF8=1` draws a flat floor
+with no robot.
 
 ## The staircase and the terrain memory (2026-11-07)
 

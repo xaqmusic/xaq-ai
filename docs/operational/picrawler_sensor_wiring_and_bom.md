@@ -31,7 +31,7 @@ connectors** — which, as it happens, it all does.
 |---|---|---|
 | `0x14` | HAT MCU — servos + ADC | I²C |
 | `0x29` | VL53L0X belly ToF | I²C — ✅ **PRESENT 2026-09-07**, model ID `0xEE` (§9) |
-| `0x2A` | 8x8 multizone ToF (id `0xF0`, rev `0x02`) | I²C — ✅ **PRESENT 2026-12-05**. Powers up at `0x29`; benchd moves it at start-up (§9.0). Ranges from the bench tool; not yet read by benchd |
+| `0x2A` | 8x8 multizone ToF (id `0xF0`, rev `0x02`) | I²C — ✅ **PRESENT 2026-12-05**. Powers up at `0x29`; benchd moves it at start-up (§9.0). Read by benchd in bench mode for the dashboard (`--tof8-hz`); not yet a brain channel |
 | `0x40` | INA219 | I²C |
 | — | ICM-20948 | **SPI CE0** (off the I²C bus by design) — ✅ **PRESENT 2026-09-10**, `WHO_AM_I` `0xEA` (§4.0) |
 
@@ -3139,8 +3139,10 @@ per zone; a zone is usable when a target is detected and the status is 5 or 9.
 Open before it goes into benchd:
 
 1. **Bus cost.** 16.8 ms per frame is most of the 20 ms servo tick, on the bus the servos
-   and the belly ToF share. It needs fewer outputs per frame, or a read split across
-   ticks, before it can run under a brain.
+   and the belly ToF share. In bench mode benchd now reads it on a separate thread in paced
+   64-byte transactions (`--tof8-hz`, `pi_host/PROTOCOL.md`): tick p95 22–28 % of budget
+   against 14 % with the thread off, no overruns, one trial at rest. Under a brain it is
+   still not read.
 2. **No tape check yet.** The distances have not been compared with a ruler, and the
    grid's orientation relative to the body (which row is forward, which column is left)
    is not established.

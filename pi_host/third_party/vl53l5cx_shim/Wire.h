@@ -11,4 +11,5 @@ public:
     // call checks this deadline and throws past it.
     std::chrono::steady_clock::time_point deadline{};
     std::size_t chunk = 256;      // data bytes per bus transaction (~6 ms at 400 kHz)
+    int gap_ms = 0;               // pause between the chunks of one transfer, so another bus user gets in
 };

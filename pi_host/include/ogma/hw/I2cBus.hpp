@@ -31,7 +31,10 @@ public:
 // matches byte-for-byte what SunFounder's smbus2 calls put on the wire.
 class LinuxI2cBus : public I2cBus {
 public:
-    explicit LinuxI2cBus(const std::string& dev = "/dev/i2c-1");
+    // claim = false opens a SECOND handle inside the process that already holds the claim
+    // (benchd's 8x8 thread): no lock is taken.  The kernel still runs one transaction at
+    // a time, so two handles are safe exactly when they address different devices.
+    explicit LinuxI2cBus(const std::string& dev = "/dev/i2c-1", bool claim = true);
     ~LinuxI2cBus() override;
     void write(uint8_t addr, const std::vector<uint8_t>& bytes) override;
     uint8_t read_byte(uint8_t addr) override;

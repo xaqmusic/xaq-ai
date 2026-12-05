@@ -67,7 +67,7 @@ FetchContent_Declare(json
 FetchContent_MakeAvailable(json)
 add_executable(ogma_benchd src/benchd.cpp)
 target_include_directories(ogma_benchd PRIVATE ${ZMQ_INCLUDE_DIRS})
-target_link_libraries(ogma_benchd PRIVATE ogma_hw nlohmann_json::nlohmann_json ${ZMQ_LIBRARIES} pthread)
+target_link_libraries(ogma_benchd PRIVATE ogma_hw ogma_tof8 nlohmann_json::nlohmann_json ${ZMQ_LIBRARIES} pthread)
 target_compile_options(ogma_benchd PRIVATE -Wall -Wextra -ffp-contract=off)
 
 # ogma_sensors — the three physical input channels.  Kept OUT of ogma_hw so the

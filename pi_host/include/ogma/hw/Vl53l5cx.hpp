@@ -20,6 +20,7 @@
 #include "ogma/hw/I2cBus.hpp"
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
 
@@ -40,6 +41,12 @@ public:
     };
 
     Vl53l5cx(I2cBus& bus, uint8_t addr = ADDR_MOVED);
+    // Data bytes per bus transaction (default 256, ~6 ms at 400 kHz) and the pause between
+    // the chunks of one transfer.  A caller sharing the bus with a 50 Hz servo tick sets
+    // the chunk small AND a pause: the tick makes a dozen transactions of its own, and
+    // without the pause each of them queues behind one chunk (measured 2026-12-05: tick
+    // p95 from 14 % to 80 % of its budget with 64-byte chunks and no pause).
+    void set_chunk(std::size_t bytes, int gap_ms = 0);
     ~Vl53l5cx();
 
     // Identify, upload firmware, load the part's own calibration.  Throws on failure.

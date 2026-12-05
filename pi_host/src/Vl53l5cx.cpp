@@ -35,6 +35,7 @@ uint8_t VL53L5CX::WrMulti(VL53L5CX_Platform* p, uint16_t reg, uint8_t* values, u
         buf.insert(buf.end(), values + i, values + i + n);
         w->bus->write(addr7(p), buf);
         i += n;
+        if (i < size && w->gap_ms > 0) delay(w->gap_ms);
     }
     return 0;
 }
@@ -51,6 +52,7 @@ uint8_t VL53L5CX::RdMulti(VL53L5CX_Platform* p, uint16_t reg, uint8_t* values, u
         const auto got = w->bus->read_bytes(addr7(p), n);
         std::memcpy(values + i, got.data(), n);
         i += n;
+        if (i < size && w->gap_ms > 0) delay(w->gap_ms);
     }
     return 0;
 }
@@ -96,12 +98,17 @@ Vl53l5cx::Vl53l5cx(I2cBus& bus, uint8_t addr) : impl_(std::make_unique<Impl>()) 
 }
 Vl53l5cx::~Vl53l5cx() = default;
 
+void Vl53l5cx::set_chunk(std::size_t bytes, int gap_ms) {
+    impl_->wire.chunk = std::max<std::size_t>(8, bytes);
+    impl_->wire.gap_ms = std::max(0, gap_ms);
+}
+
 void Vl53l5cx::init() {
     uint8_t alive = 0;
     impl_->within(500);
     need(impl_->dev.vl53l5cx_is_alive(&alive), "identify");
     if (!alive) throw std::runtime_error("Vl53l5cx: id is not F0 02 — wrong part, or not at this address");
-    impl_->within(20000);                      // the firmware upload: ~2.5 s at 400 kHz, ~10 s at 100 kHz
+    impl_->within(40000);                      // the firmware upload: ~2.5 s at 400 kHz unpaced, ~6 s paced for a shared bus
     need(impl_->dev.vl53l5cx_init(), "init");
 }
 
