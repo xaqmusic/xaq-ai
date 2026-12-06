@@ -7,7 +7,9 @@
 # this body the front legs swing through the field and the mount must be judged by how much of it they take.
 #
 # What it publishes (sense.tof8, float32[64], row-major, row 0 = the TOP of the field, column 0 = the LEFT as the robot
-# sees it): the slant range in metres, -1 = no return (beyond range).  A leg in the beam is a return at the leg (the
+# sees it -- ⚠ AS WRITTEN, NOT AS BUILT: column 0's beam has x < 0 and the chassis +X is the robot's LEFT (y up, z
+# forward, right-handed), so this model's column 0 is on the robot's RIGHT.  The real part's column 0 is on the left
+# (2026-12-05).  Open: pi_host/PROTOCOL.md, the robot's 8x8): the slant range in metres, -1 = no return (beyond range).  A leg in the beam is a return at the leg (the
 # real part sees it too).  The classification (floor / hit / self / too close / none) is for the rays and the log only
 # and is egocentric: the floor is where a beam is expected to meet the ground, from the belly clearance and the body's
 # own gravity estimate (the duck's 85 % rule).
@@ -27,8 +29,11 @@ const HZ: float = 15.0
 enum Cls { NONE = 0, FLOOR = 1, HIT = 2, SELF = 3, TOO_CLOSE = 4 }
 
 class Model extends RefCounted:
-	var height_above_bottom_m: float = 0.070   # the mount above the chassis bottom (the electronics box top is ~0.10)
-	var pitch_deg: float = 30.0                # downward tilt of the field's centre
+	# THE ROBOT'S MOUNT (2026-12-05): 62 mm above the chassis bottom (operator's measurement), 16 deg down (fitted from a
+	# floor capture and confirmed against a desk scene on the bench dashboard), centred on the camera.  Until then the
+	# defaults were the sim's chosen mount, 70 mm and 30 deg, which every config from before that date still pins.
+	var height_above_bottom_m: float = 0.062   # the mount above the chassis bottom (the electronics box top is ~0.10)
+	var pitch_deg: float = 16.0                # downward tilt of the field's centre
 	var fwd_m: float = 0.0                     # ahead of the front face (a bracket)
 	var lateral_m: float = 0.0                 # to the chassis +X (the robot's left) of the face's centre
 	var self_occlusion: bool = true            # cast the body's own legs too

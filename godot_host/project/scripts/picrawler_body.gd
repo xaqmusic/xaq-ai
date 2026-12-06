@@ -1742,8 +1742,8 @@ var _tof8 = null
 var _tof8_view = null
 var _tof8_show: bool = false                    # the field's rays start hidden (operator, 2026-11-08); [Y] shows them
 var _tof8_last_slot: int = -1
-var _tof8_pitch_env: float = 30.0
-var _tof8_height_env: float = 0.070
+var _tof8_pitch_env: float = 16.0               # the robot's mount since 2026-12-05 (scripts/tof8.gd); the configs from before pin 30 / 70
+var _tof8_height_env: float = 0.062
 var _tof8_fwd_env: float = 0.0
 var _tof8_lat_env: float = 0.0
 # The field's own cloud (operator, 2026-11-04): every return within TOF_CLOUD_MAX_M becomes a voxel in the same
