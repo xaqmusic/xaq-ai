@@ -12324,3 +12324,21 @@ On the pad-release base the four seeds stuck at the block (s2, s6, s7 looping; s
 **The stuck sense at 16°.** `StuckSense`'s range-deficit channel abstains without an echo. At 30° the stepper's corridor gives it one in 25 % of ticks; at 16° it always has one at 2.4–3.3 m, whose change over the window (−0.77 … +0.42 m) swamps the 0.07 m of expected closure, and the stuck share goes 16 → 48 %. In the stack arms the share is equal across mounts (60 against 62 %). The robot's config caps `range_max_m` at 1.4; the sim's is 3.0. No lever taken.
 
 **Verdict.** Mount: `NULL` at this power, and the default moves because the robot's part is where it is. Levers in the sim: `PARTIAL` — a gain on risers, a cost on clean flat ground under the stepper alone. **Scope (operator, 2026-12-06):** the sim's toes do not snag and the robot's do; several of these levers read as regressions on flat sim ground and as improvements on the robot's rough ground, and they were built so the laps and the reset navigation work. Flat ground is the walker's when the current allows, so the stepper is judged on uneven terrain and a flat-corridor cost under the stepper alone is not a reason to remove one. *Open:* which lever carries the corridor cost (leave-one-out `configs/sim60_tof8ab_loo_*`, nine groups, 6 corridor + 6 riser seeds, `~/xaq_runs/stepper/tof8loo_20261206`, `IN_FLIGHT`); `lo_gain` 1 on the robot has no robot control without it.
+
+**Addendum 2026-12-06 — the leave-one-out** (`configs/sim60_tof8ab_loo_*`, the stepper alone at the 16° mount, 6 corridor + 6 riser (38 mm) seeds an arm, 132 runs all OK, params asserted; `~/xaq_runs/stepper/tof8loo_20261206`; a signal).
+
+| arm | 38 mm riser z (m) | hangs | corridor z (m) |
+|---|---|---|---|
+| all levers | 1.12 ± 0.23 | 2.7 | 2.15 ± 0.25 |
+| no levers | 0.71 ± 0.26 | 13.0 | 2.61 ± 0.10 |
+| − landing offset (`lo`) | 1.28 ± 0.16 | 5.0 | 2.55 ± 0.09 |
+| − lift margin (`lm`) | 0.67 ± 0.24 | 4.0 | 2.21 ± 0.21 |
+| − face raise and hold | 1.20 ± 0.19 | 2.0 | 2.14 ± 0.13 |
+| − explore | 1.08 ± 0.28 | 2.3 | 2.15 ± 0.25 (identical) |
+| − current senses | 1.05 ± 0.07 | 4.0 | 2.11 ± 0.16 |
+| − lift touch, touch hold | 0.98 ± 0.29 | 5.0 | 2.00 ± 0.30 |
+| − EPM hygiene | 1.02 ± 0.37 | 2.7 | 2.08 ± 0.22 |
+| − contact count 20 | identical to all levers | | identical |
+| − escape model | identical to all levers | | identical |
+
+The learned lift margin carries the riser gain: without it the riser reads as the arm with no levers (0.67 against 0.71 m; straightness 0.56 against 0.79). The landing offset carries the corridor cost: without it the corridor returns to 2.55 m of the 2.61 m, and the riser does not lose (1.28 against 1.12 m, inside the spread; hangs 5.0 against 2.7). The hang count falls with every arm but the one with no levers, so no single group owns it. Two arms are `DEAD_CODE` in this sim context, measurement outcomes and no verdict on either lever: the pad contact count is a flag of the robot's host with no reader in the simulator, and `escape_model` acts only with the escape on, which this base does not carry. `picrawler_robot_circuit_lc4.json` does not set `escape` either (default 0), so `escape_model` 1 has been inert on the robot's lineages since lc1; whether the escape was meant to be on there is the operator's to say. Explore opens no episode on the corridor. *Scope as above:* a sim without snagging toes; the landing offset on the robot needs a paired lap there.
