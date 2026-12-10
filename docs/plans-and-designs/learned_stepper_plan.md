@@ -1033,7 +1033,29 @@ cells have more lockouts and flips at counts too small to decide. The fixed 2 is
 6. §9.10's items 2, 3 and 5 stand (the vetoed walker stands while it waits; `handback_stand` on the terrain retry; the
    learned layer).
 
-### 9.13 The body-motion filter (2026-11-26) — ▶ resume here
+### 9.14 In the simulator while the robot is down (2026-12-10) — ▶ resume here
+
+The robot is down: its rear-right hip2 servo burned out on 2026-12-05 after a jam held it at ~2.9 A (the power manager in
+`pi_host/tools/crawl/POWER.md` is the answer to that, built and not yet deployed). The operator moved the work to the
+simulator: put in the learned levers in the order of 9.13 and the body-motion filter plan, and build toward a fully autonomous
+brain whose improvement over experience is measured in the arena. Three things are in place for it:
+
+- **The bench is the terrain gym's bowl** (`scripts_tools/stepper_bowl.sh`, scored by `stepper_bowl_score.py`; ledger,
+  "Addendum 2026-12-06 (evening) — the bowl bench"). Progress up the bowl runs from easy to the roughest ground. The stepper
+  alone reaches ~16 m in 12.8 min and is still gaining; the stack with the walker selection stalls at 19.6–20.2 m in every
+  run. That wall is where the stepper's learned levers have to show.
+- **One brain can be carried across runs** with `OGMA_PICRAWLER_BRAIN_SNAPSHOT_SAVE` / `_LOAD` / `_SAVE_AT_SEC`
+  (`picrawler_body.gd`), the simulator's form of the robot's lineages. A practice curve is one brain scored on repeated passes
+  over the same band of the bowl, against a newborn brain on the same starts; then a changed world (the (d) test). Check what
+  the snapshot restores before trusting a curve.
+- **The robot's own setting includes the circuit harness's run-time parameters** (escape 1, margin 0.010 m, tempo): a sim arm
+  that mirrors the robot must add them (ledger 2026-12-06, the correction).
+
+The circuit's failure analysis of 2026-12-09 (25 robot bouts, circuit4 and circuit5) is what the levers are for: every lap that
+failed, failed at the block crossing, by a climb that stalls at a block's face or on its top, or by sideways drift the circuit's
+heading steering cannot see.
+
+### 9.13 The body-motion filter (2026-11-26)
 
 The robot crossed block 2 whole at 200 s (ledger 2026-11-26), and the operator named the stepper's error from the IMU overlay
 video: *"the error our stepper needs to reduce is the energy in this acceleration."* The plan that follows from it is its own

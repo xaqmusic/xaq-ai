@@ -4,6 +4,13 @@ The working state of the real robot's brain, for a session starting fresh. The e
 is in [`picrawler_lever_ledger.md`](../reports/picrawler_lever_ledger.md), entries dated 2026-10-26 and
 2026-10-27. This page says where things stand and what to do next.
 
+> **Status 2026-12-10: the robot is down.** Its rear-right hip2 servo (channel 7) burned out on 2026-12-05 after a
+> jam held it at ~2.9 A between autonomous runs; new servos are on order. The power manager under Open items is the
+> answer to that failure and is not deployed yet. Work continues in the simulator from
+> [`learned_stepper_plan.md` §9.14](learned_stepper_plan.md). The robot's most recent work is the circuit round the blocks
+> (`pi_host/tools/crawl/circuit.py`, lineages circuit4 and circuit5 on configs lc3 and lc4). The sections below are the
+> October state of the walker stack and are kept as the record.
+
 ## The goal now
 
 **Converge on a slow, steady pace** (operator, 2026-10-27). The robot walks, every leg pushes, and nothing
