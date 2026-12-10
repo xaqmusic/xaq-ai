@@ -146,6 +146,23 @@ channel only. In `bench`:
 - `stop` (above) holds the last pulse — a different wire action from the rescue pose, and
   not the safe resting state (SPEC §4.1); it is the "do no more harm this instant" key.
 
+### The stuck-current power cut (2026-12-05) — OFF unless `--power-cut-url` is given
+
+Because `limp` is a pose, a jammed leg in a frozen body keeps drawing until the power goes (run e10, 2026-12-02: a
+~2.9 A hold burned out channel 7). With `--power-cut-url http://<plug>/rpc/Switch.Set?id=0&on=false`, benchd watches
+for a jam it is holding: not running (bench mode outside a calibration with no client holding the servos, or STOPPED
+in a brain mode), no pose move,
+rescue or HAT recovery in flight, `ina.i_a` above `--power-stuck-a` (1.5 A) for `--power-stuck-ms` (5000). Then it
+recalls `--power-stand-pose` (`stand`), then the rescue pose, judging each by the median current over
+`--power-settle-ms` (2000) after it lands, and if neither clears it, records `power_cut`, waits for the record to reach
+the card, `sync`s, and GETs the URL (three tries, 2 s each). Its own moves hold the bench deadman off until they have
+settled. `--power-cut-dry 1` does everything except the GET. Records: `power_watch` (at start), `power_stuck`,
+`power_try`, `power_unstuck`, `power_abandoned`, `power_cut`, `power_cut_dry`, `power_cut_result`. Only when on, the
+frame carries `"power_watch": {"on": true, "state": "watch"|"stand"|"rescue"|"cut", "dry", "stuck_a", "stuck_ms",
+"settle_ms", "stand_pose", "over_ms", "cuts", "note", "cut_busy"}` — the laptop's `crawl power watch` reads it to stand
+back. Without the flag there is no key, no record line and no changed path. Policy and deploy:
+`tools/crawl/POWER.md`; decision logic: `include/ogma/hw/PowerWatch.hpp`.
+
 ## Verbs
 
 | verb | args | reply extras | notes |

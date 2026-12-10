@@ -40,6 +40,13 @@
     crawl circuit lap [--lineage NAME] [--kind A|B] [--tempo 1.5] [--dry]
     crawl circuit status [--lineage NAME] | stop
 
+  Power (2026-12-05; crawl/power.py, crawl/POWER.md; off until ~/.config/xaq_crawl/power.json enables it): the smart plug on
+  the bench supply's mains cuts the whole robot.
+    crawl power status                   the plug, the latch, what the watcher sees
+    crawl power on [--operator-ok]       restore; after a stuck-current cut only with the operator's go-ahead
+    crawl power off [--clean] [--why T]  cut now (--clean: shut the Pi down first)
+    crawl power watch                    the watcher: stuck-current cut, idle cut, dead-man (runs until Ctrl-C)
+
 Times are the Pi's CLOCK_MONOTONIC in ms, the clock every event line shows (t=... s).
 """
 from __future__ import annotations
@@ -284,6 +291,9 @@ def main(argv: list) -> int:
     if cmd == "circuit":
         from .circuit import main as circuit_main
         return circuit_main(rest)
+    if cmd == "power":
+        from .power import main as power_main
+        return power_main(rest)
     if cmd in ("locate", "look", "reset"):
         return nav_cmd(cmd, rest)
     if cmd == "mark":

@@ -949,3 +949,186 @@ TEST(HatHealth, ABurstWithSuccessesInBetweenIsNotAHang) {
         EXPECT_FALSE(b.should_reset(t + 5));
     }
 }
+
+// ---- the stuck-current power cut (2026-12-05): PowerWatch decides, benchd carries it out ----------------------------
+#include "ogma/hw/PowerWatch.hpp"
+#include "ogma/hw/HttpGet.hpp"
+#include <thread>
+#include <netinet/in.h>
+
+using ogma::hw::PowerAction;
+using ogma::hw::PowerWatch;
+using ogma::hw::PowerWatchInput;
+
+namespace {
+// Step a watch at 10 Hz (benchd's telemetry rate) for `ms`, with the inputs from `f(t)`; every non-None action kept.
+template <class F>
+std::vector<std::pair<int64_t, PowerAction>> drive(PowerWatch& w, int64_t& t, int64_t ms, F f) {
+    std::vector<std::pair<int64_t, PowerAction>> out;
+    for (int64_t end = t + ms; t < end; t += 100) {
+        PowerWatchInput in = f(t);
+        in.now_ms = t;
+        const auto a = w.step(in);
+        if (a != PowerAction::None) out.push_back({t, a});
+    }
+    return out;
+}
+PowerWatchInput stuck(double i = 3.0, bool moving = false) {
+    PowerWatchInput in; in.not_running = true; in.moving = moving; in.have_i = true; in.i_a = i; in.can_stand = true;
+    return in;
+}
+} // namespace
+
+TEST(PowerWatch, NeverActsWhileTheRobotRuns) {
+    PowerWatch w; int64_t t = 0;
+    auto acts = drive(w, t, 60000, [](int64_t) { auto in = stuck(3.0); in.not_running = false; return in; });
+    EXPECT_TRUE(acts.empty());
+    EXPECT_EQ(w.state(), PowerWatch::State::Watch);
+}
+
+TEST(PowerWatch, IdleCurrentOrAMoveNeverStartsIt) {
+    PowerWatch w; int64_t t = 0;
+    EXPECT_TRUE(drive(w, t, 30000, [](int64_t) { return stuck(0.4); }).empty());
+    EXPECT_TRUE(drive(w, t, 30000, [](int64_t) { return stuck(3.0, true); }).empty());   // a pose move draws too
+    PowerWatchInput none; none.not_running = true;                                         // no INA reading
+    EXPECT_TRUE(drive(w, t, 30000, [&](int64_t) { return none; }).empty());
+}
+
+TEST(PowerWatch, StandThenRescueThenCutAndNothingBefore5s) {
+    PowerWatch w; int64_t t = 0;
+    // 4.9 s over the line: nothing.  A dip below it restarts the clock.
+    EXPECT_TRUE(drive(w, t, 4900, [](int64_t) { return stuck(); }).empty());
+    EXPECT_TRUE(drive(w, t, 100, [](int64_t) { return stuck(1.0); }).empty());
+    // Each commanded move shows as moving for 3 s, then lands; the current stays at 3 A throughout.
+    int64_t move_until = -1;
+    auto seen = PowerWatch::State::Watch;
+    auto acts = drive(w, t, 40000, [&](int64_t now) {
+        if (w.state() != seen) { seen = w.state(); if (seen != PowerWatch::State::Cut) move_until = now + 3000; }
+        return stuck(3.0, now < move_until);
+    });
+    ASSERT_GE(acts.size(), 3u);
+    EXPECT_EQ(acts[0].second, PowerAction::Stand);
+    EXPECT_EQ(acts[0].first, 10000);  // the dip ended at t = 5 s: 5 s held from there
+    EXPECT_EQ(acts[1].second, PowerAction::Rescue);
+    EXPECT_EQ(acts[2].second, PowerAction::Cut);
+    EXPECT_EQ(w.state(), PowerWatch::State::Cut);
+    EXPECT_GE(acts[1].first - acts[0].first, 3000 + 2000);   // the move landed, then the settle window, then the judgement
+    EXPECT_GE(acts[2].first - acts[1].first, 3000 + 2000);
+    EXPECT_NEAR(w.judged_i(), 3.0, 1e-9);
+    // Alive and still stuck after the cut (the plug did not switch off): cut again every retry_ms, never faster.
+    for (size_t k = 3; k < acts.size(); ++k) {
+        EXPECT_EQ(acts[k].second, PowerAction::Cut);
+        EXPECT_GE(acts[k].first - acts[k - 1].first, w.config().retry_ms);
+    }
+    EXPECT_EQ(w.cuts(), int(acts.size()) - 2);
+}
+
+TEST(PowerWatch, WithNoStandPoseItGoesStraightToRescue) {
+    PowerWatch w; int64_t t = 0;
+    auto acts = drive(w, t, 6000, [](int64_t) { auto in = stuck(); in.can_stand = false; return in; });
+    ASSERT_EQ(acts.size(), 1u);
+    EXPECT_EQ(acts[0].second, PowerAction::Rescue);
+}
+
+TEST(PowerWatch, AStandThatClearsTheCurrentEndsIt) {
+    PowerWatch w; int64_t t = 0;
+    bool stood = false;
+    int64_t t_stand = 0;
+    auto acts = drive(w, t, 20000, [&](int64_t now) {
+        if (w.state() == PowerWatch::State::Stand && !stood) { stood = true; t_stand = now; }
+        const bool mv = stood && now - t_stand < 3000;
+        return stuck(stood && !mv ? 0.4 : 3.0, mv);
+    });
+    ASSERT_EQ(acts.size(), 2u);
+    EXPECT_EQ(acts[0].second, PowerAction::Stand);
+    EXPECT_EQ(acts[1].second, PowerAction::Cleared);
+    EXPECT_EQ(w.cleared_by(), "stand");
+    EXPECT_EQ(w.state(), PowerWatch::State::Watch);
+}
+
+TEST(PowerWatch, TheRobotRunningAgainAbandonsTheSequence) {
+    PowerWatch w; int64_t t = 0;
+    drive(w, t, 5100, [](int64_t) { return stuck(); });
+    ASSERT_EQ(w.state(), PowerWatch::State::Stand);
+    auto acts = drive(w, t, 500, [](int64_t) { auto in = stuck(); in.not_running = false; return in; });
+    ASSERT_EQ(acts.size(), 1u);
+    EXPECT_EQ(acts[0].second, PowerAction::Abandoned);
+    EXPECT_EQ(w.state(), PowerWatch::State::Watch);
+}
+
+TEST(PowerWatch, AliveAfterACutMeansThePlugDidNotSwitchOffSoItCutsAgain) {
+    PowerWatch w; int64_t t = 0;
+    for (int k = 0; k < 600 && w.state() != PowerWatch::State::Cut; ++k) drive(w, t, 100, [](int64_t) { return stuck(); });
+    ASSERT_EQ(w.state(), PowerWatch::State::Cut);
+    ASSERT_EQ(w.cuts(), 1);
+    EXPECT_TRUE(drive(w, t, 9800, [](int64_t) { return stuck(); }).empty());
+    auto acts = drive(w, t, 500, [](int64_t) { return stuck(); });
+    ASSERT_EQ(acts.size(), 1u);
+    EXPECT_EQ(acts[0].second, PowerAction::Cut);
+    EXPECT_EQ(w.cuts(), 2);
+    acts = drive(w, t, 300, [](int64_t) { return stuck(0.3); });     // the jam freed itself meanwhile
+    ASSERT_EQ(acts.size(), 1u);
+    EXPECT_EQ(acts[0].second, PowerAction::Cleared);
+}
+
+TEST(PowerWatch, AMoveThatNeverLandsIsJudgedAtTheTimeout) {
+    PowerWatch w; int64_t t = 0;
+    drive(w, t, 5100, [](int64_t) { return stuck(); });
+    ASSERT_EQ(w.state(), PowerWatch::State::Stand);
+    auto acts = drive(w, t, 33000, [](int64_t) { return stuck(3.0, true); });
+    ASSERT_FALSE(acts.empty());
+    EXPECT_EQ(acts[0].second, PowerAction::Rescue);
+}
+
+TEST(HttpGet, ParsesOnlyPlainHttpUrls) {
+    ogma::hw::HttpUrl u;
+    ASSERT_TRUE(ogma::hw::parse_http_url("http://10.0.0.42/rpc/Switch.Set?id=0&on=false", u));
+    EXPECT_EQ(u.host, "10.0.0.42"); EXPECT_EQ(u.port, "80"); EXPECT_EQ(u.path, "/rpc/Switch.Set?id=0&on=false");
+    ASSERT_TRUE(ogma::hw::parse_http_url("http://plug.lan:8080", u));
+    EXPECT_EQ(u.host, "plug.lan"); EXPECT_EQ(u.port, "8080"); EXPECT_EQ(u.path, "/");
+    EXPECT_FALSE(ogma::hw::parse_http_url("https://10.0.0.42/x", u));
+    EXPECT_FALSE(ogma::hw::parse_http_url("http://admin:pw@10.0.0.42/x", u));
+    EXPECT_FALSE(ogma::hw::parse_http_url("http:///x", u));
+    EXPECT_FALSE(ogma::hw::parse_http_url("http://h:x/", u));
+}
+
+TEST(HttpGet, GetsFromALocalServerAndTimesOutOnASilentOne) {
+    auto listen_on = [](int& port) {
+        int fd = ::socket(AF_INET, SOCK_STREAM, 0);
+        sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); a.sin_port = 0;
+        EXPECT_EQ(::bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a), 0);
+        EXPECT_EQ(::listen(fd, 1), 0);
+        socklen_t l = sizeof a; ::getsockname(fd, reinterpret_cast<sockaddr*>(&a), &l);
+        port = ntohs(a.sin_port);
+        return fd;
+    };
+    int port = 0;
+    int ls = listen_on(port);
+    std::string got;
+    std::thread srv([&] {
+        int c = ::accept(ls, nullptr, nullptr);
+        char buf[512]; ssize_t n = ::recv(c, buf, sizeof buf, 0);
+        if (n > 0) got.assign(buf, size_t(n));
+        const std::string resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"was_on\":true}";
+        ::send(c, resp.data(), resp.size(), 0);
+        ::close(c);
+    });
+    auto r = ogma::hw::http_get("http://127.0.0.1:" + std::to_string(port) + "/rpc/Switch.Set?id=0&on=false", 2000);
+    srv.join(); ::close(ls);
+    EXPECT_TRUE(r.ok) << r.error;
+    EXPECT_EQ(r.status, 200);
+    EXPECT_EQ(r.body, "{\"was_on\":true}");
+    EXPECT_EQ(got.rfind("GET /rpc/Switch.Set?id=0&on=false HTTP/1.0\r\n", 0), 0u);
+
+    // A server that accepts and never answers: bounded by the timeout, not forever.
+    int ls2 = listen_on(port);
+    const auto t0 = std::chrono::steady_clock::now();
+    auto r2 = ogma::hw::http_get("http://127.0.0.1:" + std::to_string(port) + "/", 300);
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count();
+    ::close(ls2);
+    EXPECT_FALSE(r2.ok);
+    EXPECT_LT(ms, 1500);
+    // Nothing listening at all.
+    auto r3 = ogma::hw::http_get("http://127.0.0.1:" + std::to_string(port) + "/", 300);
+    EXPECT_FALSE(r3.ok);
+}

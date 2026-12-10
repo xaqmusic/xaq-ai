@@ -34,6 +34,8 @@
 #include "ogma/hw/RailGuard.hpp"
 #include "ogma/body/StrideOdometry.hpp"   // ground_clearance_boom
 #include "ogma/hw/Icm20948.hpp"
+#include "ogma/hw/PowerWatch.hpp"
+#include "ogma/hw/HttpGet.hpp"
 #include "ogma/hw/SensorCalib.hpp"
 
 #include <nlohmann/json.hpp>
@@ -57,6 +59,7 @@
 #include <vector>
 #include <string>
 #include <thread>
+#include <unistd.h>
 
 using json = nlohmann::json;
 using namespace ogma::hw;
@@ -188,6 +191,17 @@ ogma::hw::brain::RunMode g_start_mode = ogma::hw::brain::RunMode::Bench;
 // 0 = off, the default: byte-identical.  --servo-lag-alpha.  The sim's unloaded joint fits
 // 0.22-0.28 per tick; the brain's own servo forward model is 0.2.
 double g_lag_alpha = 0.0;
+// ---- THE STUCK-CURRENT POWER CUT (2026-12-05; ogma/hw/PowerWatch.hpp) -----------------------------------------
+// OFF unless --power-cut-url is given: with it empty there is no watchdog object, no frame key, no record line and no
+// change to any path below (power_move_until_ms stays 0, which every comparison against it passes).  With it set,
+// benchd watches for a jam it is holding (not running, no move, current over --power-stuck-a for --power-stuck-ms),
+// tries the stand pose, then the rescue pose, and then GETs the URL -- the smart plug on the bench supply's mains
+// (Shelly Gen2: http://<plug>/rpc/Switch.Set?id=0&on=false), which cuts the whole robot, this Pi included.
+// --power-cut-dry 1 runs the same sequence, moves included, and records the cut instead of calling the URL.
+std::string g_power_cut_url;
+PowerWatchConfig g_power_cfg;
+std::string g_power_stand_pose = "stand";
+bool g_power_cut_dry = false;
 constexpr int     CAL_STREAM_MAX       = 30;
 constexpr int64_t CAL_STREAM_WINDOW_MS = 1000;
 // ⚠ DO NOT fsync() THE RECORD FROM record().  It was tried 2026-09-08 and MEASURED: at a
@@ -269,6 +283,12 @@ struct State {
     double  vbat_dip_min      = 99.0;
     std::string rescue_name = "rescue";      // the pose that stands in for limp on this HAT
     int64_t rescue_until_ms = 0;              // while set, the tick keeps feeding the driver
+    // The power watchdog (null unless --power-cut-url): its own moves hold the bench deadman off, as a rescue does,
+    // until they have landed and settled -- else a stand in bench mode with no client is a rescue a second later.
+    std::unique_ptr<PowerWatch> power_watch;
+    int64_t power_move_until_ms = 0;
+    std::atomic<bool> power_cut_busy{false};
+    std::thread power_cut_thr;
     std::vector<std::pair<int,int>> pose_queue;  // (ch, us) still to start, in order
     int pose_stagger_left = 0;
     bool pose_move_active = false;
@@ -473,6 +493,7 @@ struct State {
         log_thr = std::thread([this]{ log_writer(); });
     }
     ~State() {
+        if (power_cut_thr.joinable()) power_cut_thr.join();
         { std::lock_guard<std::mutex> lk(log_m); log_stop = true; }   // the writer drains the queue, then exits
         log_cv.notify_one();
         if (log_thr.joinable()) log_thr.join();
@@ -1168,7 +1189,7 @@ struct State {
                      {"clamped_mask", cmd_clamped}, {"last_us", cmd_last_us},
                      {"hold_after_ms", pol.hold_after_ms}, {"rescue_after_ms", pol.rescue_after_ms}};
         }
-        return {{"seq", ++seq}, {"t_mono_ms", now}, {"uptime_s", (now - t0_ms) / 1000.0},
+        json f = {{"seq", ++seq}, {"t_mono_ms", now}, {"uptime_s", (now - t0_ms) / 1000.0},
                 {"mode", ogma::hw::brain::mode_name(mode)},
                 {"stopped", stopped}, {"stop_why", stopped ? json(stop_why) : json(nullptr)},
                 {"stopped_ms", stopped ? now - stopped_at_ms : 0}, {"stops", stops},
@@ -1296,6 +1317,112 @@ struct State {
                          {"avail_mb", host.mem_avail_mb}, {"majflt", host.majflt},
                          {"growth_mb_min", host.rss_growth_mb_per_min}}},
                 {"servos", servos}};
+        if (power_watch) f["power_watch"] = power_watch_json(now);
+        return f;
+    }
+
+    // ---- the power watchdog (only ever called when power_watch exists) ----------------------------------------
+    json power_watch_json(int64_t now) const {
+        const auto& c = power_watch->config();
+        return {{"on", true}, {"state", power_watch->state_name()}, {"dry", g_power_cut_dry},
+                {"stuck_a", c.stuck_a}, {"stuck_ms", c.stuck_ms}, {"settle_ms", c.settle_ms},
+                {"stand_pose", g_power_stand_pose}, {"over_ms", power_watch->over_ms(now)},
+                {"cuts", power_watch->cuts()}, {"note", power_watch->note()},
+                {"cut_busy", power_cut_busy.load()}};
+    }
+    bool pose_targets(const std::string& name, std::vector<std::pair<int,int>>& out) const {
+        out.clear();
+        if (name.empty() || !poses.contains(name) || !poses[name].contains("us") || !poses[name]["us"].is_array()
+            || poses[name]["us"].size() != size_t(ServoDriver::N)) return false;
+        for (int c = 0; c < ServoDriver::N; ++c) {
+            const json& v = poses[name]["us"][size_t(c)];
+            if (v.is_number() && v.get<int>() >= FULL_MIN_US && v.get<int>() <= FULL_MAX_US) out.push_back({c, v.get<int>()});
+        }
+        return !out.empty();
+    }
+    // Per telemetry frame (10 Hz), caller holds m.  NOT in frame(): frame() also answers every status RPC, and a
+    // watchdog stepped from there would run faster whenever somebody watched (see THROTTLE_POLL_MS).
+    void service_power_watch() {
+        const int64_t now = mono_ms();
+        std::vector<std::pair<int,int>> stand;
+        PowerWatchInput in;
+        in.now_ms = now;
+        // Bench mode counts as running while a client holds the servos (pinging, armed): the person at the
+        // dashboard owns the body, and the bench tools stall servos on purpose (stall_probe.py, palpate.py).
+        bool any_armed = false; for (int c = 0; c < ServoDriver::N; ++c) any_armed |= driver.armed(c);
+        const bool client_holds = any_armed && now - last_client_ms <= DEADMAN_MS;
+        in.not_running = brain_mode() ? stopped : (cal_ch < 0 && !client_holds);
+        in.moving = pose_move_active || now < rescue_until_ms || recovering || hat_outage;
+        in.have_i = ina && ina_ok;
+        in.i_a = ina_i;
+        in.can_stand = pose_targets(g_power_stand_pose, stand);
+        const auto prev = power_watch->state();
+        const auto a = power_watch->step(in);
+        if (a == PowerAction::None) return;
+        json base = {{"i_a", ina_i}, {"mode", ogma::hw::brain::mode_name(mode)}, {"stopped", stopped},
+                     {"stop_why", stopped ? json(stop_why) : json(nullptr)}, {"low_battery", low_battery},
+                     {"note", power_watch->note()}, {"judged_i", power_watch->judged_i()}};
+        if (prev == PowerWatch::State::Watch && (a == PowerAction::Stand || a == PowerAction::Rescue)) {
+            json d = base; d["held_ms"] = power_watch->held_ms(); d["stuck_a"] = power_watch->config().stuck_a;
+            record("power_stuck", d);
+        }
+        const int64_t settle = power_watch->config().settle_ms;
+        switch (a) {
+        case PowerAction::Stand: {
+            begin_pose_move(stand);
+            power_move_until_ms = now + 3000 + int64_t(stand.size()) * g_pose_stagger_ticks * 20 + 4000 + settle;
+            json d = base; d["pose"] = g_power_stand_pose; record("power_try", d);
+            break;
+        }
+        case PowerAction::Rescue: {
+            json d = base; d["pose"] = rescue_name; record("power_try", d);
+            rescue("power watchdog");
+            power_move_until_ms = std::max(now, rescue_until_ms) + settle;
+            break;
+        }
+        case PowerAction::Cut: {
+            json d = base; d["url"] = g_power_cut_url; d["dry"] = g_power_cut_dry; d["cuts"] = power_watch->cuts();
+            record("power_cut", d);
+            if (g_power_cut_dry) record("power_cut_dry", {{"note", "dry run: the plug was not called"}});
+            else launch_power_cut();
+            break;
+        }
+        case PowerAction::Cleared: {
+            json d = base; d["by"] = power_watch->cleared_by(); record("power_unstuck", d);
+            power_move_until_ms = 0;
+            break;
+        }
+        case PowerAction::Abandoned:
+            record("power_abandoned", base);
+            power_move_until_ms = 0;
+            break;
+        case PowerAction::None: break;
+        }
+    }
+    // Off the lock, on its own thread: let the record reach the card, sync, then the plug (three tries, 2 s each).
+    // The request that works is the last thing this Pi does.
+    void launch_power_cut() {
+        if (power_cut_busy.exchange(true)) return;
+        if (power_cut_thr.joinable()) power_cut_thr.join();      // the previous one has finished (busy was false)
+        power_cut_thr = std::thread([this] {
+            const auto t_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+            while (std::chrono::steady_clock::now() < t_end) {    // the power_cut line onto the card first
+                bool idle; { std::lock_guard<std::mutex> lk(log_m); idle = log_q.empty() && log_busy_since.load() < 0; }
+                if (idle) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            ::sync();
+            HttpResult r;
+            int tries = 0;
+            for (; tries < 3 && !r.ok; ++tries) {
+                r = http_get(g_power_cut_url, 2000);
+                if (!r.ok) std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            }
+            // Only reached if the plug did not cut us (or answered before the relay opened).
+            record("power_cut_result", {{"ok", r.ok}, {"status", r.status}, {"error", r.error}, {"tries", tries},
+                                        {"body", r.body.substr(0, 200)}});
+            power_cut_busy = false;
+        });
     }
 };
 
@@ -1449,7 +1576,8 @@ void tick_thread(State& S) {
             const bool client_fresh = ms - S.last_client_ms <= DEADMAN_MS;
             // The deadman is the CALIBRATION channel's (SPEC §4.2): in a brain mode the
             // dashboard is a viewer and closing it must not touch the robot.
-            if (!S.brain_mode() && any_armed && !client_fresh && !S.deadman_tripped && ms >= S.rescue_until_ms) {
+            if (!S.brain_mode() && any_armed && !client_fresh && !S.deadman_tripped && ms >= S.rescue_until_ms
+                && ms >= S.power_move_until_ms) {
                 S.deadman_tripped = true; ++S.watchdog_trips;
                 S.record("deadman", {{"trips", S.watchdog_trips}});
                 S.rescue("deadman");                                       // the safe action, once
@@ -1457,7 +1585,7 @@ void tick_thread(State& S) {
             if (client_fresh) S.deadman_tripped = false;
             // keeps the driver watchdog fed.  In a brain mode the daemon itself holds authority,
             // so armed channels are always fed — a STOPPED robot holds where it froze.
-            if (S.brain_mode() || client_fresh || ms < S.rescue_until_ms || S.pose_move_active)
+            if (S.brain_mode() || client_fresh || ms < S.rescue_until_ms || S.pose_move_active || ms < S.power_move_until_ms)
                 for (int c = 0; c < ServoDriver::N; ++c)
                     if (S.driver.armed(c)) S.driver.command(c, S.driver.target_us(c));
             if (S.cal_ch >= 0 && ms > S.cal_until_ms) S.end_cal("timeout");
@@ -1684,7 +1812,8 @@ void telemetry_thread(State& S, void* pub) {
         std::string body;
         json frame, pulses;
         { std::lock_guard<std::mutex> lk(S.m); if (have_fresh) S.host = fresh;
-          frame = S.frame(); pulses = S.known_pulses_snapshot(); }
+          frame = S.frame(); pulses = S.known_pulses_snapshot();
+          if (S.power_watch) S.service_power_watch(); }
         body = frame.dump();
         S.record("telemetry", frame);
         S.write_known_pulses(pulses);
@@ -2278,6 +2407,12 @@ int main(int argc, char** argv) {
         else if (a == "--cmd-port") g_cmd_port = std::max(0, std::atoi(argv[i + 1]));
         else if (a == "--servo-lag-alpha") g_lag_alpha = std::clamp(std::atof(argv[i + 1]), 0.0, 1.0);
         else if (a == "--ctl-port") g_ctl_port = std::max(0, std::atoi(argv[i + 1]));
+        else if (a == "--power-cut-url") g_power_cut_url = argv[i + 1];
+        else if (a == "--power-stuck-a") g_power_cfg.stuck_a = std::max(0.3, std::atof(argv[i + 1]));
+        else if (a == "--power-stuck-ms") g_power_cfg.stuck_ms = std::max<int64_t>(500, std::atoll(argv[i + 1]));
+        else if (a == "--power-settle-ms") g_power_cfg.settle_ms = std::max<int64_t>(200, std::atoll(argv[i + 1]));
+        else if (a == "--power-stand-pose") g_power_stand_pose = argv[i + 1];
+        else if (a == "--power-cut-dry") g_power_cut_dry = std::atoi(argv[i + 1]) != 0;
         else if (a == "--mode") {
             if (!ogma::hw::brain::parse_mode(argv[i + 1], g_start_mode)) { std::fprintf(stderr, "--mode must be bench, dev or autonomous\n"); return 2; }
         }
@@ -2376,6 +2511,20 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "benchd: no ICM-20948 (%s) — attitude telemetry disabled\n",
                          why.c_str());
         }
+    }
+    if (!g_power_cut_url.empty()) {
+        HttpUrl u;
+        if (!parse_http_url(g_power_cut_url, u)) { std::fprintf(stderr, "--power-cut-url must be http://host[:port]/path\n"); return 2; }
+        S.power_watch = std::make_unique<PowerWatch>(g_power_cfg);
+        std::vector<std::pair<int,int>> st;
+        std::printf("ogma_benchd: POWER WATCHDOG ON%s — stuck above %.2f A for %lld ms while not running: stand ('%s'%s), "
+                    "rescue, then GET %s\n", g_power_cut_dry ? " (DRY: records the cut, never calls the plug)" : "",
+                    g_power_cfg.stuck_a, (long long)g_power_cfg.stuck_ms, g_power_stand_pose.c_str(),
+                    S.pose_targets(g_power_stand_pose, st) ? "" : ", NOT SAVED: skipped", g_power_cut_url.c_str());
+        if (!S.ina) std::printf("ogma_benchd: ⚠ power watchdog has no INA219 — it can never see a jam\n");
+        S.record("power_watch", {{"url", g_power_cut_url}, {"dry", g_power_cut_dry}, {"stuck_a", g_power_cfg.stuck_a},
+                                 {"stuck_ms", g_power_cfg.stuck_ms}, {"settle_ms", g_power_cfg.settle_ms},
+                                 {"stand_pose", g_power_stand_pose}});
     }
     if (!S.log) std::fprintf(stderr, "benchd: cannot open %s (continuing without the record)\n", log_path.c_str());
     { std::string why; if (load_map(S, map_path, why)) std::printf("ogma_benchd: loaded map %s (%zu servos)\n", map_path.c_str(), S.map["servos"].size()); else std::printf("ogma_benchd: no map loaded (%s)\n", why.c_str()); }

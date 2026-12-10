@@ -162,6 +162,11 @@ contact count; the count itself, 200, hid 55 light touches of the front-left foo
 
 ## Open items
 
+- **The power manager (2026-12-05), built, not deployed.** A Shelly plug on the bench supply's mains cuts the whole
+  robot on a held stall current while stopped (stand, then rescue, then the cut), on idle (clean shutdown first), and
+  on a dead-man; benchd carries the fast watchdog behind `--power-cut-url`. Everything is off until configured. Setup,
+  thresholds and the deploy steps: [`pi_host/tools/crawl/POWER.md`](../../pi_host/tools/crawl/POWER.md).
+
 - **Range false readings.** About half are a front toe in the beam (44 % vs 10.9 % base rate). ProxMemory
   `support_n` / `too_close_pings` are built and unit-tested. Replay picked 6 / 6 in-sample (0 false). Out of sample
   it left 56 false ticks and may have delayed a real approach by 13 s. Needs a better truth criterion (the camera)
