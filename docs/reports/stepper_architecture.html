@@ -1,4 +1,6 @@
 <title>Careful Stepper Architecture</title>
+<meta name="claude:search" content="An engineering explainer for a small four-legged robot's stepping controller: which parts are hand-written rules and which are learned, how a step is decided, and the plan to let learned models take over. Diagrams, component tables, a stage tracker and the evidence so far, including laps round obstacle blocks and simulator benches. A living architecture document and progress report.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="claude:viewport-fit-sides" content="cover">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
@@ -102,7 +104,7 @@ dl.terms dd { margin: 0; min-width: 0; }
 <header class="doc">
   <div class="eyebrow">Picrawler · four-legged robot · architecture explainer</div>
   <h1>Careful Stepper Architecture</h1>
-  <p class="meta">Living document. Last updated 26 November 2026. It is revised as each stage moves from the simulator to the real robot; the tracker in §6 records where each stage stands.</p>
+  <p class="meta">Living document. Last updated 10 December 2026. It is revised as each stage moves from the simulator to the real robot; the tracker in §6 records where each stage stands.</p>
 </header>
 
 <section class="col">
@@ -110,7 +112,8 @@ dl.terms dd { margin: 0; min-width: 0; }
 <p class="lede">Can a small four-legged robot learn to step carefully over an obstacle, one foot at a time, without being told how to place each foot? This document describes the part of its brain that does the stepping, which pieces are hand-written today and which are learned, and the plan for the next piece: a model that predicts how much the robot's body will lurch when it moves a leg along a given path.</p>
 <p>The stepper is built the way a house is built inside scaffolding. Hand-written rules (the <em>scaffold</em>) walk the body today: they decide which leg moves, where it lands and how the body shifts its weight first. Their second job is to generate experience. Learned components watch every step, predict its outcome, and are graded on how well those predictions come true. Authority passes to a learned component only once its predictions are measured to be better than the scaffold's, and the scaffold comes down a piece at a time.</p>
 <p>The learning here is driven by <em>prediction error</em>, the gap between what a component expected and what its sensors then reported, rather than by a score handed to the robot from outside. Two tools from estimation theory carry most of that work. A <em>Kalman filter</em> keeps a running estimate of a quantity, predicts its next value, and corrects the prediction with each new measurement in proportion to how trustworthy the measurement is. A <em>Bayes filter</em> does the same for a belief spread over several possibilities at once ("this stance is most like stance 12, possibly stance 40"). Alongside them, an <em>Episodic Predictive Module</em> (EPM) turns a continuous, noisy stream of numbers into a growing vocabulary of distinct situations, adding a new entry only where the stream keeps surprising it.</p>
-<p>Where things stand: on the real robot the stepper now crosses a block about 4 cm high in a single 200-second run (2 of 2 runs, a promising signal rather than an established result). Every decision it makes is still the scaffold's. The learned components run alongside in shadow or are switched off. The operator's own reading of the robot's motion has named the error the next learned piece should reduce: the energy in the body's acceleration. A perfect rear step is almost silent on the accelerometer, while the steps that go wrong (a rear leg catching the block's edge, the body tipping back because its weight was not far enough forward) are 15 to 35 times louder. The plan in §5 builds a fast filter that predicts that acceleration from the paths the legs are commanded to follow, and hands its surprises to a per-step model that learns how to make quieter steps.</p>
+<p>Where things stand: in early December the robot walked six laps of a circuit round two blocks about 3 cm high, carrying one brain from run to run, and crossed the blocks in both directions. Every lap that failed, failed at the crossing. Two learned values now act on the robot (a per-leg lift margin and a landing offset); every other decision is still the scaffold's. The robot is down until replacement servos arrive: a rear hip servo burned out after a jam held it under load between runs, and an automatic power cut has been built in answer. Work has moved to the simulator, where an arena bowl that grows rougher with distance is the bench for the learned levers (§7).</p>
+<p>The error the next learned piece should reduce is the one the operator named from the robot's motion: the energy in the body's acceleration. A perfect rear step is almost silent on the accelerometer, while the steps that go wrong (a rear leg catching the block's edge, the body tipping back because its weight was not far enough forward) are 15 to 35 times louder. The plan in §5 builds a fast filter that predicts that acceleration from the paths the legs are commanded to follow, and hands its surprises to a per-step model that learns how to make quieter steps.</p>
 </section>
 
 <section class="col">
@@ -153,7 +156,7 @@ dl.terms dd { margin: 0; min-width: 0; }
   <g class="b se"><rect x="20" y="104" width="175" height="50"/><text class="tt" x="32" y="125">Toe pressure pads</text><text class="ts" x="32" y="143">contact and load share</text></g>
   <g class="b se"><rect x="20" y="168" width="175" height="50"/><text class="tt" x="32" y="189">Gravity direction</text><text class="ts" x="32" y="207">IMU attitude</text></g>
   <g class="b se"><rect x="20" y="232" width="175" height="50"/><text class="tt" x="32" y="253">Servo current</text><text class="ts" x="32" y="271">robot only</text></g>
-  <g class="b pl"><rect x="20" y="296" width="175" height="50"/><text class="tt" x="32" y="317">Acceleration</text><text class="ts" x="32" y="335">logged, not yet fed in</text></g>
+  <g class="b in"><rect x="20" y="296" width="175" height="50"/><text class="tt" x="32" y="317">Acceleration</text><text class="ts" x="32" y="335">per-step energy, no reader</text></g>
 
   <!-- interpretation -->
   <g class="b ln"><rect x="245" y="40" width="210" height="60"/><text class="tt" x="257" y="63">Terrain map</text><text class="ts" x="257" y="82">Kalman height grid from touches</text></g>
@@ -163,7 +166,7 @@ dl.terms dd { margin: 0; min-width: 0; }
 
   <!-- decision -->
   <g class="b sc"><rect x="505" y="60" width="200" height="76"/><text class="tt" x="517" y="84">Planner</text><text class="ts" x="517" y="103">searches a body shift and a</text><text class="ts" x="517" y="120">landing; fixed leg order</text></g>
-  <g class="b ln off"><rect x="505" y="170" width="200" height="56"/><text class="tt" x="517" y="193">Landing offset</text><text class="ts" x="517" y="211">learned, switched off</text></g>
+  <g class="b ln"><rect x="505" y="170" width="200" height="56"/><text class="tt" x="517" y="193">Landing offset</text><text class="ts" x="517" y="211">learned; on the robot only</text></g>
   <g class="b in"><rect x="505" y="262" width="200" height="56"/><text class="tt" x="517" y="285">After-touch model</text><text class="ts" x="517" y="303">learned, shadow</text></g>
 
   <!-- execution -->
@@ -196,8 +199,8 @@ dl.terms dd { margin: 0; min-width: 0; }
   <text class="ta" x="868" y="138">go</text>
   <path class="ar" d="M860,226 L860,262" marker-end="url(#a1)"/>
   <text class="ta" x="868" y="248">joint angles</text>
-  <path class="ar" d="M605,170 L605,136" marker-end="url(#a1)" stroke-dasharray="3 3"/>
-  <text class="ta" x="612" y="150">would nudge</text>
+  <path class="ar ln" d="M605,170 L605,136" marker-end="url(#a1)"/>
+  <text class="ta" x="612" y="150">nudges</text>
 
   <!-- step record -->
   <path class="ar" d="M760,214 C735,214 735,290 705,290" marker-end="url(#a1)"/>
@@ -213,10 +216,10 @@ dl.terms dd { margin: 0; min-width: 0; }
   <text class="tk" x="34" y="460">Also running</text>
   <text class="ts" x="34" y="482">Walker selection: chooses between the stepper and the faster trotting gait (shadow on the robot, active in the simulator).</text>
   <text class="ts" x="34" y="502">Stall, sag and stuck senses: servo-current spikes, sagging corners, a stride that makes no progress (instruments).</text>
-  <text class="ts" x="34" y="522">Escape: when the wave's leg is refused, a substitute leg lands where it frees another leg to step next (robot spec only).</text>
+  <text class="ts" x="34" y="522">Escape, explore, face raise: rules that free a refused leg, widen the search after repeated refusals, and lift higher after a stopped swing.</text>
 </svg>
 </div>
-<figcaption>Figure 1. The path of a decision today. Everything that changes what the body does is hand-written (amber) except the terrain map, a learned estimator of ground height. The learned step models run in shadow or are switched off, and the accelerometer, which carries the operator's error, does not yet reach the brain.</figcaption>
+<figcaption>Figure 1. The path of a decision on the robot today. Most of what changes what the body does is hand-written (amber). Three learned pieces act: the terrain map, the landing offset, and the lift margin (which raises the lift gate's minimum per leg). The accelerometer reaches the brain and is condensed into one energy per step, which nothing yet acts on.</figcaption>
 </figure>
 </section>
 
@@ -298,7 +301,7 @@ dl.terms dd { margin: 0; min-width: 0; }
 
 <section class="col">
 <h2>4. Every component: scaffold, learned, or instrument</h2>
-<p>The table lists each part of the stepper, what kind of thing it is, and whether it changes what the body does in the two configurations in use: the one deployed on the robot, and the simulator's stack of record. "Shadow" means it runs and reports but has no authority.</p>
+<p>The table lists each part of the stepper, what kind of thing it is, and whether it changes what the body does in the two configurations in use: the one the robot ran on the circuit (config lc4 plus the circuit's run-time settings), and the simulator's stack of record. "Shadow" means it runs and reports but has no authority.</p>
 </section>
 <div class="tbl">
 <table>
@@ -307,16 +310,23 @@ dl.terms dd { margin: 0; min-width: 0; }
 <tr><td>Shell</td><td>Engages when the body is upright and standing, runs the step cycle, publishes the joint targets</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span></td><td><span class="st on">on</span>, legs handed over by walker selection</td></tr>
 <tr><td>Leg model</td><td>Forward and inverse kinematics on the body's measured geometry; each leg's room before its joints run out</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span></td><td><span class="st on">on</span></td></tr>
 <tr><td>Planner</td><td>Searches the body shift and landing that keep the next leg liftable and move forward; fixed leg order</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span></td><td><span class="st on">on</span></td></tr>
-<tr><td>Escape</td><td>When the wave's leg is refused, the substitute lands where it frees another leg, which steps next</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span> (10 mm spec)</td><td><span class="st off">off</span></td></tr>
+<tr><td>Escape</td><td>When the wave's leg is refused, the substitute lands where it frees another leg, which steps next; a small model picks the substitute</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span>, with its model</td><td><span class="st off">off</span>; on in the bowl bench</td></tr>
+<tr><td>Explore</td><td>After repeated refusals of one leg, the planner searches wider body shifts for it (added 29 November)</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span></td><td><span class="st off">off</span>; on in the bowl bench</td></tr>
+<tr><td>Face raise and hold</td><td>A front swing that stops against something (current, time or step energy above its own running median) raises that leg's next lift by 1 cm, up to 4 cm; the raise is held until a rear leg climbs (added 30 November and 1 December)</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span></td><td><span class="st off">off</span></td></tr>
+<tr><td>Lift touch, touch hold</td><td>A rise of the body while a toe lowers counts as a touch the pad missed; a landed toe whose pad goes silent is held as planted</td><td><span class="pill sc">scaffold</span></td><td><span class="st shadow">lift touch shadow</span>, touch hold on</td><td><span class="st off">off</span></td></tr>
 <tr><td>Lift gate</td><td>Permits the lift only when the margin is above the minimum (5 mm, 10 mm on the robot's current spec); upright and standing checks</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span></td><td><span class="st on">on</span></td></tr>
 <tr><td>Hand</td><td>Runs the five phases, levels and crouches the stance, and its reflexes: caught toe, early contact, retreat</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span></td><td><span class="st on">on</span></td></tr>
 <tr><td>Support model</td><td>Analytic mass model: centre of mass in the hull of bearing toes, the margin if each leg lifted; grades itself against the pads</td><td><span class="pill sc">scaffold</span></td><td><span class="st on">on</span></td><td><span class="st on">on</span></td></tr>
 <tr><td>Terrain map</td><td>Kalman height grid in the robot's own odometry frame</td><td><span class="pill ln">learned</span></td><td><span class="st on">on</span>, touches only</td><td><span class="st on">on</span>, touches and range field</td></tr>
 <tr><td>Stance vocabulary and belief</td><td>42 stance features, an EPM vocabulary, three Bayes filters with different observation models</td><td><span class="pill ln">learned</span></td><td><span class="st shadow">shadow</span></td><td><span class="st shadow">shadow</span></td></tr>
 <tr><td>Touch vocabulary and belief</td><td>Each touch condensed to ten numbers (height, load, current, lean, approach) and learned as a vocabulary</td><td><span class="pill ln">learned</span></td><td><span class="st shadow">shadow</span></td><td><span class="st shadow">shadow</span>, no current</td></tr>
-<tr><td>After-touch model</td><td>Predicts whether a placed toe will bear weight, whether the same leg steps again, and the tilt change; graded against each leg's base rate</td><td><span class="pill ln">learned</span></td><td><span class="st shadow">shadow</span></td><td><span class="st shadow">shadow</span></td></tr>
-<tr><td>Landing offset</td><td>Nudges a planned landing forward or back by expected free energy (predicted error plus the value of learning)</td><td><span class="pill ln">learned</span></td><td><span class="st off">off</span></td><td><span class="st off">off</span></td></tr>
-<tr><td>Lift margin</td><td>Learns an extra margin per leg from how far the lifted corner falls</td><td><span class="pill ln">learned</span></td><td><span class="st off">off</span></td><td><span class="st off">off</span></td></tr>
+<tr><td>After-touch model</td><td>Predicts whether a placed toe will bear weight, whether the same leg steps again, and the tilt change; graded against each leg's base rate</td><td><span class="pill ln">learned</span></td><td><span class="st shadow">shadow</span>, learning</td><td><span class="st shadow">shadow</span></td></tr>
+<tr><td>Landing offset</td><td>Nudges a planned landing forward or back by expected free energy (predicted error plus the value of learning)</td><td><span class="pill ln">learned</span></td><td><span class="st on">on</span>, learning</td><td><span class="st off">off</span></td></tr>
+<tr><td>Lift margin</td><td>Learns an extra margin per leg from how far the lifted corner falls</td><td><span class="pill ln">learned</span></td><td><span class="st on">on</span> (half gain)</td><td><span class="st off">off</span></td></tr>
+<tr><td>Step energy</td><td>The energy in the body's forward acceleration over each step, against the stance's own level: the operator's error, as a number</td><td><span class="pill in">instrument</span></td><td><span class="st shadow">computed</span>, no reader</td><td><span class="st shadow">computed</span></td></tr>
+<tr><td>Step sensitivity</td><td>Does a step still change anything? The net change in support, heading and position over the last four touches; a stepper whose steps change nothing is flagged as stuck</td><td><span class="pill in">instrument</span></td><td><span class="st on">feeds explore</span></td><td><span class="st off">off</span></td></tr>
+<tr><td>Step path</td><td>Each step's path through the stance vocabulary as one vector, for a slower EPM over steps</td><td><span class="pill in">instrument</span></td><td><span class="st shadow">shadow</span></td><td><span class="st off">off</span></td></tr>
+<tr><td>Brain persistence</td><td>The whole brain saved at the end of a run and restored at the next, so one brain lives through a series of runs (a <em>lineage</em>)</td><td><span class="pill ln">learned state</span></td><td><span class="st on">on</span> (circuit lineages)</td><td><span class="st shadow">available</span> (brain snapshots), not yet used for a curve</td></tr>
 <tr><td>Yank reflex</td><td>Treats a change in attitude during a swing as a catch and re-swings</td><td><span class="pill sc">scaffold</span></td><td><span class="st off">off</span></td><td><span class="st off">off</span></td></tr>
 <tr><td>Stall and sag senses</td><td>Servo-current spikes against their own running median; corners sagging while a leg is up</td><td><span class="pill in">instrument</span></td><td><span class="st shadow">shadow</span></td><td><span class="st off">off</span></td></tr>
 <tr><td>Stuck sense, walker competence</td><td>Progress against what the stride claims; each walker's realised speed</td><td><span class="pill in">instrument</span></td><td><span class="st shadow">shadow</span></td><td><span class="st on">feeds selection</span></td></tr>
@@ -396,7 +406,7 @@ dl.terms dd { margin: 0; min-width: 0; }
 <table>
 <thead><tr><th>Stage</th><th>What it adds</th><th>Gate</th><th>Simulator</th><th>Robot</th></tr></thead>
 <tbody>
-<tr><td class="num">F0</td><td>The robot publishes its accelerometer to the brain, in the simulator's units and axes</td><td>A still and a tilt test read back; the stepper's motion sign moves</td><td><span class="st on">already published</span></td><td><span class="st todo">not started</span></td></tr>
+<tr><td class="num">F0</td><td>The robot publishes its accelerometer to the brain, in the simulator's units and axes</td><td>A still and a tilt test read back; the stepper's motion sign moves</td><td><span class="st on">already published</span></td><td><span class="st shadow">published since late November; the read-back test not recorded</span></td></tr>
 <tr><td class="num">F1</td><td>The fast filter, built offline on recorded robot runs</td><td>Beats raw energy and pitch on the operator's labels; honest uncertainty; works on a run it was not fitted to</td><td><span class="st off">n/a</span></td><td><span class="st todo">not started</span></td></tr>
 <tr><td class="num">F2</td><td>The simulator's accelerometer checked for the same signatures (free swing, yank, tip-back)</td><td>Signatures present on the block bench with honest servo torque</td><td><span class="st todo">not started</span></td><td><span class="st off">n/a</span></td></tr>
 <tr><td class="num">F3</td><td>The fast filter inside the stepper, in shadow; its summary added to each step's record</td><td>Bit-identical when off; reproduces F1 on simulator and robot logs</td><td><span class="st todo">not started</span></td><td><span class="st todo">not started</span></td></tr>
@@ -417,13 +427,22 @@ dl.terms dd { margin: 0; min-width: 0; }
   <li><strong>Acceleration energy separates good steps from bad.</strong> Over 70 steps of one run, the low-frequency acceleration energy during a step was 0.011 m²/s⁴ for the operator's perfect rear step (a plain weight shift scores 0.013) and 0.15 to 0.38 for the worst tip-backs and yanks.</li>
   <li><strong>A yank is a jolt, not a clean push backward.</strong> Across the 7 yanks the operator labelled, the acceleration's swing within a step was 4.1 m/s² against 1.8 for the other 63 steps; the direction of the net velocity change did not separate them. Restricted to rear-leg swings, a threshold on that swing caught 6 of 7 with 5 other alarms. A pitch threshold also caught 6 of 7, with 10 other alarms, several of them ordinary climbs.</li>
 </ul>
+<h3>Since 26 November</h3>
+<ul>
+  <li><strong>Laps round the blocks with one brain.</strong> The circuit is a rectangle round two blocks about 3 cm high, crossing both on one side, walked in 10-minute runs with the brain saved and restored between them; laps alternate direction. Lineage circuit4 (1 December) completed 3 laps in 12 runs; circuit5 (1 and 2 December) completed 3 laps in 13 runs. Going back over the blocks, circuit5 climbed the far block in one run where circuit4 had stalled at its face for three, after the face raise was held until a rear leg climbed. Each lap's first run ran out of time after two or three flat legs, which is the walking pace against the run's length.</li>
+  <li><strong>Every failed lap failed at the crossing.</strong> Of 25 runs in the two lineages, 6 finished a lap and 7 ran out of time. The rest ended at the blocks: in 5 the climb stalled at a block's face or on its top, with the stepper's retreats, hangs and timeouts at 2 to 5 times their flat-floor rate; in 1 the body tipped 48°; in 4 the body drifted sideways, which the circuit's steering by heading cannot see (the stepper crabs to its left, in two runs fully sideways), and left the safe floor or stopped progressing.</li>
+  <li><strong>A held jam burned out a servo.</strong> In circuit5's last run a rear leg jammed at 3 A during a weight shift; the supply sagged, the run was frozen as a low battery, and a frozen body keeps every servo holding. The rear-right hip servo (one of the joints that carry the body's weight) held about 2.9 A until it failed. The answer is built, not yet deployed: a smart plug on the bench supply that cuts power when the stopped body draws more than 1.5 A for 5 seconds after a stand and a rescue pose have failed, and after long idle.</li>
+  <li><strong>Which robot setting does what, in the simulator.</strong> Run with the stepper alone (6 runs an arm), the learned lift margin carries the gain on a 38 mm riser (1.12 m with every robot setting, 0.67 m without it, 0.71 m with none), and the landing offset carries a cost on flat ground (2.15 m with every setting, 2.55 m without it, 2.61 m with none). Flat ground belongs to the faster walker, so the stepper is judged on uneven ground; the simulator's toes also do not snag as the robot's do.</li>
+  <li><strong>The bowl bench.</strong> The simulator's arena is a bowl that rises and roughens with distance from its centre. Set down at its edge and walking outward for 12.8 minutes (6 starts an arm), the stepper alone reaches about 16 m and is still gaining. The escape rule cuts same-leg loops from 3.5 to 1.5 a run and the longest from 83 landings to 26, at no change in distance; removing explore costs half a metre and brings the long loops back. With the walker selection, every run reaches 19.6 to 20.2 m in about 5 minutes and stalls there. That wall is where the learned levers have to show.</li>
+</ul>
 </section>
 
 <section class="col">
 <h2>8. Claims we are not making</h2>
 <ul>
-  <li>That the robot learns to step today. Every decision that moves its body is hand-written; the learned components are graded in shadow or switched off.</li>
-  <li>That crossing one block is a capability. Two runs on one block with one start position is a signal.</li>
+  <li>That the robot learns to step today. Two learned values act on the robot, and both are corrections to a hand-written step; the step itself, its order and its reflexes are the scaffold's.</li>
+  <li>That the robot improved over its laps. One brain walked six laps, but no score that separates learning from the lap's own difficulty has been read, and circuit4's second crossing took longer than its first (388 s against 214 s).</li>
+  <li>That crossing blocks is a capability. Six laps on one circuit is a signal, and the crossing is where most runs ended.</li>
   <li>That acceleration energy is the right error in general. It ranks the steps of one labelled run the way the operator does; the offline stage (F1) tests it on runs it has not seen.</li>
   <li>That the simulator reproduces the robot's lurches. That is stage F2's question, and the simulator is known to be cleaner than the robot in specific ways (its servos do not stall unless their torque is capped).</li>
   <li>That the fast filter's geometric prior is learned. It is the scaffold's kinematics, named as such; only the remainder is learned.</li>
@@ -432,7 +451,7 @@ dl.terms dd { margin: 0; min-width: 0; }
 
 <section class="col">
 <h2>9. What comes next</h2>
-<p>Stage F0 is a small change on the robot: publish the accelerometer to the brain, as the simulator already does, and point the stepper at it. Stage F1 can start in parallel on the logs already recorded, since recent robot runs keep the commanded joint angles and the IMU at 50 samples a second. The first lever, the step model owning lift height for the rear legs, follows only after both the offline filter and the simulator check have been read. This page is updated as each stage reports.</p>
+<p>While the robot waits for servos, the work is in the simulator, toward a brain that improves at moving round the arena with experience and is measured doing it. The bowl is the bench: one brain carried across runs by the simulator's brain snapshots, scored on repeated passes over the same band of ground against a newborn brain from the same starts, then a changed world to show it relearns. The learned levers come in the order of the plan: an inventory of every hand-written rule added since the scaffold was frozen, with the error each one stands in for; the fast filter offline on the circuit's recorded runs (F1); the simulator check (F2) and the filter in shadow (F3); then the step model owning lift height for the rear legs (F5). Its outcome record gains a progress entry first, the gap behind the landing offset's flat-ground cost. The face raise is the hand-written form of the value F5 is meant to learn. On the robot's return: a health check on each run's first flat stretch with a fixed reference brain beside the lineage, an early end for a run pinned at a block, the power cut deployed, and steering by the direction the body actually moves. This page is updated as each stage reports.</p>
 </section>
 
 <section class="col">
@@ -455,8 +474,13 @@ dl.terms dd { margin: 0; min-width: 0; }
 <tr><td>Stall and sag; yank</td><td><code>stepper/ShadowSense.hpp</code>, <code>stepper/YankSense.hpp</code></td><td><code>stall_ratio</code>, <code>sag_m</code>, <code>yank_ratio</code></td></tr>
 <tr><td>Support model, terrain map</td><td><code>modules/SupportModel.cpp</code>, <code>modules/TerrainMemory.cpp</code></td><td>config modules</td></tr>
 <tr><td>Stance chain</td><td><code>modules/StanceFeatures.cpp</code>, <code>modules/EPM.cpp</code>, <code>modules/BeliefFilter.cpp</code></td><td>config modules</td></tr>
-<tr><td>Robot accelerometer</td><td><code>pi_host/src/ogma_host.cpp</code> (publishes <code>imu</code>, not <code>imu6</code>)</td><td>stage F0</td></tr>
-<tr><td>Robot config</td><td colspan="2"><code>the_picrawler_…robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json</code>, run by <code>pi_host/tools/crawl/specs/stepper_block_200s_m10esc.json</code></td></tr>
+<tr><td>Explore, face raise, step energy</td><td><code>stepper/ScaffoldPlanner.cpp</code>, <code>stepper/FaceRaise.hpp</code>, <code>stepper/StepEnergy.hpp</code></td><td><code>explore</code>, <code>face_raise_m</code>, <code>face_hold</code></td></tr>
+<tr><td>Step sensitivity, step path</td><td><code>modules/StepSensitivity.hpp</code>, <code>modules/StepPath.hpp</code></td><td>config modules</td></tr>
+<tr><td>Robot accelerometer</td><td><code>pi_host/src/ogma_host.cpp</code> (publishes <code>imu6</code>)</td><td>stage F0</td></tr>
+<tr><td>Circuit and lineages</td><td><code>pi_host/tools/crawl/circuit.py</code> (sets the escape, the 10 mm margin and the tempo at run time), brain saves under <code>pi_host/log/brains/</code></td><td><code>crawl circuit run --lineage …</code></td></tr>
+<tr><td>Power cut</td><td><code>pi_host/tools/crawl/POWER.md</code>, <code>pi_host/include/ogma/hw/PowerWatch.hpp</code></td><td>off until configured</td></tr>
+<tr><td>Bowl bench</td><td><code>godot_host/project/scripts_tools/stepper_bowl.sh</code>, <code>stepper_bowl_score.py</code>; configs <code>sim60_tof8ab_bowl_*</code></td><td><code>START_R</code></td></tr>
+<tr><td>Robot config</td><td colspan="2"><code>picrawler_robot_circuit_lc4.json</code>, run by the circuit (above)</td></tr>
 <tr><td>Simulator config</td><td colspan="2"><code>sim60_stairs_seq2_belief__p3settle__p3vis__p3frz__kgpm__crh__hold__aft__sel__bo__auth__ta30__t2.json</code></td></tr>
 <tr><td>Plans</td><td colspan="2"><code>docs/plans-and-designs/stepper_body_motion_filter_plan.md</code>, <code>docs/plans-and-designs/learned_stepper_plan.md</code>, <code>docs/plans-and-designs/generator_and_belief_filter.md</code></td></tr>
 </tbody>
