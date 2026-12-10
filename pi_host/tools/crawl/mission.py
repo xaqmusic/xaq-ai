@@ -292,6 +292,13 @@ class Mission:
             return {"ok": self.send({"op": verb})}
         if verb == "mark":
             return {"ok": self.send({"op": "mark", "text": str(req.get("text", ""))})}
+        if verb == "power_event":
+            # The power manager's cuts and restores (crawl/power.py), kept in this session's record beside the run.
+            ev = req.get("event")
+            if not isinstance(ev, dict):
+                return {"ok": False, "error": "power_event: an object"}
+            self._rec(ev)
+            return {"ok": True, "dir": str(self.dir)}
         return {"ok": False, "error": f"unknown verb {verb!r}"}
 
     def _serve(self) -> None:
@@ -345,6 +352,13 @@ def main(argv: list) -> int:
     ap.add_argument("--out", default="~/xaq_robot_runs")
     ap.add_argument("--label", default="")
     a = ap.parse_args(argv)
+    # The power manager (crawl/power.py; off unless ~/.config/xaq_crawl/power.json enables it): power back on after an idle
+    # cut, and no session after a stuck cut until the operator has said so.
+    from .power import mission_gate
+    ok, why = mission_gate(out=lambda s: print(s, flush=True))
+    if not ok:
+        print(f"crawl mission: not started -- {why}", flush=True)
+        return 2
     m = Mission(a.host, Path(a.out), label=a.label)
     done = threading.Event()
     signal.signal(signal.SIGINT, lambda *_: done.set())
