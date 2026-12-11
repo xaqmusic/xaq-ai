@@ -367,7 +367,8 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <p>The lesson is about division of labour: the list of situations is good at saying which regime the pole is in, and poor at carrying a quantity that varies smoothly. Chopping the turning rate into situations was the bottleneck, whichever way it was chopped.</p>
 <p>Looking further ahead exposed two more things. First, the rule was missing an input: what the cart did during the tick that just ended. The last two clicks give the pole's average speed over that tick, and the cart's motion decides how the speed at the end differs from the average. Second, once that was added, a single rule for the whole circle did better than one rule per situation. Written in the right coordinates, this pole obeys one smooth law, and thirty-two small rules each see a thirtieth of the data.</p>
 <p>With both changes, and with the rule allowed to weigh its own previous guess against each new click, the learned predictor matches the reference estimator out to a full second on the rig with realistic disturbance: 17.4° of error against 17.1°, most of which is the disturbance itself and cannot be predicted by anyone. That horizon is what a swing-up needs.</p>
-<p>So on this sensor the list of situations is not what carries the prediction. Where we expect it to matter is on the later sensors, the motion sensor and the camera, whose readings do not arrive in coordinates that make the physics simple.</p>
+<p>That single rule worked because we had handed the brain the angle in a convenient form. To see what happens without that help, the same test was repeated with the plain angle. A single rule then fails badly: 74° off at half a second. Rules attached to the brain's own situations recover almost all of it, 3.4° with seventeen situations, and match the convenient-form rule one tick ahead.</p>
+<p>So the list of situations does earn its place: it is what lets simple rules work when nobody supplies the right way to describe the world, which is the position the brain will be in with the motion sensor and the camera. Two things are unfinished. A few predictions out of thousands go badly wrong, and more situations made things worse where we expected better. We have ruled out a shortage of data as the sole cause and have not yet found the cause.</p>
 
 <h2>Claims we are not making</h2>
 <ul>
@@ -380,7 +381,7 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 
 <h2>Open questions for the build</h2>
 <ol>
-  <li><strong>Where the list of situations earns its place.</strong> On the encoder one rule suffices. The test is to hand the brain the raw angle, in which no single straight-line rule can work, and see whether per-situation rules recover the same accuracy.</li>
+  <li><strong>Why a few per-situation predictions go badly wrong.</strong> The leading suspect is that a situation the brain drops and later re-creates starts its rule from nothing. The proposed remedy is to start it from its neighbour's rule.</li>
   <li><strong>Whether the simulated pole should be jostled.</strong> With no disturbance, estimating the pole's motion is easier than on a real rig. A small random push on the pole would make the estimator yardstick more like a bench in a room.</li>
   <li><strong>How the chooser reaches a one-second horizon.</strong> Tick by tick, fifty steps deep, or in a few larger steps from situation to situation. The second is the one that would carry over to a legged robot.</li>
   <li><strong>Where the motion sensor is mounted</strong> in step 2, given the result above.</li>

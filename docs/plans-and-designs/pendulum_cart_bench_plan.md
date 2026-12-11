@@ -316,6 +316,7 @@ here.
 | P2, truth reading | **done; it changed the design** (§11.3) | 2026-12-10 |
 | P2 (merged with P3) | **built, instrument only** (§11.4): a real EPM, the BeliefFilter and five readers under random commands. Node + linear head: 0.15° one tick ahead against a floor of 0.08°, rate 0.086 rad/s against 0.042 (differencing 0.26). Path and history arms lose to constant-rate extrapolation. The BeliefFilter's NIS is 0.49, outside its gate | 2026-12-10 |
 | P2, long horizon | **fixed** (§11.5): one rule over the whole circle, given the last command and its own prior, predicts at the true-model floor to one second on the disturbed rig (17.4° against 17.1°). Per-node heads are worse and unstable in long rolls; the nodes do not earn a place in prediction on this channel | 2026-12-10 |
+| P2, raw angle | **run** (§11.6): given the raw angle, one rule fails (74° at half a second) and per-node rules recover it (3.4° with 17 nodes; one rule in `(sin, cos)` 1.9°). More nodes make it worse, and a few rolls blow up; the cause of that tail is not established | 2026-12-11 |
 | P4–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -576,9 +577,71 @@ for one tick and is superseded for the horizon. **Re-use context:** an input in 
 (the raw wrapped angle, the pole IMU of P7, the camera of P8), where a local rule per node is the only linear option; and
 node corrections with a proper prior strength, which was not tuned here.
 
-**The test that would show where nodes earn their place** (not run): feed the readers the raw wrapped angle instead of
+**The test that would show where nodes earn their place** (run in §11.6): feed the readers the raw wrapped angle instead of
 `(sin, cos)`. One global linear rule cannot fit a sine; per-node rules can. If the per-node reader then matches what the
 one rule does here, the EPM's role on this body is to find the coordinates the scaffold handed over.
 
 **Carried into P4.** The predictor is "one rule + its own prior". Its stated variance is too wide (NIS 0.41–0.57, because
 the running variance still holds the first minute's errors); a consumer that weighs by it needs a variance that forgets.
+
+### 11.6 The raw-angle test (2026-12-11; n = 20 × 600 s unless stated)
+
+§11.5 left one question: do the nodes earn a place when the input is not already the coordinate in which the physics is
+linear? Three readers were added whose heads never see `(sin θ, cos θ)`. "RAW angle: one rule" reads the wrapped angle;
+"RAW angle: node rules" reads, per node, the angle's distance from that node's own angle (and that distance times each
+command); the third adds the head's own prior. The EPM and its nodes are unchanged, so the only thing varied is what the
+heads read. Vocabulary width is varied with `--min_insertion_error` (0.08 / 0.02 / 0.005 → 17 / 31 / 57 nodes).
+
+**Angle error at 25 ticks (half a second), RMS degrees, quiet rig / disturbance 0.3:**
+
+| Reader | 17 nodes | 31 nodes | 57 nodes |
+|---|---|---|---|
+| true-model filter (floor) | 0.15 / 3.9 | | |
+| one rule in `(sin, cos)` (§11.5) | 1.90 / 4.17 | (no nodes) | |
+| **RAW angle: one rule** | **74.2 / 75.9** | (no nodes) | |
+| **RAW angle: node rules** | **3.4 ± 5.0 / 6.0 ± 5.7** | 7.6 ± 10.7 / 9.8 ± 11.2 | 16.2 / 18.1 |
+| RAW angle: node rules + prior | 2.8 / 5.9 | 7.8 / 9.7 | 16.2 / 18.5 |
+| node rules in `(sin, cos)` offsets + last command | 3.3 / 6.4 | 8.6 / 9.6 | 16.6 / 20.1 |
+
+At one tick, 17 nodes: raw one rule 0.41°, raw node rules 0.110°, one rule in `(sin, cos)` 0.106° (quiet rig). At one
+second: 220° / 11.9° / 7.5°. Rate, RMS rad/s: 0.185 / 0.062 / 0.060.
+
+**What it says.**
+
+- **Without the scaffold, one rule cannot do it and the nodes can.** In the raw angle a single linear rule is 74° off at
+  half a second, worse than a rule that ignores the angle altogether. Rules keyed by the EPM's nodes bring that to 3.4°,
+  a twentyfold gain, and to parity with the scaffolded rule at one tick. This is the role §11.5 predicted: on this body the
+  vocabulary is what makes a linear predictor possible when nobody hands over the right coordinates. Loud, and seen at
+  every width.
+- **It does not yet match the scaffolded rule, and the gap is a tail, not the typical roll.** With 17 nodes the median
+  roll error is 0.86° and the 99th percentile 8.0°, but the worst roll is 547°. On the first 10 seeds, which have no such
+  roll, node rules read 2.05° against the one rule's 1.90° (worst roll 16.5°).
+- **More nodes make it worse**, in both coordinates and on both rigs. This is the opposite of what a piecewise fit of a
+  curve would give, so the limit is not the approximation.
+
+**What was checked about the tail, and what was not established.**
+
+- *More data* (40 minutes against 10, 10 seeds): with 17 nodes 2.05° → 1.94°; with 31 nodes 3.90° → 5.00°, worst roll
+  232° → 476°. More data does not cure it at 31 nodes, so it is not simply too few readings per head.
+- *Ignoring heads with fewer than 300 readings* (they fall back to "the rate carries on"): much worse, 3.9° → 18.9°,
+  median roll 0.9° → 2.5°. So a large share of rolls pass through heads that young, and a young fit is still better than
+  no fit. There are 52 heads for 31 nodes: the EPM prunes and re-grows nodes, and each re-grown node starts a head from
+  nothing.
+- *Not established:* whether the blow-ups come from that churn, from the free least-squares fit of nearly collinear
+  inputs (the two commands are equal most ticks) meeting a stop's impulse, or both. No head prior, forgetting or
+  inheritance was tried.
+
+**Verdicts.**
+
+- *The EPM's nodes as the selector of a local rule, on a raw input:* **WORKING as an instrument, in this context** (the
+  wrapped encoder angle, random commands, 17 nodes, 20 seeds). A signal, not a finding. It refines §11.5's refutation,
+  which stands for the `(sin, cos)` input only.
+- *The default vocabulary width for this use:* the 17-node setting beats the default 31. Not adopted as a setting; the
+  cause is not understood (CLAUDE.md §5.5: do not tune a constant to a symptom).
+
+**Open lever, one, for a later stage:** a head that is not born from nothing. A re-grown or new node's head would start
+from its neighbour's (the GNG already has the edges), and learn from there. It addresses both suspects of the tail. It
+belongs with growth (P9), where nodes are born on purpose.
+
+**For P4.** The predictor of record stays "one rule + its own prior" in `(sin, cos)`: it is at the floor and has no tail.
+The per-node raw reader runs beside it as a measured arm.

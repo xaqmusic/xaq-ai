@@ -100,18 +100,20 @@ struct Features { double change, u, ds, dc, prior, up = 0.0; };      // up: the 
 
 struct Reader {
     const char* name; Kind kind; bool offsets = false, prior = false, global = false, residual = false, lastcmd = false;
+    bool raw = false;   // the head reads the wrapped angle itself (or its distance from the node's own angle), never (sin, cos)
     int min_n = 0;                                          // a head younger than this is not trusted in a roll
     std::unordered_map<int64_t, Head> heads;
     double g_se = 0, g_n = 0;                               // global prior variance, the fallback
     bool linear() const { return kind == Kind::NodeLinear || kind == Kind::CameLinear; }
-    int dim() const { return !linear() ? 1 : 3 + (offsets ? 4 : 0) + (prior ? 1 : 0) + (lastcmd ? 1 + (offsets ? 2 : 0) : 0); }
+    int dim() const { return !linear() ? 1 : 3 + (offsets ? (raw ? 2 : 4) : 0) + (prior ? 1 : 0) + (lastcmd ? 1 + (offsets ? (raw ? 1 : 2) : 0) : 0); }
     void fill(double* x, Features const& f) const {
         int n = 0; x[n++] = 1.0;
         if (!linear()) return;
         x[n++] = f.change; x[n++] = f.u;
-        if (offsets) { x[n++] = f.ds; x[n++] = f.dc; x[n++] = f.u * f.ds; x[n++] = f.u * f.dc; }
+        if (offsets && raw) { x[n++] = f.ds; x[n++] = f.u * f.ds; }
+        else if (offsets) { x[n++] = f.ds; x[n++] = f.dc; x[n++] = f.u * f.ds; x[n++] = f.u * f.dc; }
         if (prior) x[n++] = f.prior;
-        if (lastcmd) { x[n++] = f.up; if (offsets) { x[n++] = f.up * f.ds; x[n++] = f.up * f.dc; } }
+        if (lastcmd) { x[n++] = f.up; if (offsets) { x[n++] = f.up * f.ds; if (!raw) x[n++] = f.up * f.dc; } }
     }
     int64_t key(Path const& pole, int hist_node, double u_next) const {
         const int64_t b = command_bin(u_next);
@@ -187,11 +189,12 @@ ogma::ParamMap epm_params(const char* modality, const char* topic, int dim, doub
 }
 
 const int KS[3] = {1, 5, 25};
-const int N_READERS = 11;
+const int N_READERS = 14;
 const char* const READER_NAMES[N_READERS] = {"node, constant", "node + linear", "node, came + linear", "path, constant",
                                              "history, constant", "node + linear + offsets", "node + linear + last command",
                                              "node + linear + offsets + last cmd", "one rule, no nodes (bilinear)",
-                                             "one rule + node corrections", "one rule + its own prior"};
+                                             "one rule + node corrections", "one rule + its own prior",
+                                             "RAW angle: one rule", "RAW angle: node rules", "RAW angle: node rules + prior"};
 
 struct Result {
     Stat pred[N_READERS][3], nis[N_READERS], rate[N_READERS], rate_up[N_READERS], heads[N_READERS];
@@ -237,18 +240,26 @@ void run_seed(int seed, double seconds, double grade, double disturbance, double
     Reader readers[N_READERS];
     const Kind kinds[N_READERS] = {Kind::NodeConst, Kind::NodeLinear, Kind::CameLinear, Kind::PathConst, Kind::HistConst,
                                    Kind::NodeLinear, Kind::NodeLinear, Kind::NodeLinear, Kind::NodeLinear, Kind::NodeLinear,
-                                   Kind::NodeLinear};
+                                   Kind::NodeLinear, Kind::NodeLinear, Kind::NodeLinear, Kind::NodeLinear};
     for (int r = 0; r < N_READERS; ++r) { readers[r].name = READER_NAMES[r]; readers[r].kind = kinds[r]; }
     readers[5].offsets = true; readers[6].lastcmd = true; readers[7].offsets = true; readers[7].lastcmd = true;
     readers[8].lastcmd = true; readers[9].lastcmd = true;
     readers[10].offsets = true; readers[10].global = true; readers[10].lastcmd = true; readers[10].prior = true;
     readers[8].offsets = true; readers[8].global = true;      // its "offsets" are the raw (sin, cos): one bilinear rule for the whole circle
     readers[9].offsets = true; readers[9].residual = true;    // reader 8's prediction, plus a per-node rule for what it leaves
+    for (int r = 11; r < 14; ++r) { readers[r].raw = true; readers[r].offsets = true; readers[r].lastcmd = true; }
+    readers[11].global = true; readers[13].prior = true;
     for (int r = 0; r < N_READERS; ++r) readers[r].min_n = min_n;
     // where a reading sits inside a node of the pole EPM
     auto offsets_of = [&](int node, double angle, double& ds, double& dc) {
         const Eigen::VectorXf* q = protos.get(node);
         ds = q ? std::sin(angle) - (*q)(0) : 0.0; dc = q ? std::cos(angle) - (*q)(1) : 0.0;
+    };
+    // the angle term a raw reader sees: the wrapped angle (one rule), or its distance from the node's own angle (node rules)
+    auto raw_of = [&](Reader const& rd, int node, double angle) {
+        if (rd.global) return wrap_pi(angle);
+        const Eigen::VectorXf* q = protos.get(node);
+        return q ? wrap_pi(angle - std::atan2((*q)(0), (*q)(1))) : 0.0;
     };
     Path path; int hist_node = -1;
     // the last change, scaled for the history EPM by its own running spread (frozen once it has varied: an adaptive
@@ -295,7 +306,8 @@ void run_seed(int seed, double seconds, double grade, double disturbance, double
         for (int r = 0; r < N_READERS; ++r) {
             pending_key[r] = readers[r].key(path, hist_node, u_next);
             pend_f[r] = Features{change, u_next, ds0, dc0, pending ? pend_pred[r] : change, cmd[t]};   // prior: its own prediction of `change`
-            if (readers[r].global) { pend_f[r].ds = std::sin(theta); pend_f[r].dc = std::cos(theta); }
+            if (readers[r].raw) { pend_f[r].ds = raw_of(readers[r], path.node, theta); pend_f[r].dc = 0.0; }
+            else if (readers[r].global) { pend_f[r].ds = std::sin(theta); pend_f[r].dc = std::cos(theta); }
             if (readers[r].residual) {
                 pend_f[r].change = 0.0;                                       // the correction starts from nothing, not from "the rate carries on"
                 auto it = readers[r].heads.find(pending_key[r]);
@@ -340,7 +352,8 @@ void run_seed(int seed, double seconds, double grade, double disturbance, double
                 const double un = cmd[t + k], up = cmd[t + k - 1];
                 double ds, dc; offsets_of(pp.node, a, ds, dc);
                 double nc;
-                if (readers[r].global) nc = readers[r].predict(0, Features{c, un, std::sin(a), std::cos(a), prior, up});
+                if (readers[r].raw) nc = readers[r].predict(readers[r].key(pp, hn, un), Features{c, un, raw_of(readers[r], pp.node, a), 0.0, prior, up});
+                else if (readers[r].global) nc = readers[r].predict(0, Features{c, un, std::sin(a), std::cos(a), prior, up});
                 else if (readers[r].residual) {
                     nc = readers[8].predict(0, Features{c, un, std::sin(a), std::cos(a), prior, up});
                     auto it = readers[r].heads.find(readers[r].key(pp, hn, un));
@@ -351,7 +364,7 @@ void run_seed(int seed, double seconds, double grade, double disturbance, double
                                       : (k == 5 ? &s_tstart[r][0] : k == 25 ? &s_tstart[r][1] : nullptr);
                 if (out) out->add((a - th[t + k]) * deg);
                 if (k == 50) (pass == 0 ? s_pred50[r] : s_t50[r]).add((a - th[t + k]) * deg);
-                if (pass == 0 && r == 7 && k == 25) {
+                if (pass == 0 && r == 12 && k == 25) {
                     bool clipped = false, unseen = false;
                     for (int q = 1; q <= 25; ++q) if (std::abs(acc[t + q] - us[t + q]) > 0.05) clipped = true;
                     (void)unseen;
@@ -427,7 +440,7 @@ int main(int argc, char** argv) {
             if (d[2] < 45) { near_up += d[0] * d[0]; ++n_up; } else if (d[2] > 135) { far += d[0] * d[0]; ++n_far; } }
         auto pct = [](std::vector<double> v, double q) { if (v.empty()) return 0.0; std::sort(v.begin(), v.end()); return v[static_cast<size_t>(q * (v.size() - 1))]; };
         auto rms = [](std::vector<double> const& v) { double s2 = 0; for (double x : v) s2 += x * x; return v.empty() ? 0.0 : std::sqrt(s2 / v.size()); };
-        std::printf("\n25-TICK ERROR OF 'node + linear + offsets + last cmd', by roll (degrees): median %.2f, 90th %.2f, 99th %.2f, max %.1f\n", pct(all, 0.5), pct(all, 0.9), pct(all, 0.99), pct(all, 1.0));
+        std::printf("\n25-TICK ERROR OF 'RAW angle: node rules', by roll (degrees): median %.2f, 90th %.2f, 99th %.2f, max %.1f\n", pct(all, 0.5), pct(all, 0.9), pct(all, 0.99), pct(all, 1.0));
         std::printf("  rolls in which the drive's envelope changed a command: %zu of %zu;  RMS with %.2f, without %.2f\n", clip.size(), all.size(), rms(clip), rms(clean));
         std::printf("  RMS starting within 45 deg of upright %.2f; starting within 45 deg of hanging %.2f\n", std::sqrt(near_up / std::max(1.0, n_up)), std::sqrt(far / std::max(1.0, n_far)));
     }
