@@ -315,6 +315,7 @@ here.
 | P1 | **built, gates pass** (§11.1). 50 Hz is enough; the drive's limits are enough; "upright" is fixed at ±10° and 1.0 rad/s | 2026-12-10 |
 | P2, truth reading | **done; it changed the design** (§11.3) | 2026-12-10 |
 | P2 (merged with P3) | **built, instrument only** (§11.4): a real EPM, the BeliefFilter and five readers under random commands. Node + linear head: 0.15° one tick ahead against a floor of 0.08°, rate 0.086 rad/s against 0.042 (differencing 0.26). Path and history arms lose to constant-rate extrapolation. The BeliefFilter's NIS is 0.49, outside its gate | 2026-12-10 |
+| P2, long horizon | **fixed** (§11.5): one rule over the whole circle, given the last command and its own prior, predicts at the true-model floor to one second on the disturbed rig (17.4° against 17.1°). Per-node heads are worse and unstable in long rolls; the nodes do not earn a place in prediction on this channel | 2026-12-10 |
 | P4–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -516,8 +517,68 @@ Vocabulary width (disturbance 0.3): 17 nodes (`min_insertion_error` 0.08) give 0
 - *Came-from as a second key for the linear head:* **REFUTED in this context.** Five times the heads and a worse
   prediction; the direction of travel is already in the head's own input (the last change).
 
-**What is not good enough yet.** At half a second the primary reader is 10° off (± 5.6° across seeds), and on the quiet rig
-that is sixty times the floor: the error there is the reader's own, not the rig's. A one-second swing-up horizon is 50
-ticks. Stage P4 (balance, a few ticks of horizon) can start on this; P5 will need a better long roll-out or a planner that
-does not need one. Candidates, none tried: growth where the head's error stays high (P9), a head that predicts in `(sin,
-cos)` instead of the raw change, and re-anchoring the roll-out on the belief.
+**What was not good enough:** the half-second prediction, 10° off. Diagnosed and fixed in §11.5.
+
+### 11.5 The long horizon (2026-12-10; same runs as §11.4, n = 20 × 600 s)
+
+§11.4's primary reader was 10° off at half a second. Three diagnostics, then the fix. All rolls are now also scored at
+50 ticks, the swing-up's horizon.
+
+**Diagnosis.**
+
+1. *Start or rule?* The same roll started from the true angle and change is barely better (9.35° → 9.10° at 25 ticks, quiet
+   rig). The error was in the rule, not in the starting estimate.
+2. *A few bad rolls or all of them?* Median 2.4°, 99th percentile 22°, maximum 223°. Heavy-tailed; worse starting near
+   upright (9.6°) than near hanging (5.5°), and worse when the drive's limits altered a command (9.3° against 6.3°).
+3. *What the rule was missing:* **the command held over the tick that just ended.** The last change of the reading is the
+   pole's average rate over that tick; how far the rate at its end differs from that average depends on what the cart did
+   during it. Without it, every tick on which the command changes is mispredicted by up to 0.7°. This is general: with a
+   two-reading state, the previous action is part of the state.
+
+**Readers added** (`pendulum_cart_p2`): each linear head may also read the reading's offset inside its node and that
+offset times the command (so the rule bends across the node), the last command, and its own earlier prediction of the
+change it has just measured (the innovation form: it learns how far to trust one quantised reading against its running
+estimate). And one reader with **no nodes**: a single rule over `(sin θ, cos θ)`, the last change, both commands, and the
+commands times `(sin θ, cos θ)`. The command input is now the acceleration the drive produced (`--commanded` restores the
+one asked for; the difference is small, 6.18° against 6.41°).
+
+**Result, RMS degrees** (disturbance 0.3 / quiet rig):
+
+| Reader | 1 tick | 5 ticks | 25 ticks | 50 ticks (1 s) |
+|---|---|---|---|---|
+| true-model filter (floor) | 0.080 / 0.025 | 0.40 / 0.039 | 3.9 / 0.15 | 17.1 / 0.56 |
+| **one rule + its own prior** | **0.099 / 0.085** | **0.43 / 0.22** | **4.0 / 1.19** | **17.4 ± 2.9 / 4.8 ± 2.4** |
+| one rule, no nodes | 0.113 / 0.106 | 0.48 / 0.34 | 4.2 / 1.90 | 18.0 / 7.5 |
+| node + linear (§11.4's primary) | 0.151 / 0.133 | 1.01 / 0.84 | 10.2 / 9.4 | 39.8 ± 16.7 / 36.8 |
+| node + linear + offsets + last command | 0.154 / 0.143 | 0.99 / 0.85 | 9.6 / 8.6 | 32.5 ± 32.8 / 26.5 |
+
+Rate, RMS rad/s: one rule + prior 0.058 / 0.049, against the floor's 0.042 / 0.003 and differencing's 0.258 / 0.256.
+Started from the true angle and change, the one rule reaches 0.41° at 25 ticks and 1.6° at 50 on the quiet rig, so what is
+left there is the starting estimate from quantised readings, which the prior halves.
+
+**What it says.**
+
+- **The long horizon is fixed on the disturbed rig**: the learned rule is within 2 % of the true-model filter at one second.
+  On the quiet rig it is 4.8° against 0.56°, limited by the starting estimate and not by the rule.
+- **On this channel the nodes do not earn a place in prediction.** In `(sin θ, cos θ)` the pole's dynamics are one smooth
+  rule, bilinear in the reading and the command, and a single head learns it from all the data. Splitting the data across
+  32 nodes gives each head a thirtieth of it and, with the richer inputs, ill-conditioned fits (the two commands are
+  nearly equal most ticks): median roll error 0.9° but a maximum of 1 577°. Node corrections on top of the one rule were
+  tried two ways: free, they hurt (6.1° at 25 ticks against 1.9°); held near zero, they stay at zero and change nothing.
+  That second arm is a no-op by construction and is not evidence either way.
+- This is the order CLAUDE.md §0 describes: a predictor first, and the EPM topologises what the predictor leaves. Here the
+  predictor leaves nothing structured, so there is nothing to topologise. `(sin, cos)` is a named scaffold that happens
+  to be the coordinate in which the physics is linear.
+
+**Verdict.** Per-node linear heads as the predictor on the encoder channel: **REFUTED in this context** (identity-encoded
+`(sin, cos)` input, random commands, free RLS per node, 10 minutes). The §11.4 "WORKING" verdict for node + linear stands
+for one tick and is superseded for the horizon. **Re-use context:** an input in which the dynamics are not one linear rule
+(the raw wrapped angle, the pole IMU of P7, the camera of P8), where a local rule per node is the only linear option; and
+node corrections with a proper prior strength, which was not tuned here.
+
+**The test that would show where nodes earn their place** (not run): feed the readers the raw wrapped angle instead of
+`(sin, cos)`. One global linear rule cannot fit a sine; per-node rules can. If the per-node reader then matches what the
+one rule does here, the EPM's role on this body is to find the coordinates the scaffold handed over.
+
+**Carried into P4.** The predictor is "one rule + its own prior". Its stated variance is too wide (NIS 0.41–0.57, because
+the running variance still holds the first minute's errors); a consumer that weighs by it needs a variance that forgets.
