@@ -1,6 +1,6 @@
 # Porting the MicroDuck's autonomous layer to the PiCrawler
 
-**Status: DRAFT for the operator's review (2026-10-10). Nothing here is built.**
+**Status: S0 done; S1 complete in the sim, verified at rest on the robot; S2 done; S3a `WORKING` loud (the stack); S3 lever 2 measured 2026-10-11 (ledger "S3 LEVER 2"): the stuck SENSE works as a percept; the scripted escape is `NULL` on the stack in the room and a `REGRESSION` on terrain (it retreats from the hump the body climbs), so it is deferred to a competence-graded loop under S4's arbiter. Next: S4 (the place map, PlayLoop, LoopCompetence, EFEArbiter), with the escape as one of its loops.**
 
 **What this decides.** How the exploration and wall-avoidance machinery built for the
 MicroDuck (branch `master`, `docs/plans-and-designs/microduck/`) becomes a level above the
@@ -159,20 +159,23 @@ The pre-commit identifier scan runs over 158k added lines; expect it to be slow.
 ### S1. The senses, as instruments
 
 **Sim.**
-- An ultrasonic model in `picrawler_body.gd`: a cone of rays (7 across ±7.5°) from the
-  measured mount, min-range return, 20 Hz, max 1.5 m, `valid 0` when the nearest return's
-  incidence is past the glancing limit. Published as `sense.range` in the robot's exact
+- ✅ **Built 2026-10-10.** An ultrasonic model in `picrawler_body.gd`
+  (`OGMA_PICRAWLER_ULTRASONIC=1`): a 5 × 3 fan of rays inside the ~15° lobe from the measured
+  mount (11 mm above the belly plane, level), nearest echo wins, 20 Hz, max 1.5 m, and an
+  echo only inside a 30° glancing limit, so `valid 0` otherwise. Published as `sense.range` in the robot's exact
   format. The glancing-angle confound is deliberate: a no-echo reads the same as open
   floor, and the brain must learn that from the `valid` flag (memory: confounds ride in
   the channel).
-- **A walled gym, "the room"**: a 3 × 3 m floor with vertical walls and two or three
-  boxes, flat ground (so terrain is not a confound), spawned at the centre. Keyed `[3]`
-  beside arena and corridor. God's-eye wall-contact and coverage counters for the harness.
-- The camera: luma 32×32 on `sense.camera`, matching the robot. The sim's RGB raycast
-  already exists; the reduction to the robot's format is a parity check, not new optics.
-- `reality.proprio.odom` `[x, y, unwrapped yaw]` and `vel_ego` ← `stride_v`, as a body
-  helper in `cpp_core/include/ogma/body/` with a parity test, so the robot runs the same
-  arithmetic.
+- ✅ **Built 2026-10-10.** The room (`OGMA_PICRAWLER_GYM=room`, hotkey `[5]`): a 3 × 3 m
+  floor inside vertical 0.3 m walls with three boxes, flat, spawn at the centre facing +Z.
+  God's-eye wall-contact and coverage counters, and `scripts_tools/roomavg.py` as the harness.
+  Baseline in the ledger: P-e·h0 reaches the far wall at tick ~1200 and stays on it.
+- ✅ **Built 2026-10-10.** The camera at the robot's format (`OGMA_PICRAWLER_CAMERA_ROBOT=1`):
+  32 × 32 luma on `sense.camera`, the 4:3 frame's centre-cropped square (41.4° both ways).
+- ✅ **Built 2026-10-10.** `reality.proprio.odom` `[x, y, unwrapped yaw]` and `place_in`
+  `[x/L, y/L, cos, sin]` from `ogma::body::DeadReckon` (`OGMA_PICRAWLER_ODOM=1`, six unit
+  tests), and `vel_ego` ← `stride_v` (`OGMA_PICRAWLER_HONEST_VEL_EGO=1`). The robot host
+  adopts the same header in the robot half.
 
 **Robot.**
 - `ogma_host` runs `--range --camera` alongside `--brain-inputs` during a dash run, publish
@@ -189,22 +192,29 @@ single beam cannot separate left from right, S5 (the camera) moves ahead of S3's
 form.
 
 **The actuator measurements** ("find the actuator first", the ledger's most repeated NULL):
-- The open-loop turn table: step `goal_bearing` to ±15°, ±45°, ±90°, ±180° and record the
-  yaw rate and settling time. The rectified differential loses about half the commanded
+- ✅ **Measured 2026-10-11** (`turntable.py`, ledger S2). The open-loop turn table: a constant
+  body-relative bearing at ±15°, ±45°, ±90°, 180°; yaw rate saturates at ≈ 11–13 °/s from
+  15°, 17–22 °/s turning in place with falls. The rectified differential loses about half the commanded
   turn authority at the rail (hip1 already at 56 % clip duty); this table is the
   PiCrawler's analogue of the duck's yaw calibration and sets the arbiter's reach constant.
 - The stall signature: walk into a wall; record `stroke` command, `stride_v.y`,
   `sense.servo_current` and the ultrasonic. The stuck detector's threshold is the body's
   own stall-length median, not a constant.
-- Does the gait reverse? `speed_topic` at −0.5: does the body back up, and at what current?
-  If not, the escape is a turn only, and the duck's "backing was the only exit" is the first
-  thing to re-test.
+- ✅ **Sim: yes** (`speedtable.py`, ledger S2): `speed_topic` −0.5 backs up 0.47 m in 3000
+  ticks, −1.0 backs up 1.28 m, belly up, 0 falls. The current it draws is the robot's half.
 
 *Gate:* separation shown for at least `ahead` vs free; the turn table and stall signature
 recorded in the ledger; the robot publishes all channels during a brain run with no
 overruns.
 
-### S2. The intent boundary on the gait
+### S2. The intent boundary on the gait — ✅ built and measured 2026-10-11
+
+*Two findings that shape S3: speed 0 is not a stop (the body drifts 0.28 m on 1.6 m of path and
+can fall: a stop is a stance objective, not a zero); and the yaw actuator saturates at
+≈ 11–13 °/s from 15° of error, 17–22 °/s only turning in place, where it falls (6 falls in 24
+runs at |e| ≥ 45°). Reverse works. Avoidance must turn by small bearings with speed shed, and
+back off rather than pivot.*
+
 
 One lever: **`speed_topic`** on MotorEPMv2, a 1-vector in [−1, 1] multiplying `fwd` (and
 the sign of the stroke if reverse exists). No message = 1.0 = byte-identical. With it the
@@ -218,7 +228,16 @@ clamp. Silent when no loop publishes.
 *Gate:* `speed 0` stands still with the belly up and the CPG running; `speed 1` is
 byte-identical to P-e·h0; the turn table from S1 reproduces through the socket.
 
-### S3. Wall avoidance, two forms, A/B'd in the room
+### S3. Wall avoidance, two forms, A/B'd in the room — form A lever 1 ✅ WORKING (2026-10-11)
+
+*ProxMemory → TofAvoidLoop (`side_min`) → BearingToIntent, config `…__room_senses__s3a.json`.
+Wall contact 0.53 → 0.008 of ticks, coverage 12.7 → 27.2 cells, path 3.7 → 6.2 m, 0 falls at
+n=6. Lever 2: StuckSense (the stall, body-scaled; a percept the body did not have — its honest
+distress and slip both read nothing pressed on a wall) is `WORKING`; the scripted escape by
+backing is `NULL` on the stack in the room and a `REGRESSION` in the corridor, where it retreats
+from the hump. The escape returns as a loop with competence under S4's arbiter. Form B is
+deferred by the gate below, its re-use context recorded in the ledger.*
+
 
 **Form A, the reflex layer** (cheap; every module exists after S0):
 - A proximity-memory builder (new, small): the last 0.5 s of valid ranges stored in the
@@ -334,13 +353,17 @@ real), has its re-use context here but is out of this plan's scope.
 
 ---
 
-## 8. Open questions for the operator
+## 8. Open questions, and the operator's answers (2026-10-10)
 
-1. The room's size and furniture for the sim gym (3 × 3 m, two boxes is the proposal).
-2. Whether to measure the ultrasonic mount now, or model it at a nominal height until the
-   robot is back on the floor.
-3. Turning in place at a stop as the quadruped's "look" (the body sweeping the single
-   beam): it is the duck's stop-and-look made of skid steer on four planted legs, which is
-   the yaw disturbance and the current peak the ledger names. Proposed: not in the first
-   pass; the body's own yaw wander is the sweep.
-4. Whether S0's merge is done now (it is the only step with a cost that grows with delay).
+1. **The room.** A 3 × 3 m floor with boxes. Agreed.
+2. **The ultrasonic mount.** Measured: the two transducer centres sit 11 mm above the bottom
+   of the chassis and 25 mm apart, on the front face. Recorded in `pi_host/calib/sensors.json`
+   and the sim's "eyes" now sit at those positions (`picrawler_body.gd`), so the S1 range model
+   is cast from the right place. Pitch is still unmeasured; the beam is treated as level.
+3. **Stop and look.** The stop-and-look rhythm is agreed, and the saccade method is open for
+   experiment when S4 reaches it. One ruling: rotating the body with the hip1 joints while in
+   the standing pose may work as the quadruped's saccade, but it is to be a **learned skill**,
+   not a scripted sweep. In this plan's terms: a prior to fulfil (bring the stalest sector of
+   the proximity memory into the beam), the hip1 motion emerging from it, A/B'd against the
+   body's own yaw wander as the sweep.
+4. **The merge.** Done: S0 landed as PR #39; master and picrawler-dev are one tree.

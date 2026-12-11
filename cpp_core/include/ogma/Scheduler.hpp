@@ -73,6 +73,11 @@ public:
     // Current global tick counter (incremented after each tick() call).
     virtual uint64_t current_tick() const = 0;
 
+    // Set the counter: a restored brain resumes at the age it was saved at (2026-11-28, brain persistence).
+    // Modules are ticked with this counter and gate warm-ups and windows on it, so a restore that left it
+    // at 0 re-ran every module's start-up on learned state.  Default no-op for schedulers without one.
+    virtual void set_current_tick(uint64_t) {}
+
     // -------------------------------------------------------------------------
     // Hot-patch API
     // -------------------------------------------------------------------------

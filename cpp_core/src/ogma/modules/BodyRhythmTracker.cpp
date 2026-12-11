@@ -7,6 +7,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include "ogma/PersistJson.hpp"
+
 namespace ogma {
 
 namespace {
@@ -357,6 +359,19 @@ nlohmann::json BodyRhythmTracker::snapshot_state() const {
         {"amp_ema",   std::vector<float>(amp_ema_.begin(),   amp_ema_.end())},
         {"period_zc", std::vector<float>(period_zc_ema_.begin(), period_zc_ema_.end())},
         {"module", mod},
+        {"persist", {
+            {"f_last",         std::vector<float>(f_last_.begin(), f_last_.end())},
+            {"below",          std::vector<int>(below_.begin(), below_.end())},
+            {"ticks_since_up", ticks_since_up_},
+            {"raw_mean",       raw_mean_},
+            {"raw_amp",        raw_amp_},
+            {"raw_period",     raw_period_},
+            {"raw_below",      std::vector<int>(raw_below_.begin(), raw_below_.end())},
+            {"raw_tsu",        raw_tsu_},
+            {"f_swing",        f_swing_},
+            {"lock_cos_sum",   ogma::persist::jnum(lock_cos_sum_)},
+            {"lock_sin_sum",   ogma::persist::jnum(lock_sin_sum_)},
+        }},
     };
 }
 
@@ -372,6 +387,42 @@ void BodyRhythmTracker::restore_state(nlohmann::json const& s) {
     load("mean_ema",  mean_ema_);
     load("amp_ema",   amp_ema_);
     load("period_zc", period_zc_ema_);
+    // Lock instrument (written under "module" since 2026-08-09; restored from 2026-11-28).
+    if (s.contains("module") && s["module"].is_object()) {
+        auto const& m = s["module"];
+        lock_err_ema_ = m.value("lock_err_ema", lock_err_ema_);
+        lock_n_       = m.value("lock_n", lock_n_);
+    }
+    // Everything else a tick carries forward (brain persistence, 2026-11-28).
+    if (s.contains("persist") && s["persist"].is_object()) {
+        auto const& p = s["persist"];
+        auto loadf = [&](const char* key, std::vector<float>& dst) {
+            if (!p.contains(key)) return;
+            auto v = p[key].get<std::vector<float>>();
+            for (int j = 0; j < int(dst.size()) && j < int(v.size()); ++j) dst[j] = v[j];
+        };
+        auto loadc = [&](const char* key, std::vector<char>& dst) {
+            if (!p.contains(key)) return;
+            auto v = p[key].get<std::vector<int>>();
+            for (int j = 0; j < int(dst.size()) && j < int(v.size()); ++j) dst[j] = char(v[j]);
+        };
+        auto loadi = [&](const char* key, std::vector<int64_t>& dst) {
+            if (!p.contains(key)) return;
+            auto v = p[key].get<std::vector<int64_t>>();
+            for (int j = 0; j < int(dst.size()) && j < int(v.size()); ++j) dst[j] = v[j];
+        };
+        loadf("f_last", f_last_);
+        loadc("below", below_);
+        loadi("ticks_since_up", ticks_since_up_);
+        loadf("raw_mean", raw_mean_);
+        loadf("raw_amp", raw_amp_);
+        loadf("raw_period", raw_period_);
+        loadc("raw_below", raw_below_);
+        loadi("raw_tsu", raw_tsu_);
+        f_swing_ = p.value("f_swing", f_swing_);
+        if (p.contains("lock_cos_sum")) lock_cos_sum_ = ogma::persist::num(p["lock_cos_sum"]);
+        if (p.contains("lock_sin_sum")) lock_sin_sum_ = ogma::persist::num(p["lock_sin_sum"]);
+    }
 }
 
 } // namespace ogma

@@ -179,6 +179,7 @@ add_library(ogma_core
     src/ogma/ModuleRegistry.cpp
     src/ogma/Scheduler.cpp
     src/ogma/OgmaInstance.cpp
+    src/ogma/MessageJson.cpp
     src/ogma/GraphConfig.cpp
     src/ogma/LiveGraph.cpp
     src/ogma/PayloadTypeName.cpp
@@ -228,6 +229,33 @@ add_library(ogma_core
     src/ogma/modules/ThingBelief.cpp
     src/ogma/modules/StalkLoop.cpp
     src/ogma/modules/TofAvoidLoop.cpp
+    src/ogma/modules/ProxMemory.cpp
+    src/ogma/modules/TouchMemory.cpp
+    src/ogma/modules/EncounterFeatures.cpp
+    src/ogma/modules/Tof8Range.cpp
+    src/ogma/modules/TerrainMemory.cpp
+    src/ogma/modules/FootholdShaper.cpp
+    src/ogma/modules/SupportModel.cpp
+    src/ogma/modules/ConstantSource.cpp
+    src/ogma/modules/PoseSequencer.cpp
+    src/ogma/body/LegSolver.cpp   # the stepper's leg model (learned stepper Phase 2)
+    src/ogma/modules/stepper/StepperCommon.cpp     # the stepper's components (learned stepper Phase 2)
+    src/ogma/modules/stepper/StepExecutor.cpp
+    src/ogma/modules/stepper/ScaffoldPlanner.cpp
+    src/ogma/modules/stepper/LandingOffset.cpp   # the landing offset by expected free energy (learned stepper Phase 4)
+    src/ogma/modules/stepper/AfterTouch.cpp      # the step's record past first contact, and a model of it in shadow (learned stepper 9.5)
+    src/ogma/modules/StanceFeatures.cpp   # the stance belief's features (learned stepper Phase 3)
+    src/ogma/modules/StepPath.cpp         # each step's path through the stance vocabulary, for a slow EPM (2026-11-29)
+    src/ogma/modules/StepSensitivity.cpp  # does a step still change anything: the step loop's homeokinetic sensitivity (2026-11-29)
+    src/ogma/modules/BearingToIntent.cpp
+    src/ogma/modules/StuckSense.cpp
+    src/ogma/modules/AheadFeatures.cpp
+    src/ogma/modules/AheadField.cpp
+    src/ogma/modules/WalkerCompetence.cpp
+    src/ogma/modules/WalkerOutage.cpp
+    src/ogma/modules/WalkerSelect.cpp
+    src/ogma/modules/LoadPhaseGait.cpp
+    src/ogma/modules/StuckEscape.cpp
     src/ogma/modules/BearingSeekLoop.cpp
     src/ogma/modules/SkillOutcomeLoop.cpp
     src/ogma/modules/ColumnBuilder.cpp
@@ -243,6 +271,11 @@ add_library(ogma_core
     src/ogma/modules/ScentCompass.cpp
     src/ogma/modules/SensorBundle.cpp
     src/ogma/modules/KeyframeAverager.cpp
+    src/ogma/modules/Generator.cpp
+    src/ogma/modules/LiftDescent.cpp
+    src/ogma/modules/GaitErrors.cpp
+    src/ogma/modules/BeliefFilter.cpp
+    src/ogma/modules/FeatureWindow.cpp
     src/ogma/modules/KeyframePeakDetector.cpp
     src/ogma/modules/EventConjunction.cpp
     src/ogma/modules/ChunkAbortGate.cpp
@@ -318,6 +351,68 @@ target_link_libraries(test_neurochem_state PRIVATE ogma_core GTest::gtest_main p
 # v4 Phase 1.1 — pair_neurochem_epm (Phase 1.2: real EPM)
 add_executable(pair_neurochem_epm tests/ogma/pair_neurochem_epm.cpp)
 target_link_libraries(pair_neurochem_epm PRIVATE ogma_core GTest::gtest_main pthread)
+
+# S1 of the MicroDuck port — the shared dead-reckoning helper (sim + robot host)
+add_executable(test_dead_reckon tests/body/test_dead_reckon.cpp)
+target_link_libraries(test_dead_reckon PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_prox_memory tests/ogma/test_prox_memory.cpp)
+target_link_libraries(test_prox_memory PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_touch_memory tests/ogma/test_touch_memory.cpp)
+target_link_libraries(test_touch_memory PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_encounter_features tests/ogma/test_encounter_features.cpp)
+target_link_libraries(test_encounter_features PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_tof8_range tests/ogma/test_tof8_range.cpp)
+target_link_libraries(test_tof8_range PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_terrain_memory tests/ogma/test_terrain_memory.cpp)
+target_link_libraries(test_terrain_memory PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_foothold_shaper tests/ogma/test_foothold_shaper.cpp)
+target_link_libraries(test_foothold_shaper PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_support_model tests/ogma/test_support_model.cpp)
+target_link_libraries(test_support_model PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_stance_depth tests/ogma/test_stance_depth.cpp)
+target_link_libraries(test_stance_depth PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_pose_hold tests/ogma/test_pose_hold.cpp)
+target_link_libraries(test_pose_hold PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_pose_sequencer tests/ogma/test_pose_sequencer.cpp)
+target_link_libraries(test_pose_sequencer PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_leg_solver tests/ogma/test_leg_solver.cpp)
+target_link_libraries(test_leg_solver PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_stepper_components tests/ogma/test_stepper_components.cpp)
+target_link_libraries(test_stepper_components PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_stance_features tests/ogma/test_stance_features.cpp)
+target_link_libraries(test_stance_features PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_step_path tests/ogma/test_step_path.cpp)
+target_link_libraries(test_step_path PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_step_sensitivity tests/ogma/test_step_sensitivity.cpp)
+target_link_libraries(test_step_sensitivity PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_landing_offset tests/ogma/test_landing_offset.cpp)
+target_link_libraries(test_landing_offset PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_after_touch tests/ogma/test_after_touch.cpp)
+target_link_libraries(test_after_touch PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_bearing_to_intent tests/ogma/test_bearing_to_intent.cpp)
+target_link_libraries(test_bearing_to_intent PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_load_phase_gait tests/ogma/test_load_phase_gait.cpp)
+target_link_libraries(test_load_phase_gait PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_generator tests/ogma/test_generator.cpp)
+target_link_libraries(test_generator PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_lift_descent tests/ogma/test_lift_descent.cpp tests/ogma/test_gait_errors.cpp)
+target_link_libraries(test_lift_descent PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_belief_filter tests/ogma/test_belief_filter.cpp)
+target_link_libraries(test_belief_filter PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_feature_window tests/ogma/test_feature_window.cpp)
+target_link_libraries(test_feature_window PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_distress tests/ogma/test_distress.cpp)
+target_link_libraries(test_distress PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_stuck_sense tests/ogma/test_stuck_sense.cpp)
+target_link_libraries(test_stuck_sense PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_walker_select tests/ogma/test_walker_select.cpp)
+target_link_libraries(test_walker_select PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_walker_outage tests/ogma/test_walker_outage.cpp)
+target_link_libraries(test_walker_outage PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_ahead_features tests/ogma/test_ahead_features.cpp)
+target_link_libraries(test_ahead_features PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_stuck_escape tests/ogma/test_stuck_escape.cpp)
+target_link_libraries(test_stuck_escape PRIVATE ogma_core GTest::gtest_main pthread)
 
 # v4 Phase 1.2 — EPM unit tests
 add_executable(test_epm_module tests/ogma/test_epm_module.cpp)
@@ -578,6 +673,36 @@ gtest_discover_tests(test_epm)
 gtest_discover_tests(test_mitosis)
 gtest_discover_tests(test_ogma_headers)
 gtest_discover_tests(test_rng_parity)
+gtest_discover_tests(test_dead_reckon)
+gtest_discover_tests(test_prox_memory)
+gtest_discover_tests(test_touch_memory)
+gtest_discover_tests(test_encounter_features)
+gtest_discover_tests(test_tof8_range)
+gtest_discover_tests(test_terrain_memory)
+gtest_discover_tests(test_foothold_shaper)
+gtest_discover_tests(test_support_model)
+gtest_discover_tests(test_stance_depth)
+gtest_discover_tests(test_pose_hold)
+gtest_discover_tests(test_pose_sequencer)
+gtest_discover_tests(test_leg_solver)
+gtest_discover_tests(test_stepper_components)
+gtest_discover_tests(test_stance_features)
+gtest_discover_tests(test_step_path)
+gtest_discover_tests(test_step_sensitivity)
+gtest_discover_tests(test_landing_offset)
+gtest_discover_tests(test_after_touch)
+gtest_discover_tests(test_bearing_to_intent)
+gtest_discover_tests(test_load_phase_gait)
+gtest_discover_tests(test_generator)
+gtest_discover_tests(test_lift_descent)
+gtest_discover_tests(test_belief_filter)
+gtest_discover_tests(test_feature_window)
+gtest_discover_tests(test_distress)
+gtest_discover_tests(test_stuck_sense)
+gtest_discover_tests(test_walker_select)
+gtest_discover_tests(test_walker_outage)
+gtest_discover_tests(test_ahead_features)
+gtest_discover_tests(test_stuck_escape)
 gtest_discover_tests(test_inprocess_bus)
 gtest_discover_tests(test_neurochem_state)
 gtest_discover_tests(pair_neurochem_epm)
@@ -679,5 +804,15 @@ target_link_libraries(epm_kalman_bench PRIVATE ogma_core pthread)
 # epm_tof_study — the real EPM over recorded duck ToF frames (the ToF studies, 2026-09-12)
 add_executable(epm_tof_study bench/epm_tof_study.cpp)
 target_link_libraries(epm_tof_study PRIVATE ogma_core pthread)
+# epm_replay — recorded input vectors through a real EPM, offline (conditioning studies, 2026-10-24)
+add_executable(epm_replay bench/epm_replay.cpp)
+target_link_libraries(epm_replay PRIVATE ogma_core pthread)
+# prox_replay — a robot run's range pings and odometry through the real ProxMemory, offline (corroboration settings, 2026-10-27)
+add_executable(prox_replay bench/prox_replay.cpp)
+target_link_libraries(prox_replay PRIVATE ogma_core pthread)
+# encounter_replay — a bench palpation session through EncounterFeatures -> EPM -> BeliefFilter, the robot host's own FK (2026-11-02)
+add_executable(encounter_replay bench/encounter_replay.cpp)
+target_include_directories(encounter_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../pi_host/include)
+target_link_libraries(encounter_replay PRIVATE ogma_core pthread)
 
 endif() # OGMA_BUILD_TESTS

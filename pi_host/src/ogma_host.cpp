@@ -42,6 +42,7 @@
 #include "ogma/body/StrideOdometry.hpp"
 #include "ogma/hw/BrainInputs.hpp"
 #include "ogma/hw/Actuation.hpp"
+#include "ogma/hw/LegModel.hpp"
 
 #include <algorithm>
 #include <atomic>
@@ -59,15 +60,62 @@
 #include <fstream>
 #include <string>
 #include <sched.h>
+#include <sys/resource.h>
+#include "ogma/hw/AsyncStdout.hpp"
 #include <time.h>
+#include <vector>
+#include <stdexcept>
+#include <iterator>
+#include <unistd.h>
+#include <fcntl.h>
 
 namespace {
 
 std::atomic<bool> g_run{true};
 void on_sig(int) { g_run = false; }
 
+// ---- brain persistence (2026-11-28) -----------------------------------------------------------------------
+// A saved brain is an envelope around OgmaInstance::snapshot_state(): what it was saved under (the config's
+// FNV-1a hash and path, this binary's git sha), when, and at which brain tick.  A restore under another config
+// is refused: module state is only meaningful against the graph that made it (the snapshot holds no config).
+// A different binary is allowed and noted: a module whose state format moved refuses in its own restore.
+std::string fnv1a_hex(std::string const& bytes) {
+    uint64_t h = 1469598103934665603ULL;
+    for (unsigned char c : bytes) { h ^= c; h *= 1099511628211ULL; }
+    char buf[17]; std::snprintf(buf, sizeof buf, "%016llx", (unsigned long long)h);
+    return buf;
+}
+std::string file_bytes(std::string const& path) {
+    std::ifstream f(path, std::ios::binary);
+    if (!f) throw std::runtime_error("cannot read " + path);
+    return std::string(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+// Written to path.tmp, fsynced, renamed over path, the directory fsynced: a power cut leaves the old file or the
+// new one, never half of one.
+void write_atomic(std::string const& path, std::string const& data) {
+    const std::string tmp = path + ".tmp";
+    const int fd = ::open(tmp.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) throw std::runtime_error("open " + tmp + ": " + std::strerror(errno));
+    size_t off = 0;
+    while (off < data.size()) {
+        const ssize_t n = ::write(fd, data.data() + off, data.size() - off);
+        if (n < 0) { if (errno == EINTR) continue; ::close(fd); throw std::runtime_error("write " + tmp + ": " + std::strerror(errno)); }
+        off += size_t(n);
+    }
+    if (::fsync(fd) != 0) { ::close(fd); throw std::runtime_error("fsync " + tmp + ": " + std::strerror(errno)); }
+    ::close(fd);
+    if (::rename(tmp.c_str(), path.c_str()) != 0) throw std::runtime_error("rename " + tmp + ": " + std::strerror(errno));
+    const std::string dir = path.find('/') == std::string::npos ? "." : path.substr(0, path.rfind('/'));
+    const int dfd = ::open(dir.empty() ? "/" : dir.c_str(), O_RDONLY | O_DIRECTORY);
+    if (dfd >= 0) { ::fsync(dfd); ::close(dfd); }
+}
+
 struct Args {
     std::string config;
+    std::string restore;          // --restore FILE: a saved brain to resume (instance_snapshot's envelope)
+    std::string restore_drop;     // --restore-drop a,b: modules whose saved state is NOT loaded (they start fresh)
+    std::string restore_mode = "exact";   // --restore-mode learned: each module's persist.episode is dropped (a new run, the body moved)
+    bool    probe_stopped = false;   // --probe-stopped: the brain ticks while benchd is STOPPED (an offline probe of a saved brain; refused with --actuate)
     double  hz         = 50.0;
     long    max_ticks  = 0;       // 0 = forever
     bool    realtime   = false;   // SCHED_FIFO
@@ -106,6 +154,46 @@ struct Args {
     // socket.  Needs --brain-inputs (the state feed carries STOP, and the joints input is
     // what the command path inverts).  Empty = off: nothing is sent.
     std::string actuate;
+    // S1 of the MicroDuck port.  --odom publishes ego_heading / odom / place_in (dead-reckoned
+    // from stride_v and the gyro, ogma::body::DeadReckon, the sim's integrator); --vel-ego
+    // publishes vel_ego in its honest stride_v form.  Both need --brain-inputs.  The dash passes
+    // them from the config's body_env (OGMA_PICRAWLER_ODOM / _HONEST_VEL_EGO), as the sim reads them.
+    bool   odom       = false;
+    bool   vel_ego    = false;
+    double odom_scale = 2.0;
+    // The brain's RAW action targets, one row per tick, BEFORE benchd's slew: the servo thrash
+    // the ledger names (2026-10-02) cannot be read from the feed's applied pulses, which are
+    // slew-limited (0 reversals in three floor runs while the feet skittered 100-200 contact
+    // transitions a minute).  {"kind":"actions","tick":t,"u":[12],"us":[12]}.
+    bool   dump_actions = false;
+    // The commanded-FK form of feet_y_gravity_cmd_imu (the sim's CMD_FK_SOURCE=1): the corner
+    // sensor the planted-leg integrator and the swing clearance read.  Off = the zero-pose
+    // form, as P-e was validated.  The dash passes it from body_env OGMA_PICRAWLER_CMD_FK_SOURCE.
+    bool   cmd_fk       = false;
+    // The forward ultrasonic's NEAR DEADZONE (operator, 2026-10-25).  The module has two
+    // transducers; when BOTH front legs swing into them it reads ~0.06 m, a jump with no
+    // approach, while a real obstacle closes through the avoid reflex's 0.5 / 0.15 m first.
+    // A valid reading closer than this is published as NO INFORMATION ([max_range, 0], the
+    // no-echo encoding); host_sensors keeps the raw reading and counts the substitutions.
+    // 0 = off.  The dash passes it from body_env OGMA_PICRAWLER_US_DEADZONE, as the sim reads it.
+    double range_deadzone_m = 0.0;
+    // The FSR count at or above which a foot is published as touching (foot_contact).  200 is the value every
+    // run before 2026-11-22 used.  The pad reads 0-5 counts unloaded (wiring doc 5.7.6; the stand of two runs on
+    // 2026-11-22), so a lower value reports lighter touches; the stepper, the two touch memories and the walker's
+    // contact shares all read this one flag.  The dash passes it from body_env OGMA_PICRAWLER_FSR_CONTACT_COUNTS.
+    int fsr_contact_counts = 200;
+    // Per-leg lift gains (feet_lift_gain) on reality.proprio.feet_jac, for the kinematics-aware press.  The dash passes
+    // it from body_env OGMA_PICRAWLER_FEET_JAC, as the sim reads it.  Off = not published.
+    bool   feet_jac = false;
+    bool   feet_xz  = false;   // toe positions on reality.proprio.feet_xz, for LoadPhaseGait's support-gated lift-off
+    // The toe tip's height along gravity, calibrated per leg, on reality.proprio.toe_y (BrainTopics::toe_y) -- what the
+    // touch modules read (TouchMemory, EncounterFeatures).  The dash passes it from body_env OGMA_PICRAWLER_TOE_Y.
+    bool        toe_y     = false;
+    std::string toe_calib = "pi_host/calib/toe_height_calib.json";
+    // The body's leg model (FK anchors, joint axes, toe offsets, the action-to-angle map: 116 floats) on
+    // reality.proprio.leg_model -- what the stepper's kinematics are built from (PoseSequencer, StanceFeatures).  The
+    // dash passes it from body_env OGMA_PICRAWLER_LEG_MODEL, as the sim reads it.  Off = not published.
+    bool        leg_model = false;
 };
 
 void usage() {
@@ -116,6 +204,23 @@ void usage() {
         "                  [--body-calib pi_host/calib/body_measured_fsr.json] [--servo-map pi_host/calib/servo_map.json]]\n"
         "  --brain-inputs needs --imu and benchd started with --state-pub 5592; --dump-inputs N prints them\n"
         "  --actuate tcp://127.0.0.1:5594 publishes the brain's actions to benchd (--cmd-port 5594); needs --brain-inputs\n"
+        "  --odom [--odom-scale 2.0] publishes ego_heading / odom / place_in (dead-reckoned); --vel-ego publishes vel_ego\n"
+        "  --dump-actions prints the brain's raw action targets every tick (u and target us, before benchd's slew)\n"
+        "  --feet-jac publishes each leg's lift gain [d depth/d hip2, d depth/d knee] x 4 on reality.proprio.feet_jac\n"
+        "  --feet-xz publishes each toe's [x, z] (m, chassis frame, commanded pose) x 4 on reality.proprio.feet_xz\n"
+        "  --probe-stopped ticks the brain while benchd is STOPPED, on the frozen body's inputs: a probe of what a saved brain\n"
+        "      decides next (refused with --actuate; a brain that ticks on a frozen world learns that its actions do nothing)\n"
+        "  --restore FILE [--restore-drop id,id] resumes a brain saved by the instance_snapshot verb; refused (exit 3) when the\n"
+        "      file was saved under a different config; --restore-drop leaves those modules fresh (e.g. maps at a new start pose);\n"
+        "      --restore-mode learned (default exact) drops each module's persist.episode: what the body was doing when saved\n"
+        "  --toe-y [--toe-calib pi_host/calib/toe_height_calib.json] publishes each toe TIP's height along gravity (m, body origin,\n"
+        "    commanded pose, the per-leg floor calibration applied) x 4 on reality.proprio.toe_y -- the touch modules' height\n"
+        "  --leg-model publishes the body's leg model (116 floats: FK anchors, axes, toe offsets, the action-to-angle map)\n"
+        "    on reality.proprio.leg_model, built from --body-calib -- the stepper's kinematics; needs --brain-inputs\n"
+        "  --range-deadzone M publishes a valid range closer than M metres as no-echo (leg occlusion); 0 = off\n"
+        "  --fsr-contact N a foot reading N counts or more is published as touching (foot_contact); default 200\n"
+        "  --cmd-fk publishes feet_y_gravity_cmd_imu from the COMMANDED pose (the sim's CMD_FK_SOURCE=1) instead of the zero pose\n"
+        "    from stride_v; both need --brain-inputs and are what the sim's OGMA_PICRAWLER_ODOM / _HONEST_VEL_EGO publish\n"
         "  sensors are opt-in, one at a time: an unattributable failure is worse than a slow bring-up\n"
         "  topics: sense.audio (RawAudioFrame) sense.camera (RawImageFrame) sense.range (ProprioToken)\n"
         "  inspector: control = $OGMA_INSPECTOR_PORT (default 7400), diag = port+1\n"
@@ -135,6 +240,9 @@ bool try_realtime() {
 } // namespace
 
 int main(int argc, char** argv) {
+    // First, so it is destroyed last: every line printed below reaches the file (see AsyncStdout.hpp for why).
+    ogma::hw::AsyncStdout async_stdout;
+    const bool async_out = async_stdout.start();
     Args a;
     for (int i = 1; i < argc; ++i) {
         const std::string v = argv[i];
@@ -157,6 +265,22 @@ int main(int argc, char** argv) {
         else if (v == "--servo-map" && i + 1 < argc)  a.servo_map = argv[++i];
         else if (v == "--dump-inputs" && i + 1 < argc) a.dump_inputs = std::atol(argv[++i]);
         else if (v == "--actuate" && i + 1 < argc)     a.actuate = argv[++i];
+        else if (v == "--probe-stopped")               a.probe_stopped = true;
+        else if (v == "--odom")                        a.odom = true;
+        else if (v == "--vel-ego")                     a.vel_ego = true;
+        else if (v == "--odom-scale" && i + 1 < argc)  a.odom_scale = std::atof(argv[++i]);
+        else if (v == "--dump-actions")                a.dump_actions = true;
+        else if (v == "--cmd-fk")                      a.cmd_fk = true;
+        else if (v == "--range-deadzone" && i + 1 < argc) a.range_deadzone_m = std::atof(argv[++i]);
+        else if (v == "--fsr-contact" && i + 1 < argc) a.fsr_contact_counts = std::atoi(argv[++i]);
+        else if (v == "--feet-jac")                    a.feet_jac = true;
+        else if (v == "--feet-xz")                     a.feet_xz = true;
+        else if (v == "--toe-y")                       a.toe_y = true;
+        else if (v == "--leg-model")                   a.leg_model = true;
+        else if (v == "--toe-calib" && i + 1 < argc)   a.toe_calib = argv[++i];
+        else if (v == "--restore" && i + 1 < argc)     a.restore = argv[++i];
+        else if (v == "--restore-drop" && i + 1 < argc) a.restore_drop = argv[++i];
+        else if (v == "--restore-mode" && i + 1 < argc) a.restore_mode = argv[++i];
         else { usage(); return 2; }
     }
     if (a.config.empty() || a.hz <= 0.0) { usage(); return 2; }
@@ -165,9 +289,21 @@ int main(int argc, char** argv) {
                              "--tof would put a second process on /dev/i2c-1\n");
         return 2;
     }
+    if (a.probe_stopped && !a.actuate.empty()) {
+        std::fprintf(stderr, "ogma_host: --probe-stopped is a probe: it is refused with --actuate\n");
+        return 2;
+    }
     if (!a.actuate.empty() && !a.brain_inputs) {
         std::fprintf(stderr, "ogma_host: --actuate needs --brain-inputs (STOP rides the state feed, and a brain "
                              "with no body inputs must not drive the body)\n");
+        return 2;
+    }
+    if (a.leg_model && !a.brain_inputs) {
+        std::fprintf(stderr, "ogma_host: --leg-model needs --brain-inputs (it is built from the body calib the senses use)\n");
+        return 2;
+    }
+    if ((a.odom || a.vel_ego) && !a.brain_inputs) {
+        std::fprintf(stderr, "ogma_host: --odom / --vel-ego need --brain-inputs (they are built from stride_v and the gyro)\n");
         return 2;
     }
     if (a.brain_inputs && !a.imu) {
@@ -193,6 +329,55 @@ int main(int argc, char** argv) {
         auto cfg = ogma::GraphConfig::load_from_file(a.config);
         auto instance = std::make_unique<ogma::OgmaInstance>(
             std::move(cfg), std::make_unique<ogma::InProcessBus>());
+        const std::string config_hash = fnv1a_hex(file_bytes(a.config));
+        nlohmann::json restored_from = nullptr;   // the envelope's header, for the status verb and the log
+        if (!a.restore.empty()) {
+            try {
+                nlohmann::json env = nlohmann::json::parse(file_bytes(a.restore));
+                if (env.value("format", std::string()) != "ogma_brain_snapshot" || env.value("version", 0) != 1)
+                    throw std::runtime_error("not an ogma_brain_snapshot v1");
+                if (env.value("config_hash", std::string()) != config_hash)
+                    throw std::runtime_error("saved under config " + env.value("config_path", std::string("?")) + " (hash "
+                        + env.value("config_hash", std::string("?")) + "), this run's config hashes " + config_hash
+                        + ": a saved brain is disposable when the config changes -- start a new lineage");
+                nlohmann::json st = env.at("state");
+                std::vector<std::string> dropped;
+                for (size_t p = 0; !a.restore_drop.empty() && p != std::string::npos; ) {
+                    const size_t q = a.restore_drop.find(',', p);
+                    const std::string id = a.restore_drop.substr(p, q == std::string::npos ? q : q - p);
+                    if (!id.empty()) {
+                        if (!instance->module(id)) throw std::runtime_error("--restore-drop: no module " + id);
+                        if (st.contains("modules")) st["modules"].erase(id);
+                        dropped.push_back(id);
+                    }
+                    p = q == std::string::npos ? q : q + 1;
+                }
+                // learned: a new run at a new pose.  Modules keep what describes the current episode (where the
+                // step is, the phase machine, held targets) under persist.episode; restoring it after the body was
+                // moved would replay the old episode (a recovery that restores state restores the fault).
+                if (a.restore_mode != "exact" && a.restore_mode != "learned")
+                    throw std::runtime_error("--restore-mode: exact or learned");
+                size_t episodes = 0;
+                if (a.restore_mode == "learned" && st.contains("modules"))
+                    for (auto& [id, ms] : st["modules"].items())
+                        if (ms.is_object() && ms.contains("persist") && ms["persist"].is_object() && ms["persist"].erase("episode")) ++episodes;
+                instance->restore_state(st);
+                restored_from = env;
+                restored_from["mode"] = a.restore_mode;
+                restored_from["episodes_dropped"] = episodes;
+                restored_from.erase("state");
+                restored_from["path"] = a.restore;
+                restored_from["dropped"] = dropped;
+                std::fprintf(stderr, "ogma_host: RESTORED brain from %s (tick %llu, saved by %s%s), %zu module(s) left fresh\n",
+                             a.restore.c_str(), (unsigned long long)instance->tick_count(),
+                             env.value("git_sha", std::string("?")).c_str(),
+                             env.value("git_sha", std::string()) == OGMA_HOST_GIT_SHA ? "" : " -- NOT this binary",
+                             dropped.size());
+            } catch (std::exception const& e) {
+                std::fprintf(stderr, "ogma_host: RESTORE REFUSED (%s): %s\n", a.restore.c_str(), e.what());
+                return 3;
+            }
+        }
 
         // Sensors start BEFORE the loop so a failure is a startup error the operator
         // sees, not a channel that is quietly dead for the whole run.
@@ -256,9 +441,29 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "ogma_host: camera: %s\n", cam.last_error().c_str());
         if (a.range && !rangefinder.start())
             std::fprintf(stderr, "ogma_host: rangefinder: %s\n", rangefinder.last_error().c_str());
+        // The camera is "up" once a frame has ARRIVED, not once rpicam-vid has been forked.  From 2026-11-22 a
+        // loose ribbon left libcamera with no camera; rpicam-vid exited at once, the reader recorded why in a
+        // string nobody printed, and eight runs said "camera=up" while delivering 0 frames (live harness plan
+        // §4.1).  Wait up to 4 s for the first frame (rpicam-vid's start-up is ~1 s), and say why if none came.
+        const char* cam_state = "off";
+        if (a.camera) {
+            const auto t_cam = std::chrono::steady_clock::now();
+            while (cam.running() && cam.frames() == 0 &&
+                   std::chrono::steady_clock::now() - t_cam < std::chrono::seconds(4))
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            if (cam.frames() > 0) {
+                cam_state = "up";
+            } else {
+                cam_state = "FAILED";
+                std::fprintf(stderr, "ogma_host: camera: no frame within 4 s (%s)\n",
+                             cam.running() ? "rpicam-vid is running but silent"
+                                           : (cam.last_error().empty() ? "the capture did not start"
+                                                                       : cam.last_error().c_str()));
+            }
+        }
         std::printf("ogma_host: sensors mic=%s camera=%s range=%s\n",
                     a.mic ? (mic.running() ? "up" : "FAILED") : "off",
-                    a.camera ? (cam.running() ? "up" : "FAILED") : "off",
+                    cam_state,
                     a.range ? (rangefinder.running() ? "up" : "FAILED") : "off");
 
 
@@ -287,6 +492,7 @@ int main(int argc, char** argv) {
         // fine the whole time -- what was missing was the number beside the embedding.
         struct RawSense {
             double range_m = 0, range_rate = 0; bool range_valid = false; uint64_t range_seq = 0;
+            bool range_deadzoned = false; uint64_t range_deadzoned_n = 0;
             double cam_mean = 0; uint64_t cam_frames = 0;
             double mic_peak = 0; uint64_t mic_windows = 0; uint64_t mic_delivered = 0;
         } raw;
@@ -294,7 +500,7 @@ int main(int argc, char** argv) {
         control.start();
         control.set_command_handler(
             [&](nlohmann::json const& req) -> nlohmann::json {
-                std::lock_guard<std::mutex> lk(inst_mtx);
+                std::unique_lock<std::mutex> lk(inst_mtx);   // unique: instance_snapshot lets go before its file work
                 const std::string verb = req.value("verb", std::string());
                 if (verb == "ping")
                     return {{"status","ok"}, {"engine","ogma_host"}, {"ticks", instance->tick_count()}};
@@ -304,11 +510,49 @@ int main(int argc, char** argv) {
                         mods.push_back({{"id", std::string(m->id())}, {"type", std::string(m->type_name())}});
                     return {{"status","ok"}, {"modules", mods}};
                 }
+                if (verb == "instance_snapshot") {
+                    // The whole brain to `path`, between ticks (this handler holds inst_mtx).  `meta` is stored as
+                    // given (the harness's lineage, run id, reason).  Reports the bytes and the two costs, so a
+                    // save that stalls the loop is seen: the tick waits for this lock.
+                    const std::string path = req.value("path", std::string());
+                    if (path.empty()) return {{"status","error"},{"message","instance_snapshot requires 'path'"}};
+                    // Only the in-memory snapshot is taken under the lock: the brain's tick waits for it, and benchd
+                    // freezes the robot 200 ms after the brain goes quiet.  The text and the file come after.
+                    const auto t0 = std::chrono::steady_clock::now();
+                    nlohmann::json state = instance->snapshot_state();
+                    const uint64_t at_tick = instance->tick_count();
+                    lk.unlock();
+                    const auto tl = std::chrono::steady_clock::now();
+                    nlohmann::json env = {{"format","ogma_brain_snapshot"}, {"version",1},
+                                          {"config_path", a.config}, {"config_hash", config_hash}, {"config_name", cfg_name},
+                                          {"git_sha", OGMA_HOST_GIT_SHA}, {"tick", at_tick},
+                                          {"saved_unix", double(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                              std::chrono::system_clock::now().time_since_epoch()).count()) / 1000.0},
+                                          {"restored_from", restored_from}, {"meta", req.value("meta", nlohmann::json())},
+                                          {"state", std::move(state)}};
+                    const std::string text = env.dump();
+                    const auto t1 = std::chrono::steady_clock::now();
+                    try { write_atomic(path, text); }
+                    catch (std::exception const& e) { return {{"status","error"},{"message", e.what()}}; }
+                    const auto t2 = std::chrono::steady_clock::now();
+                    auto ms = [](auto d) { return std::chrono::duration<double, std::milli>(d).count(); };
+                    return {{"status","ok"}, {"path", path}, {"bytes", text.size()}, {"tick", at_tick},
+                            {"lock_ms", ms(tl - t0)}, {"serialise_ms", ms(t1 - tl)}, {"write_ms", ms(t2 - t1)}};
+                }
                 if (verb == "module_snapshot") {
                     const std::string id = req.value("id", std::string());
                     auto* m = instance->module(id);
                     if (!m) return {{"status","error"},{"message","unknown module: " + id}};
                     return {{"status","ok"}, {"module_id", id}, {"snapshot", m->snapshot_state()}};
+                }
+                if (verb == "module_diag") {
+                    // The module's DIAGNOSTIC view (what the inspector shows), not its persisted
+                    // state: the loop modules' live slots, bearings, scores.  The dash polls this
+                    // at 5 Hz into brain_diag.jsonl so a run is read from the brain's side.
+                    const std::string id = req.value("id", std::string());
+                    auto* m = instance->module(id);
+                    if (!m) return {{"status","error"},{"message","unknown module: " + id}};
+                    return {{"status","ok"}, {"module_id", id}, {"diag", m->diag_snapshot()}};
                 }
                 if (verb == "module_subscribe_diag") {
                     const std::string id    = req.value("id", std::string());
@@ -320,6 +564,29 @@ int main(int argc, char** argv) {
                             {"topic_prefix", "diag." + std::to_string(sub_id) + "."}};
                 }
                 if (verb == "unsubscribe") { diag.unsubscribe(req.value("sub_id", 0)); return {{"status","ok"}}; }
+                if (verb == "set_param") {
+                    // Live hot-mutation of one module param, the Godot host's verb and shape (OgmaBrain.cpp):
+                    // queued on the scheduler's hot-patch path, so it lands between ticks, never mid-tick.
+                    // The dash's period keys ride this (LoadPhaseGait.period_ticks).  Scalars only.
+                    const std::string id  = req.value("id", std::string());
+                    const std::string key = req.value("key", std::string());
+                    if (!instance->module(id)) return {{"status","error"},{"message","unknown module: " + id}};
+                    if (!req.contains("value")) return {{"status","error"},{"message","set_param requires 'value'"}};
+                    ogma::SetParamOp s;
+                    s.target_id = id;
+                    s.key       = key;
+                    auto const& jv = req["value"];
+                    if      (jv.is_boolean())        s.value = jv.get<bool>();
+                    else if (jv.is_number_integer()) s.value = int64_t(jv.get<int64_t>());
+                    else if (jv.is_number())         s.value = jv.get<double>();
+                    else if (jv.is_string())         s.value = jv.get<std::string>();
+                    else return {{"status","error"},{"message","set_param: unsupported value type"}};
+                    ogma::GraphPatchBatch batch;
+                    batch.source = "tcp";
+                    batch.ops.emplace_back(std::move(s));
+                    const auto bid = instance->enqueue_hot_patch(std::move(batch));
+                    return {{"status","ok"}, {"batch_id", int64_t(bid)}, {"id", id}, {"key", key}};
+                }
                 if (verb == "host_info") {
                     // "What is actually running here" — asked of the process itself
                     // rather than inferred from a repo the operator is standing in,
@@ -348,6 +615,7 @@ int main(int argc, char** argv) {
                         mods.push_back({{"id", std::string(m->id())}, {"type", std::string(m->type_name())}});
                     return {{"status","ok"},
                             {"git_sha", OGMA_HOST_GIT_SHA},
+                            {"restored_from", restored_from}, {"config_hash", config_hash},
                             {"binary", {{"path", exe_path}, {"stat", stat_of(exe_path)}}},
                             {"config", {{"path", a.config}, {"stat", stat_of(a.config)},
                                         {"name", cfg_name}, {"phase_tag", cfg_phase}}},
@@ -379,7 +647,10 @@ int main(int argc, char** argv) {
                                        {"hz", per_s(rangefinder.pings() + rangefinder.timeouts())},
                                        {"pings", rangefinder.pings()},
                                        {"timeouts", rangefinder.timeouts()},
-                                       {"dropped", rangefinder.dropped()}}},
+                                       {"dropped", rangefinder.dropped()},
+                                       {"deadzone_m", a.range_deadzone_m},
+                                       {"deadzoned", raw.range_deadzoned},
+                                       {"deadzoned_n", raw.range_deadzoned_n}}},
                             {"camera", {{"mean_level", raw.cam_mean},
                                         {"up", cam.running()},
                                         {"fps", per_s(cam.frames())},
@@ -437,20 +708,48 @@ int main(int argc, char** argv) {
         void* state_sub = nullptr;
         std::unique_ptr<ogma::hw::brain::BrainInputBuilder> builder;
         ogma::hw::brain::ServoMapping builder_map;
+        ogma::hw::brain::LegModel leg_model_tok;   // --leg-model: built once from the body calib, published every tick
         if (a.brain_inputs) {
             auto body = ogma::hw::brain::BodyCalib::load(a.body_calib);
             auto map  = ogma::hw::brain::ServoMapping::load(a.servo_map);
             if (!body.ok) { std::fprintf(stderr, "ogma_host: body calib %s: %s\n", a.body_calib.c_str(), body.why.c_str()); return 1; }
             if (!map.complete) { std::fprintf(stderr, "ogma_host: servo map %s incomplete: %s\n", a.servo_map.c_str(), map.why.c_str()); return 1; }
             ogma::hw::brain::FsrModel fsr;
+            if (a.fsr_contact_counts < 1 || a.fsr_contact_counts > 4095) { std::fprintf(stderr, "ogma_host: --fsr-contact %d is outside 1..4095 counts\n", a.fsr_contact_counts); return 1; }
+            fsr.contact_counts = a.fsr_contact_counts;
             fsr.body_mass_g = body.total_mass_kg * 1000.0;
             std::printf("ogma_host: brain inputs ON — body '%s' (L3 %.4f m, %.0f g), servo map complete, "
                         "%.1f us/rad, FSR contact >= %d counts, state feed %s\n",
                         body.geometry.c_str(), body.l3, fsr.body_mass_g, calib.servo_us_per_rad,
                         fsr.contact_counts, a.state_endpoint.c_str());
+            if (a.leg_model) {
+                leg_model_tok = ogma::hw::brain::leg_model(body, ogma::hw::brain::ActionMap::load(a.body_calib));
+                if (!leg_model_tok.ok) { std::fprintf(stderr, "ogma_host: --leg-model: %s\n", leg_model_tok.why.c_str()); return 1; }
+                std::printf("ogma_host: leg model ON — %d floats on reality.proprio.leg_model from %s (hip1 %.2f, hip2 %.2f rad per unit; "
+                            "knee rest %.2f, fold %.2f, past straight %.2f)\n", ogma::hw::brain::kLegModelFloats, a.body_calib.c_str(),
+                            double(leg_model_tok.v[109]), double(leg_model_tok.v[111]), double(leg_model_tok.v[112]),
+                            double(leg_model_tok.v[113]), double(leg_model_tok.v[114]));
+            }
             builder_map = map;   // kept for the commanded-servo check each tick
             builder = std::make_unique<ogma::hw::brain::BrainInputBuilder>(
                 std::move(body), std::move(map), fsr, calib.servo_us_per_rad);
+            builder->set_odom_scale(a.odom_scale);
+            builder->set_cmd_fk(a.cmd_fk);
+            if (a.cmd_fk) std::printf("ogma_host: feet_y_gravity_cmd_imu from the COMMANDED pose (--cmd-fk)\n");
+            if (a.toe_y) {
+                const auto tc = ogma::hw::brain::ToeCalib::load(a.toe_calib);
+                if (tc.loaded) {
+                    builder->set_toe_calib(tc);
+                    std::printf("ogma_host: toe_y ON, floor calibration %s (a mm, sim order fl fr rl rr: %.1f %.1f %.1f %.1f)\n",
+                                a.toe_calib.c_str(), tc.a[0] * 1e3, tc.a[1] * 1e3, tc.a[2] * 1e3, tc.a[3] * 1e3);
+                } else {
+                    std::printf("ogma_host: toe_y ON, UNCALIBRATED (%s: %s)\n", a.toe_calib.c_str(), tc.why.c_str());
+                }
+            }
+            if (a.range_deadzone_m > 0.0) std::printf("ogma_host: range deadzone %.3f m (closer valid readings published as no-echo)\n", a.range_deadzone_m);
+            if (a.odom || a.vel_ego)
+                std::printf("ogma_host: S1 senses — odom %s (place_in scale %.1f m), vel_ego %s\n",
+                            a.odom ? "ON" : "off", a.odom_scale, a.vel_ego ? "ON (stride_v)" : "off");
             if (!zmq_ctx) zmq_ctx = zmq_ctx_new();
             state_sub = zmq_socket(zmq_ctx, ZMQ_SUB);
             int conflate = 1, linger = 0;
@@ -518,10 +817,36 @@ int main(int argc, char** argv) {
             "reality.audio.cochlear", "reality.video.retinal", "reality.proprio.range"};
 
         ogma::hw::TickBudget budget(a.hz, 25);
+        // The MACHINE's side of the cost (ResourceMonitor::HostStats): process CPU, memory,
+        // temperature, plus the 1-minute load, sampled ~1 Hz OFF the tick thread (reading /proc
+        // under the tick would make the instrument a cause of what it measures) and printed
+        // with each host_cost row.  Two floor runs of 2026-10-12 had the tick's own cost and
+        // nothing about the Pi, which left "is it contention?" unanswerable.
+        ogma::hw::HostStats host_stats;
+        std::mutex hs_mtx; ogma::hw::HostSample hs_last; double hs_load1 = 0.0;
+        std::atomic<bool> hs_run{true};
+        std::thread hs_thread([&]{
+            while (hs_run.load()) {
+                ogma::hw::HostSample smp = host_stats.sample();
+                double l1 = 0.0;
+                if (FILE* lf = std::fopen("/proc/loadavg", "r")) { if (std::fscanf(lf, "%lf", &l1) != 1) l1 = 0.0; std::fclose(lf); }
+                { std::lock_guard<std::mutex> lk(hs_mtx); hs_last = smp; hs_load1 = l1; }
+                for (int i = 0; i < 10 && hs_run.load(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+            }
+        });
         const long period_ns = long(1e9 / a.hz);
         timespec next{};
         clock_gettime(CLOCK_MONOTONIC, &next);
         long ticks = 0, overruns = 0;
+        // THE STALL WITNESS and the re-anchor (2026-10-26; benchd has the same pair).  A tick that wakes more than 80 ms
+        // late prints where the time went: the previous tick's body (w0 -> w1), its tail (w1 -> back at the sleep: the
+        // periodic prints), and how late the sleep returned, with this thread's voluntary (blocked on I/O or a lock)
+        // and involuntary (preempted) context switches since the last tick.  Then, if more than two periods behind,
+        // the deadline re-anchors on now: the missed ticks are dropped, not run back to back on stale inputs.
+        long host_stalls = 0, host_ticks_dropped = 0;
+        double host_stall_max_ms = 0.0, prev_body_ms = 0.0;
+        timespec prev_w1{};
+        rusage ru_prev{}; getrusage(RUSAGE_THREAD, &ru_prev);
         // ⚠ A SENSOR THAT PUBLISHED NOTHING LOOKS EXACTLY LIKE A HEALTHY ONE from
         // outside the process, so the belly channel counts itself and says so at exit.
         // "It ran with --tof and did not crash" is not evidence that a reading reached
@@ -577,6 +902,7 @@ int main(int argc, char** argv) {
         } imu_joiner{imu_run, imu_thr};
         // Brain-input accounting: frames in, ticks published, ticks withheld and why.
         long bi_frames = 0, bi_published = 0, bi_stale = 0, bi_no_imu = 0, bi_bad = 0, bi_fsr_stale = 0;
+        bool bi_feed_lost = false; long bi_feed_losses = 0;   // a stale benchd feed holds the brain (see the pause rule)
         long bi_uncommanded = 0;   // a servo with no pulse (0 us): its angle is unknown
         uint64_t bi_last_seq = 0, bi_seq_gaps = 0;
         long bi_last_frame_tick = -1;
@@ -596,6 +922,7 @@ int main(int argc, char** argv) {
         while (g_run && (a.max_ticks == 0 || ticks < a.max_ticks)) {
             next.tv_nsec += period_ns;
             while (next.tv_nsec >= 1000000000L) { next.tv_nsec -= 1000000000L; ++next.tv_sec; }
+            timespec pre_sleep; clock_gettime(CLOCK_MONOTONIC, &pre_sleep);
             clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &next, nullptr);
 
             timespec w0, c0;
@@ -603,6 +930,20 @@ int main(int argc, char** argv) {
             clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c0);
             const long late_ns = (w0.tv_sec - next.tv_sec) * 1000000000L + (w0.tv_nsec - next.tv_nsec);
             if (late_ns > period_ns) ++overruns;
+            {
+                rusage ru; getrusage(RUSAGE_THREAD, &ru);
+                const double late_ms = late_ns / 1e6;
+                if (late_ms > 80.0 && ticks > 0) {
+                    const double tail_ms = (pre_sleep.tv_sec - prev_w1.tv_sec) * 1e3 + (pre_sleep.tv_nsec - prev_w1.tv_nsec) / 1e6;
+                    ++host_stalls; host_stall_max_ms = std::max(host_stall_max_ms, late_ms);
+                    std::printf("{\"kind\":\"host_stall\",\"tick\":%ld,\"late_ms\":%.1f,\"prev_body_ms\":%.1f,"
+                                "\"prev_tail_ms\":%.1f,\"vcsw\":%ld,\"ivcsw\":%ld}\n",
+                                ticks, late_ms, prev_body_ms, tail_ms,
+                                ru.ru_nvcsw - ru_prev.ru_nvcsw, ru.ru_nivcsw - ru_prev.ru_nivcsw);
+                }
+                ru_prev = ru;
+                if (late_ns > 2 * period_ns) { host_ticks_dropped += late_ns / period_ns; next = w0; }
+            }
             bool brain_paused = false, inputs_this_tick = false;
 
             // Bridge whatever is NEW onto the Bus, then tick.  Nothing stale is
@@ -653,9 +994,28 @@ int main(int argc, char** argv) {
                     // ping and a wall at 0 m are different facts.
                     // distance_m is already max_range_m on a no-echo ping, so there is
                     // no substitution to make here -- the driver owns that meaning.
-                    f->values[0] = float(r.distance_m);
-                    f->values[1] = r.valid ? 1.0f : 0.0f;
+                    // The near deadzone (see Args::range_deadzone_m): a reading inside it is
+                    // the legs, not the world, so it goes out as no information.
+                    const bool dz = a.range_deadzone_m > 0.0 && r.valid && r.distance_m < a.range_deadzone_m;
+                    if (dz) {
+                        std::lock_guard<std::mutex> lk(inst_mtx);
+                        raw.range_deadzoned = true; ++raw.range_deadzoned_n;
+                    } else {
+                        std::lock_guard<std::mutex> lk(inst_mtx);
+                        raw.range_deadzoned = false;
+                    }
+                    f->values[0] = dz ? float(rangefinder.config().max_range_m) : float(r.distance_m);
+                    f->values[1] = (r.valid && !dz) ? 1.0f : 0.0f;
                     bus->publish("sense.range", f);
+                    // Every new ping into the run log (with --dump-actions, the dash's runs): the raw reading before
+                    // the deadzone and what the brain got.  The 5 Hz brain_diag sample missed most of the false
+                    // close readings the operator saw on the dashboard (2026-10-27).
+                    static uint64_t last_range_seq = 0;
+                    if (a.dump_actions && r.seq != last_range_seq) {
+                        last_range_seq = r.seq;
+                        std::printf("{\"kind\":\"range\",\"tick\":%ld,\"seq\":%llu,\"m\":%.4f,\"valid\":%d,\"dz\":%d}\n",
+                                    ticks, (unsigned long long)r.seq, r.distance_m, r.valid ? 1 : 0, dz ? 1 : 0);
+                    }
                 }
             }
             if (tof) {
@@ -702,6 +1062,14 @@ int main(int argc, char** argv) {
                         f2->values[0] = float(ogma::body::ground_clearance(
                                             r.distance_m, calib.gc_stand_m));
                         bus->publish("reality.proprio.ground_clearance", f2);
+                        // belly_m (Tegotae plan 7.28): the same reading in metres, unclipped, for the learned
+                        // stance height; ground_clearance clips at gc_stand_m and the stance can sit above it.
+                        auto f3 = std::make_shared<ogma::ProprioToken>();
+                        f3->tick_id = uint64_t(ticks); f3->producer_id = "host";
+                        f3->sensor = "belly_m";
+                        f3->values.resize(1);
+                        f3->values[0] = float(r.distance_m);
+                        bus->publish("reality.proprio.belly_m", f3);
                     }
                 }
             }
@@ -803,6 +1171,18 @@ int main(int argc, char** argv) {
                             rv->values[0] = float(f["rail_v"].get<double>());
                             bus->publish("sense.hat_rail", rv);
                         }
+                        // The supply's outages (HAT resets), instrument only: [count since benchd started, outages in
+                        // the last 60 s].  The brain is paused through an outage, so it meets one as a rise in the count
+                        // on its first tick back.  The simulator's power model publishes the same topic.
+                        if (f.contains("hat_resets") && f["hat_resets"].is_number()) {
+                            auto hr = std::make_shared<ogma::ProprioToken>();
+                            hr->tick_id = uint64_t(ticks); hr->producer_id = "host";
+                            hr->sensor = "hat_reset";
+                            hr->values.resize(2);
+                            hr->values[0] = float(f["hat_resets"].get<double>());
+                            hr->values[1] = float(f.value("outages_60s", 0.0));
+                            bus->publish("sense.hat_reset", hr);
+                        }
                         const uint64_t seq = f.value("seq", uint64_t(0));
                         if (bi_last_seq && seq != bi_last_seq + 1) ++bi_seq_gaps;
                         bi_last_seq = seq;
@@ -820,6 +1200,15 @@ int main(int argc, char** argv) {
                             g->values[0] = float(ogma::body::ground_clearance(
                                                f.value("tof_m", 0.0), calib.gc_stand_m));
                             bus->publish("reality.proprio.ground_clearance", g);
+                            // belly_m (Tegotae plan 7.28) on THIS path too: with benchd owning the ToF the brain
+                            // reads the belly here, not in the --tof block above.  Missing it left the learned
+                            // stance height without an input on the robot (2026-10-23 run: it never moved).
+                            auto gm = std::make_shared<ogma::ProprioToken>();
+                            gm->tick_id = uint64_t(ticks); gm->producer_id = "host";
+                            gm->sensor = "belly_m";
+                            gm->values.resize(1);
+                            gm->values[0] = float(f.value("tof_m", 0.0));
+                            bus->publish("reality.proprio.belly_m", gm);
                             ++bi_tof_pub;
                         }
                     } catch (const std::exception&) { ++bi_bad; }
@@ -832,10 +1221,20 @@ int main(int argc, char** argv) {
                 // world.  So the graph does not tick at all until resume — the brain is held
                 // in time, never reset (SPEC §4.2.2).
                 const bool frame_fresh = bi_last_frame_tick >= 0 && ticks - bi_last_frame_tick <= kStateStaleTicks;
-                brain_paused = bi_stopped && frame_fresh;
-                if (brain_paused) ++bi_paused;
+                // ⚠ A STALE FEED PAUSES THE BRAIN TOO (2026-10-26).  Withholding the inputs was not enough: the graph
+                // kept ticking on its last cached values, so integrators, the gait's phase clock and the learned press
+                // ran on a frozen world, and when benchd came back it slewed the body to wherever they had drifted (robot
+                // run 2026-10-26: a 5.5 s benchd stall ended with the rear-right knee commanded fully folded and the
+                // foot under the body).  Once frames have been arriving, a stale one holds the brain in time, as STOP
+                // does — never reset — until the next fresh frame.
+                const bool feed_lost = bi_last_frame_tick >= 0 && !frame_fresh;
+                brain_paused = (bi_stopped && frame_fresh && !a.probe_stopped) || feed_lost;
+                if (feed_lost && !bi_feed_lost) { ++bi_feed_losses; std::printf("ogma_host: benchd state feed stale (%lld ticks): brain held\n", (long long)(ticks - bi_last_frame_tick)); std::fflush(stdout); }
+                if (!feed_lost && bi_feed_lost) { std::printf("ogma_host: benchd state feed back: brain resumes\n"); std::fflush(stdout); }
+                bi_feed_lost = feed_lost;
+                if (feed_lost) ++bi_stale;
+                else if (brain_paused) ++bi_paused;
                 else if (!imu_fresh) ++bi_no_imu;
-                else if (!frame_fresh) ++bi_stale;
                 else if (!ogma::hw::brain::all_servos_commanded(bi_in.us, builder_map)) ++bi_uncommanded;
                 else {
                     for (int k = 0; k < 3; ++k) {
@@ -857,13 +1256,30 @@ int main(int argc, char** argv) {
                     };
                     pub("joints", t.joints.data(), t.joints.size());
                     pub("imu", t.imu.data(), t.imu.size());
+                    {   // the body's raw six axes, in the simulator's units (specific force m/s^2 with gravity, rad/s;
+                        // body frame +X left, +Y up, +Z forward): the stepper's imu_topic default, absent on the robot
+                        // until 2026-11-27 (its forward-acceleration energy and drag sign read it)
+                        const float imu6[6] = {float(imu_last.accel_body[0] * 9.81), float(imu_last.accel_body[1] * 9.81), float(imu_last.accel_body[2] * 9.81),
+                                               float(imu_last.gyro_body[0] * M_PI / 180.0), float(imu_last.gyro_body[1] * M_PI / 180.0), float(imu_last.gyro_body[2] * M_PI / 180.0)};
+                        pub("imu6", imu6, 6);
+                    }
                     pub("gyro", t.gyro.data(), t.gyro.size());
                     pub("stride_v", t.stride_v.data(), t.stride_v.size());
                     pub("foot_contact", t.foot_contact.data(), t.foot_contact.size());
                     pub("foot_load", t.foot_load.data(), t.foot_load.size());
                     pub("joint_torque", t.joint_torque.data(), t.joint_torque.size());
                     pub("feet_y_gravity_cmd_imu", t.feet_y_gravity_cmd_imu.data(), t.feet_y_gravity_cmd_imu.size());
+                    if (a.feet_jac) pub("feet_jac", t.feet_jac.data(), t.feet_jac.size());
+                    if (a.feet_xz)  pub("feet_xz", t.feet_xz.data(), t.feet_xz.size());
+                    if (a.leg_model) pub("leg_model", leg_model_tok.v.data(), leg_model_tok.v.size());
+                    if (a.toe_y)  { pub("toe_y", t.toe_y.data(), t.toe_y.size()); pub("up_body", t.up_body.data(), t.up_body.size()); }
                     pub("distress", &t.distress, 1);
+                    if (a.odom) {
+                        pub("ego_heading", &t.ego_heading, 1);
+                        pub("odom", t.odom.data(), t.odom.size());
+                        pub("place_in", t.place_in.data(), t.place_in.size());
+                    }
+                    if (a.vel_ego) pub("vel_ego", t.vel_ego.data(), t.vel_ego.size());
                     ++bi_published;
                     inputs_this_tick = true;
                     // INSTRUMENT: the values themselves, not just the count, so a shadow run
@@ -876,8 +1292,9 @@ int main(int argc, char** argv) {
                             {"gyro", v(t.gyro.data(), 3)}, {"stride_v", v(t.stride_v.data(), 2)},
                             {"foot_contact", v(t.foot_contact.data(), 4)},
                             {"foot_load", v(t.foot_load.data(), 4)},
-                            {"feet_y", v(t.feet_y_gravity_cmd_imu.data(), 4)},
+                            {"feet_y", v(t.feet_y_gravity_cmd_imu.data(), 4)}, {"toe_y", v(t.toe_y.data(), 4)},
                             {"distress", t.distress}, {"upright", t.upright}, {"servo_i", bi_servo_i},
+                            {"odom", v(t.odom.data(), 3)}, {"vel_ego", v(t.vel_ego.data(), 2)},
                             {"fsr_raw", bi_in.fsr}, {"us", bi_in.us}};
                         std::printf("%s\n", d.dump().c_str());
                     }
@@ -908,6 +1325,23 @@ int main(int argc, char** argv) {
                         const nlohmann::json c = {{"seq", ++act_seq}, {"tick", long(tid)}, {"us", us}};
                         const std::string msg = "cmd " + c.dump();
                         if (zmq_send(cmd_pub, msg.data(), msg.size(), ZMQ_DONTWAIT) >= 0) ++act_sent; else ++act_dropped;
+                        if (a.dump_actions) {
+                            const nlohmann::json row = {{"kind", "actions"}, {"tick", long(tid)}, {"u", act_u}, {"us", us}};
+                            std::printf("%s\n", row.dump().c_str());
+                            // The raw IMU beside the command it rode with (2026-10-27, instrument only): the
+                            // stride odometry assumes a loaded foot holds the ground, so a slipping body is
+                            // invisible to it -- the sonar read it at a third of the odometry's speed.  The
+                            // accelerometer is the egocentric witness ("the stride says I accelerated, the
+                            // body did not").  Body frame (sim axes: +X left, +Y up, +Z forward); accel in g,
+                            // gyro in deg/s as Icm20948 stores them; `fresh` 0 = the thread had no new sample
+                            // this tick, so the values repeat the last one.  Nothing reads this on the bus.
+                            if (imu) {
+                                const nlohmann::json irow = {{"kind", "imu"}, {"tick", long(tid)}, {"fresh", imu_fresh ? 1 : 0},
+                                                             {"a_g", imu_last.accel_body}, {"g_dps", imu_last.gyro_body},
+                                                             {"up", imu_last.up_fused}, {"ok", imu_last.ok ? 1 : 0}};
+                                std::printf("%s\n", irow.dump().c_str());
+                            }
+                        }
                     }
                 }
             }
@@ -966,6 +1400,8 @@ int main(int argc, char** argv) {
             timespec w1, c1;
             clock_gettime(CLOCK_MONOTONIC, &w1);
             clock_gettime(CLOCK_THREAD_CPUTIME_ID, &c1);
+            prev_w1 = w1;
+            prev_body_ms = (w1.tv_sec - w0.tv_sec) * 1e3 + (w1.tv_nsec - w0.tv_nsec) / 1e6;
             if (budget.sample((w1.tv_sec - w0.tv_sec) * 1000000000L + (w1.tv_nsec - w0.tv_nsec),
                               (c1.tv_sec - c0.tv_sec) * 1000000000L + (c1.tv_nsec - c0.tv_nsec))
                 && !a.quiet && (ticks % int(a.hz * 5) < 25)) {
@@ -976,13 +1412,19 @@ int main(int argc, char** argv) {
                             "\"cpu_p50\":%.3f,\"overruns\":%ld,"
                             "\"mic_windows\":%llu,\"mic_delivered\":%llu,"
                             "\"mic_peak\":%.4f,\"mic_xruns\":%llu,"
-                            "\"cam_frames\":%llu,\"cam_mean\":%.1f,"
-                            "\"range_pings\":%llu,\"range_timeouts\":%llu}\n",
+                            "\"cam_frames\":%llu,\"cam_mean\":%.1f,\"cam_up\":%d,"
+                            "\"range_pings\":%llu,\"range_timeouts\":%llu,"
+                            "\"proc_cpu_pct\":%.1f,\"load1\":%.2f,\"rss_mb\":%.1f,\"mem_avail_mb\":%.0f,\"cpu_temp_c\":%.1f}\n",
                             ticks, s.budget_ms, s.wall_p50, s.wall_p95, s.wall_max, s.cpu_p50, overruns,
                             (unsigned long long)mic.windows(), (unsigned long long)mic.delivered(),
                             double(mic.peak()), (unsigned long long)mic.xruns(),
-                            (unsigned long long)cam.frames(), double(cam.mean_level()),
-                            (unsigned long long)rangefinder.pings(), (unsigned long long)rangefinder.timeouts());
+                            (unsigned long long)cam.frames(), double(cam.mean_level()), cam.running() ? 1 : 0,
+                            (unsigned long long)rangefinder.pings(), (unsigned long long)rangefinder.timeouts(),
+                            [&]{ std::lock_guard<std::mutex> lk(hs_mtx); return hs_last.proc_cpu_pct; }(),
+                            [&]{ std::lock_guard<std::mutex> lk(hs_mtx); return hs_load1; }(),
+                            [&]{ std::lock_guard<std::mutex> lk(hs_mtx); return hs_last.rss_mb; }(),
+                            [&]{ std::lock_guard<std::mutex> lk(hs_mtx); return hs_last.mem_avail_mb; }(),
+                            [&]{ std::lock_guard<std::mutex> lk(hs_mtx); return hs_last.cpu_temp_c; }());
                 for (auto const& t : epm_topics) {
                     auto rt = std::dynamic_pointer_cast<const ogma::RealityToken>(
                         instance->bus()->last_value(t));
@@ -1000,6 +1442,7 @@ int main(int argc, char** argv) {
                              imu_sh.reads, imu_sh.errors);
         // A channel that died mid-run must SAY so.  "0 windows" is indistinguishable
         // from a silent room, a lens cap, and an empty corridor unless the error shows.
+        hs_run = false; if (hs_thread.joinable()) hs_thread.join();
         mic.stop(); cam.stop(); rangefinder.stop();
         if (vid_pub) zmq_close(vid_pub);
         if (state_sub) zmq_close(state_sub);
@@ -1011,6 +1454,10 @@ int main(int argc, char** argv) {
         if (!cam.last_error().empty())         std::fprintf(stderr, "ogma_host: camera died: %s\n", cam.last_error().c_str());
         if (!rangefinder.last_error().empty()) std::fprintf(stderr, "ogma_host: rangefinder died: %s\n", rangefinder.last_error().c_str());
         std::printf("ogma_host: stopped after %ld ticks (%ld overruns)\n", ticks, overruns);
+        std::printf("ogma_host: stalls — %ld ticks woke > 80 ms late (worst %.0f ms), %ld missed ticks dropped; stdout %s "
+                    "(%ld writes > 80 ms, worst %.0f ms, backlog peak %ld B)\n",
+                    host_stalls, host_stall_max_ms, host_ticks_dropped, async_out ? "via the writer thread" : "direct",
+                    async_stdout.slow_writes(), async_stdout.max_write_ms(), async_stdout.max_backlog());
         if (imu) {
             // Same reason the belly channel counts itself: from outside the process an
             // IMU publishing nothing looks exactly like one publishing well.  bias_valid
@@ -1036,6 +1483,8 @@ int main(int argc, char** argv) {
                         bi_published, ticks, bi_no_imu, bi_stale, bi_uncommanded, bi_frames,
                         (unsigned long long)bi_seq_gaps, bi_bad, bi_fsr_stale, bi_tof_pub);
             std::printf("ogma_host: STOP — %ld ticks paused (graph held, not reset) while benchd was STOPPED\n", bi_paused);
+            std::printf("ogma_host: stale feed — %ld episode(s), %ld ticks the brain was held (not reset) with no fresh benchd frame\n",
+                        bi_feed_losses, bi_stale);
             std::printf("ogma_host: servo current — %ld sense.servo_current samples published (instrument, no consumer)\n", bi_current_pub);
         }
         if (cmd_pub) {

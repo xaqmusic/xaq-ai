@@ -629,7 +629,7 @@ nlohmann::json CPGOscillator::snapshot_state() const {
         for (auto const& s : v) a.push_back(s);
         return a;
     };
-    return nlohmann::json{
+    nlohmann::json j{
         {"version",                 1},
         {"competence_gate",         double(competence_gate())},
         {"ema_reward_signal",       double(ema_reward_signal_)},
@@ -666,6 +666,45 @@ nlohmann::json CPGOscillator::snapshot_state() const {
         {"body_period",     body_omega_ > 1e-6f ? double(6.28318530717958647692f / body_omega_) : 0.0},
         {"body_phase_err",  double(std::remainder(std::atan2(body_sin_, body_cos_) - phase_, 6.28318530717958647692f))},
     };
+    // Brain persistence (2026-11-28).  "competence_gate" above IS gate_ratchet_ after the call (which
+    // advances the ratchet -- see the report), and the other state already has keys; only the two flags
+    // the handlers derive are new.
+    j["persist"] = nlohmann::json{
+        {"neuro_seen",     neuro_seen_},
+        {"consensus_seen", consensus_seen_},
+    };
+    return j;
+}
+
+// Restore everything a tick carries forward.  Not restored: body_cos_/sin_/omega_/seen_ and
+// latest_brain_accel_/tick_ -- latest copies of input messages, refilled by the clone's bus replay.
+void CPGOscillator::restore_state(nlohmann::json const& s) {
+    auto getf = [&](const char* key, float& dst) {
+        if (s.contains(key) && s[key].is_number()) dst = float(s[key].get<double>());
+    };
+    auto getv = [&](const char* key, std::vector<float>& dst) {
+        if (!s.contains(key) || !s[key].is_array()) return;
+        dst.clear();
+        for (auto const& x : s[key]) dst.push_back(float(x.get<double>()));
+    };
+    getf("competence_gate",      gate_ratchet_);
+    getf("ema_reward_signal",    ema_reward_signal_);
+    getf("ema_fused_tle",        ema_fused_tle_);
+    getf("max_fused_tle_seen",   max_fused_tle_seen_);
+    getf("latest_fused_tle",     latest_fused_tle_);
+    getf("phase",                phase_);
+    getf("last_walking_amp",     last_walking_amp_);
+    getf("last_standing_factor", last_standing_factor_);
+    getf("period_eff",           period_eff_);
+    total_outputs_ = s.value("total_outputs", total_outputs_);
+    getv("last_bias_walking",  last_bias_walking_);
+    getv("last_bias_standing", last_bias_standing_);
+    getv("last_blended",       last_blended_);
+    if (s.contains("persist") && s["persist"].is_object()) {
+        auto const& p = s["persist"];
+        neuro_seen_     = p.value("neuro_seen", neuro_seen_);
+        consensus_seen_ = p.value("consensus_seen", consensus_seen_);
+    }
 }
 
 } // namespace ogma

@@ -1,0 +1,35 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 40,
+ "until": {
+  "odom_m": 0.4
+ },
+ "brain": "fresh",
+ "scene": "open floor, the left lane of the overhead zone (no sheet, no blocks), robot facing down the lane; the tempo screen (2026-11-28)",
+ "abort": [
+  "cmd_frozen",
+  "at_limit",
+  "hat_reset",
+  "gap",
+  "zone_dead"
+ ],
+ "note": "Tempo screen before the brain lineage starts: a newborn stepper at tempo 2.0 on bare floor, 40 s or 0.40 m of its own odometry. Arms 1 / 1.5 / 2, interleaved. Read: progress per second (camera track, not odometry), landings per second, peak and mean bus current, charge per cm, rear tip at lift, landing scatter, step energy, pad_silent, phase timeouts, any reset. Sim (ledger 2026-11-18/19): flat-ground speed nearly free to x3, touchdown error rising with tempo; on the robot the servo speed may set the ceiling.",
+ "params": [
+  [
+   "pose_sequencer",
+   "margin_min_m",
+   0.01
+  ],
+  [
+   "pose_sequencer",
+   "escape",
+   1.0
+  ],
+  [
+   "pose_sequencer",
+   "tempo",
+   2.0
+  ]
+ ]
+}

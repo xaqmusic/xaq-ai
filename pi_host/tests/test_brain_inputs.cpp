@@ -99,6 +99,101 @@ TEST(BrainBodyCalib, ZeroPoseFootHeightAtLevelIsTheClosedForm) {
     EXPECT_GT(fp[1], fp[3]);
 }
 
+TEST(BrainBodyCalib, CommandedFkAtZeroIsTheZeroPoseAndALiftedFemurRaisesItsFoot) {
+    // The commanded-FK corner sensor (gait audit 2026-10-13).  At all-zero angles it must
+    // equal the zero-pose form exactly (same anchors, same FK, same half-shank offset); a
+    // femur lifted the way the brain's swing lift commands it (hip2 negative) must raise that
+    // foot's reading and no other's.
+    const BodyCalib b = real_body();
+    ASSERT_TRUE(b.ok) << b.why;
+    const Vec3f up(0.0f, 1.0f, 0.0f);
+    std::array<double, 12> zero{};
+    const auto z0 = feet_y_gravity_zero_pose(b, up);
+    const auto c0 = feet_y_gravity_cmd_fk(b, zero, up);
+    for (int i = 0; i < 4; ++i) EXPECT_NEAR(c0[size_t(i)], z0[size_t(i)], 1e-6) << "leg " << i;
+    std::array<double, 12> lift = zero;
+    lift[size_t(2 * 3 + 1)] = -0.3;                       // RL femur up
+    const auto c1 = feet_y_gravity_cmd_fk(b, lift, up);
+    EXPECT_GT(c1[2], c0[2] + 0.005) << "a lifted femur raises its foot by more than 5 mm";
+    for (int i : {0, 1, 3}) EXPECT_NEAR(c1[size_t(i)], c0[size_t(i)], 1e-6) << "leg " << i << " untouched";
+    // The attitude still enters: pitched nose-down the front reads higher than the rear.
+    const auto cp = feet_y_gravity_cmd_fk(b, zero, Vec3f(0.0f, 0.9950f, 0.0998f));
+    EXPECT_GT(cp[0], cp[2]);
+}
+
+TEST(BrainBodyCalib, LiftGainFemurDeepensTheFootAndAFoldedUnderKneeReversesIts) {
+    // The kinematics-aware press's input (feet_lift_gain; operator 2026-10-26).  At the robot's walking pose (hip2 ~+0.25,
+    // knee ~-0.6, robot run 2026-10-26) pressing the femur down deepens every foot and the knee adds a little; with the
+    // knee folded the other way (+0.28, the rear-right leg tucked under the body in that run) folding it further RAISES
+    // the foot: the gain changes sign, which is what the fixed hip2+knee press could not see.
+    const BodyCalib b = real_body();
+    ASSERT_TRUE(b.ok) << b.why;
+    const Vec3f up(0.0f, 1.0f, 0.0f);
+    std::array<double, 12> walk{};
+    for (int i = 0; i < 4; ++i) { walk[size_t(i * 3 + 1)] = 0.25; walk[size_t(i * 3 + 2)] = -0.6; }
+    const auto g = feet_lift_gain(b, walk, up);
+    for (int i = 0; i < 4; ++i) {
+        EXPECT_GT(g[size_t(2 * i)], 0.03) << "leg " << i << ": femur down deepens the foot (m/rad)";
+        EXPECT_GT(g[size_t(2 * i + 1)], 0.0) << "leg " << i << ": knee fold adds depth at the walking pose";
+    }
+    std::array<double, 12> tucked = walk;
+    tucked[size_t(2 * 3 + 2)] = 0.28;                     // sim rl = physical rear-right, knee folded under
+    const auto gt = feet_lift_gain(b, tucked, up);
+    EXPECT_LT(gt[5], 0.0) << "folded under, more knee fold lifts the foot instead of pressing it down";
+    EXPECT_LT(gt[4], g[4]) << "and the femur's own gain is smaller there";
+}
+
+TEST(BrainBodyCalib, ToesAtTheWalkingPoseFormASquareAroundTheChassisCentreAndHip1SwingsThemFore) {
+    // The support-gated lift-off's input (reality.proprio.feet_xz, 2026-10-26): at the walking pose the four toes sit
+    // at the corners of a ~0.2 m square around the chassis origin (robot run 231715 read FL (-0.105, +0.105) at stand),
+    // front feet at +z, left feet at -x.  A hip1 swing moves that toe along z and leaves the others where they were.
+    const BodyCalib b = real_body();
+    ASSERT_TRUE(b.ok) << b.why;
+    std::array<double, 12> walk{};
+    for (int i = 0; i < 4; ++i) { walk[size_t(i * 3 + 1)] = 0.25; walk[size_t(i * 3 + 2)] = -0.6; }
+    const double sx[4] = {-1, 1, -1, 1}, sz[4] = {1, 1, -1, -1};   // FL FR RL RR
+    std::array<Vec3f, 4> t0{};
+    for (int i = 0; i < 4; ++i) {
+        t0[size_t(i)] = b.toe_body(i, walk[size_t(i * 3)], walk[size_t(i * 3 + 1)], walk[size_t(i * 3 + 2)]);
+        EXPECT_GT(sx[i] * t0[size_t(i)].x, 0.05) << "leg " << i << " x side";
+        EXPECT_GT(sz[i] * t0[size_t(i)].z, 0.05) << "leg " << i << " z side";
+        EXPECT_LT(std::hypot(t0[size_t(i)].x, t0[size_t(i)].z), 0.25) << "leg " << i << " within reach";
+    }
+    std::array<double, 12> sw = walk; sw[0] = 0.3;                // FL hip1
+    const Vec3f t1 = b.toe_body(0, sw[0], sw[1], sw[2]);
+    EXPECT_GT(std::fabs(t1.z - t0[0].z), 0.01) << "hip1 swings the toe fore or aft";
+}
+
+TEST(BrainBodyCalib, ToeTipHeightIsNotTheParityFootAndTheCalibrationLandsInSimOrder) {
+    // The touch modules' height (reality.proprio.toe_y, 2026-11-02) is the toe TIP along gravity; the gait's channel
+    // (feet_y_gravity_cmd_imu) is the shank centre minus half a shank.  At the zero pose the shank hangs along the
+    // lower_leg_drop_angle, so the two differ; the difference is bounded by l3/2.
+    const auto b = real_body();
+    ASSERT_TRUE(b.ok) << b.why;
+    const Vec3f up(0.0f, 1.0f, 0.0f);
+    std::array<double, 12> zero{};
+    const auto parity = feet_y_gravity_cmd_fk(b, zero, up);
+    for (int i = 0; i < 4; ++i) {   // zero pose: the shank hangs near vertical, the two nearly agree (< 1 mm)
+        const double tip = double(b.toe_body(i, 0.0, 0.0, 0.0).dot(up));
+        EXPECT_LE(std::fabs(tip - double(parity[size_t(i)])), 2e-3) << "leg " << i;
+    }
+    std::array<double, 12> bent{};              // the palpation knee (the femur at 90 deg to the tibia): the shank tilts
+    for (int i = 0; i < 4; ++i) bent[size_t(i * 3 + 2)] = 0.9;
+    const auto parity_bent = feet_y_gravity_cmd_fk(b, bent, up);
+    for (int i = 0; i < 4; ++i) {
+        const double tip = double(b.toe_body(i, 0.0, 0.0, 0.9).dot(up));
+        EXPECT_GT(std::fabs(tip - double(parity_bent[size_t(i)])), 5e-3) << "leg " << i;
+        EXPECT_LE(std::fabs(tip - double(parity_bent[size_t(i)])), b.l3 * 0.5 + 1e-6) << "leg " << i;
+    }
+    // The calibration file: physical legs, read into sim order (sim fl = physical FR).
+    const auto tc = ToeCalib::load(kSrc + "/calib/toe_height_calib.json");
+    ASSERT_TRUE(tc.loaded) << tc.why;
+    EXPECT_NEAR(tc.a[0], -9.56e-3, 1e-6);   // sim fl = physical FR
+    EXPECT_NEAR(tc.a[1],  7.10e-3, 1e-6);   // sim fr = physical FL
+    EXPECT_NEAR(tc.apply(0, 0.5, 1.0), (-9.56 + 8.84 * 1.0 - 2.07 * 0.5) * 1e-3, 1e-6);
+    EXPECT_NEAR(ToeCalib{}.apply(2, 0.3, -1.6), 0.0, 1e-12);   // absent = the raw toe
+}
+
 TEST(BrainJoints, NormalisationMatchesTheSimAndIsJointMajor) {
     const BodyCalib b = real_body();
     ASSERT_TRUE(b.ok) << b.why;

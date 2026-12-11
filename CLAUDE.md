@@ -124,7 +124,7 @@ the learned one.
 | Before any design decision | [`docs/brain_building_doctrine.md`](docs/brain_building_doctrine.md) — the method ("the bible") |
 | Before proposing a picrawler lever | [`docs/reports/picrawler_lever_ledger.md`](docs/reports/picrawler_lever_ledger.md) — **what is already refuted** |
 | Before trusting ANY picrawler sensor | [`docs/plans-and-designs/sensor_legitimacy_and_the_feet_y_oracle.md`](docs/plans-and-designs/sensor_legitimacy_and_the_feet_y_oracle.md) — **per-topic legality audit + a LIVE god's-eye dependency in the deployed gait.** `feet_y` is absolute world-Y |
-| Working on the picrawler | [`plan`](docs/plans-and-designs/picrawler_active_inference_plan.md) + [`gait findings`](docs/reports/picrawler_gait_loop_findings.md) |
+| Working on the picrawler | **On the real robot: start at [`robot resume`](docs/plans-and-designs/picrawler_robot_resume.md)** — the deployed stack, the current goal (a slow steady pace), open items, tools. Then the [`plan`](docs/plans-and-designs/picrawler_active_inference_plan.md) + [`gait findings`](docs/reports/picrawler_gait_loop_findings.md) |
 | Working on the **microduck** | [`microduck port plan`](docs/plans-and-designs/microduck/port_plan.md) — **start at "▶ Resume here"**. The MuJoCo host (`mj_host`), the duck's sensorimotor surface, and **two tracks**: framework work at the joints, and a community contribution at the intent boundary that augments Pollen's RL stack rather than competing with it. Branch `microduck`, **simulation only**; `./mj_host/run.sh gates` is the health check. The behaviour set, the playroom arena, the camera path and play at the joints are planned in [`microduck/playroom_plan.md`](docs/plans-and-designs/microduck/playroom_plan.md) (2026-09-10) |
 | **Wiring a brain from scratch**, or checking what a config actually subscribes to | [`brain_builder/README.md`](brain_builder/README.md) — the Dear ImGui **brain builder**: the whole registry on a palette, the body's sources and sinks as nodes, drag-to-wire, validate, dry-run, publish. `./brain_builder/run.sh open <config>`; `brain_builder --validate <config>` from a script. Design in [`docs/plans-and-designs/brain_builder_plan.md`](docs/plans-and-designs/brain_builder_plan.md) |
 | Working on the Cell | [`cell report`](docs/reports/cell_markov_blanket_loops_report.md) (with its errata appendix) → the [**system audit**](docs/reports/cell_system_audit_2026-09.md) + [claim register](docs/reports/cell_system_audit_2026-09_appendix.md) → the [**Cell lever ledger**](docs/reports/cell_lever_ledger.md). **Nothing counts until `cell_liveness.py` passes** (§4) |
@@ -191,6 +191,11 @@ revisit if X" is a complete verdict; "dead" is not one.
    harness set** (the Cell's "20 varied worlds" shared one pillar layout for two months) and
    assert the lever landed (`OGMA_DUMP_PARAMS=1`, the duck's read-backs).
 
+8. **Plant.** Is the body still being simulated? Real joints exactly constant while the
+   commands move is the physics engine (a sleeping body ignores its motors), not a behaviour:
+   read commanded against realised before reading the controller (`stepper_freeze.py`; the
+   body log's `slp`; 2026-11-17).
+
 **Failing any of these means you measured your harness, not your idea.** Every one of these
 has produced a false verdict here; the ledger §7 has the cases.
 
@@ -240,6 +245,8 @@ OGMA_PICRAWLER_CONFIG=res://addons/ami_ogma/configs/<config.json> \
 OGMA_RESET_MODE=continuous OGMA_PICRAWLER_MAX_STEPS=<N> OGMA_PICRAWLER_GYM_DIFFICULTY=0.3 \
 godot4 --headless --fixed-fps 60 --quit-after 4000000 \
        --path . res://scenes/the_picrawler.tscn      # run from godot_host/project
+#   ⚠ ALSO export the config's metadata.body_env first (OGMA_PICRAWLER_FEET_XZ, _ODOM, _MAX_SERVO_SPEED …):
+#   only the launcher and seedavg.py apply it; a bare run silently drops those senses (2026-11-01).
 ```
 
 - ~52 ticks/s. Run concurrent seeds on distinct `OGMA_INSPECTOR_PORT`s.
@@ -250,9 +257,27 @@ godot4 --headless --fixed-fps 60 --quit-after 4000000 \
   (distinct world and play seeds per job, a seed manifest, paired t; `--legacy-seeding`
   reproduces the pre-2026-09-06 fixed-world runs). Perturbations:
   `cell_perturbation_d.py --vary-world --lesion vision|stick|scent_noise|heading_drift`.
+- **The powered body never sleeps** (2026-11-17): Godot slept the rigid bodies after 0.5 s of stillness and a
+  sleeping body ignores its motors — the careful stepper's permanent "freeze", present in 40 % of its golden stairs
+  runs. `OGMA_PICRAWLER_ALLOW_SLEEP=1` restores the old behaviour to reproduce a log from before; stepper numbers
+  measured on stairs or terrain before this date include dead runs.
+- **Power and brownouts in the simulator** (2026-11-20): `OGMA_PICRAWLER_POWER_MODEL=1` adds the battery current, power and
+  rail to the body log (`pw_*`); `OGMA_PICRAWLER_BROWNOUT=1` adds a reset event on `sense.hat_reset` (`=2` also holds the servos
+  through each 2.5 s outage). The reset criterion is uncalibrated: rates order arms, they do not predict the robot's. ⚠ The power
+  model changes the physics once a leg segment touches something (`OGMA_PICRAWLER_POWER_SEG_CONTACTS=0` restores identity). On a
+  config that carries `walker_outage`, the panel's "automatic selection" row hands the legs to the walker selection; the stack of
+  record carries it from 2026-11-21 (`…__hold__aft__sel__bo__auth__ta30__t2`: the selection with the legs, brownout model 2 from
+  its `body_env`, stepper tempo 2; `…__crh__hold` is the control without the selection and the config of the golden traces). The panel's SUPPLY rows
+  set the mode live (`brownout_mode`, 0/1/2) and the brownouts per minute at which a walker loses the legs (`walker_outage.veto_n`; 2026-11-21).
 - Body diagnostics are JSON-per-line on stdout (`fwd_v`, `gc_raw`/`gc_norm`/`cy_norm`,
   `h_ema`/`h_max`/`h_bias`, chassis `y`, `knee[]`, `feet_y[]`, `auto_reset_count`).
-- **UI:** `[P]` toggles the per-metre path trail; `[1]`/`[2]` live-swap arena/corridor; the
+- **UI:** `[P]` toggles the per-metre path trail; `[X]` hides the cloud of touches (purple: the body's own FK
+  footprints, body-locked, so the odometry's drift is seen; lavender: the brain's `TouchMemory` when the config
+  carries it; both and the field's own cloud — green floor, yellow things — live 30 s, the odometry's drift
+  making an older claim unlocatable, 2026-11-04); `[Y]` the forward 8x8 time-of-flight field's rays (green floor, orange thing, magenta leg), `[7]`/`[8]`
+  its pitch, `[9]`/`[0]` its mount height (`OGMA_PICRAWLER_TOF8=1`, `scripts/tof8.gd`, 2026-11-04);
+  `[L]` hands the legs to the other walker on a config that carries the sequencer (the panel's HANDOVER rows: who owns the legs, an alternating timer, the crossfade, the hold, a stand before the hand-back; 2026-11-18; the STEPPER rows carry a tempo slider, `pose_sequencer.tempo`: the sequencer's five rates as a multiple of the rates the config gives, 2 on the stack of record from 2026-11-21);
+  `[1]`/`[2]`/`[5]`/`[6]` live-swap arena/corridor/room/terrain (every bound key is listed in the HUD's hint rows with its state); the
   MOTOR-EPM panel has live sliders for every lever. The live viewer is
   [`tools/xaq_inspector`](tools/xaq_inspector/README.md). **Operator/UI-driven diagnosis is
   first-class** — not a fallback.

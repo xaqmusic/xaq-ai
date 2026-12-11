@@ -1,0 +1,30 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 20,
+ "until": {
+  "odom_m": 0.12
+ },
+ "brain": "carry:carrytest1",
+ "scene": "wherever the robot stands, 15 cm clear ahead; the first carry of a brain across runs (2026-11-28)",
+ "abort": [
+  "cmd_frozen",
+  "at_limit",
+  "hat_reset",
+  "gap",
+  "zone_dead"
+ ],
+ "note": "The brain-persistence check on the robot: run 1 founds lineage carrytest1 (a newborn) and saves at the end; run 2 restores it (learned mode, the maps left fresh). Read: the save's lock_ms (decides whether save_every_s can be used in a run), restored_from in run 2's status, and run 2's stepper learners starting from run 1's counts.",
+ "params": [
+  [
+   "pose_sequencer",
+   "margin_min_m",
+   0.01
+  ],
+  [
+   "pose_sequencer",
+   "escape",
+   1.0
+  ]
+ ]
+}

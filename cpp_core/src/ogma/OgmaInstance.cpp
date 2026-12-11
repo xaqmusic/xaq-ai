@@ -6,6 +6,7 @@
 // GraphConfig; modules are instantiated via the global ModuleRegistry,
 // each receives set_id() + on_setup() before the first tick().
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
@@ -148,6 +149,7 @@ std::string const& OgmaInstance::label() const { return impl_->label; }
 nlohmann::json OgmaInstance::snapshot_state() const {
     nlohmann::json modules = nlohmann::json::object();
     nlohmann::json gates   = nlohmann::json::object();
+    nlohmann::json params  = nlohmann::json::object();
     for (auto const& m : impl_->modules) {
         std::string const id(m->id());
         modules[id] = m->snapshot_state();
@@ -162,12 +164,25 @@ nlohmann::json OgmaInstance::snapshot_state() const {
             {"allowed",      std::move(allowed)},
             {"default_deny", m->is_input_default_deny()},
         };
+        // The live-mutable params as they stand (2026-11-28, brain persistence): module state excludes
+        // params (Module.hpp), so a param set at run time (a spec, the dash, a selector) would revert to
+        // the config's value on restore.  Only HotMutable keys: the rest cannot have moved.
+        nlohmann::json pj = nlohmann::json::object();
+        ParamMap const cur = m->current_params();
+        for (auto const& d : m->params_schema()) {
+            if (d.mutability != ParamMutability::HotMutable) continue;
+            auto it = cur.find(d.key);
+            if (it != cur.end()) pj[d.key] = GraphConfig::param_to_json(it->second);
+        }
+        if (!pj.empty()) params[id] = std::move(pj);
     }
     return nlohmann::json{
         {"version", 1},
+        {"tick",    impl_->scheduler->current_tick()},
         {"label",   impl_->label},
         {"modules", modules},
         {"gates",   gates},
+        {"params",  params},
     };
 }
 
@@ -180,6 +195,26 @@ void OgmaInstance::restore_state(nlohmann::json const& s) {
     }
     if (s.contains("label") && s["label"].is_string())
         impl_->label = s["label"].get<std::string>();
+    if (s.contains("tick") && s["tick"].is_number_unsigned())
+        impl_->scheduler->set_current_tick(s["tick"].get<uint64_t>());
+    // Params first, then state: a param change may re-initialise a learner, and the saved state wins.
+    // A key is applied only where it differs from the module's own value (a change can carry a side
+    // effect, e.g. heading_offset marks a turn target as set).  Older snapshots carry no params.
+    if (s.contains("params") && s["params"].is_object()) {
+        for (auto& m : impl_->modules) {
+            auto it = s["params"].find(std::string(m->id()));
+            if (it == s["params"].end() || !it->is_object()) continue;
+            ParamMap const cur = m->current_params();
+            for (auto const& d : m->params_schema()) {
+                if (d.mutability != ParamMutability::HotMutable) continue;
+                auto jt = it->find(d.key);
+                if (jt == it->end()) continue;
+                auto ct = cur.find(d.key);
+                if (ct != cur.end() && GraphConfig::param_to_json(ct->second) == *jt) continue;
+                m->on_param_change(d.key, GraphConfig::param_from_json(*jt));
+            }
+        }
+    }
     if (s.contains("modules") && s["modules"].is_object()) {
         for (auto& m : impl_->modules) {
             std::string id(m->id());
@@ -217,7 +252,7 @@ void OgmaInstance::restore_state(nlohmann::json const& s) {
     }
 }
 
-std::unique_ptr<OgmaInstance> OgmaInstance::clone() const {
+std::unique_ptr<OgmaInstance> OgmaInstance::clone(bool through_text) const {
     // Construct a fresh InProcessBus.  If the source uses a non-InProcess
     // bus type, we can extend this later — for now, the Godot host always
     // uses InProcessBus.
@@ -243,8 +278,24 @@ std::unique_ptr<OgmaInstance> OgmaInstance::clone() const {
     new_bus_raw->restore_topic_cache(src_bus->snapshot_topic_cache());
     new_bus_raw->set_tick_id(src_bus->current_tick_id());
 
+    // Replay the cache to the clone's subscribers BEFORE the state goes in (2026-11-28): most modules keep
+    // the latest copy of each input they subscribe to, refreshed on publish and never in a snapshot.  The
+    // source's modules hold exactly these last values; the replay fills the clone's copies the same way.
+    // The state restored next overwrites whatever the replay's handlers did to saved fields (a counter, a
+    // point appended), so only an unsaved field can still differ -- which is what the shadow check is for.
+    // A module that clears an input after using it clears it on restore (snapshots are taken at tick end).
+    // A clone only: a restore in a new process starts with an empty cache, as at boot.
+    {
+        auto cache = src_bus->snapshot_topic_cache();
+        std::vector<std::string> topics;
+        topics.reserve(cache.size());
+        for (auto const& [t, _] : cache) topics.push_back(t);
+        std::sort(topics.begin(), topics.end());
+        for (auto const& t : topics) if (cache[t]) new_bus_raw->publish(t, cache[t]);
+    }
+
     // Apply per-module state snapshots.
-    cloned->restore_state(snapshot_state());
+    cloned->restore_state(through_text ? nlohmann::json::parse(snapshot_state().dump()) : snapshot_state());
 
     // Tag the clone for telemetry.
     cloned->set_label(impl_->label.empty() ? std::string("clone")

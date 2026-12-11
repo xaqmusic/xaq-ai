@@ -1,5 +1,6 @@
 extends Control
-## Live tuning panel for the MotorEPM homeokinetic controller.
+## Live tuning panel for the sim: the LoadPhaseGait stack's gait, servo, height and learner controls, and (when the config
+## carries a PoseSequencer) the learned stepper's authority.
 ##
 ## Unlike reward_panel (which writes body @export fields), this writes BRAIN
 ## module params via brain.apply_patch({"op":"set_param","id":"motor_epm",...}).
@@ -18,101 +19,88 @@ extends Control
 const _BODY_CANDIDATES: Array = ["Picrawler", "Quadruped"]
 const _MODULE_ID: String = "motor_epm"
 
-# Slider records: {key, label, min, max, step}.  key must be a HotMutable param
-# on MotorEPM.  Trimmed 2026-07-18 from 33 -> 15 (dropped panic/escape, deep
-# learning-rate internals, and rarely-by-eye fine knobs).  Grouped by function.
+# Slider records: {key, label, min, max, step} plus where the value lives: "id" = a brain module (default
+# motor_epm), or "body": true = a field on the PicrawlerBody node (read every tick there).  {"section": text}
+# draws a heading.  REBUILT 2026-10-24 (operator): the old 45 sliders drove the pre-LPG gait (Cruse coordination,
+# the height homeostat, agency, rear landing ...), none of it in the current stack.  These are the controls of
+# the LoadPhaseGait stack, for walking-speed and posture experiments.  A key the loaded config does not have
+# shows "—" and does nothing.  The old list is in git history (motor_epm_panel.gd before this change).
+# "only_if": <module id> on a section or a slider hides it when the loaded config has no such module (2026-11-17,
+# operator: the stepper's authority beside the LPG controls) -- the stepper rows show only on a sequencer config.
 const _SLIDERS: Array = [
-	# primary "by eye" levers (legs weak -> motor_gain; jerky -> ctrl_lr / noise)
-	{"key": "motor_gain",        "label": "motor_gain  (leg strength)", "min": 0.0,  "max": 5.0,  "step": 0.1},
-	# 2026-08-14 — the planting family's decision knob (operator's-eye gate):
-	# 0 = off; the reach fires only on swings that outlive the leg's own average.
-	{"key": "swing_overdue_knee", "label": "overdue_knee (planting reach)", "min": 0.0, "max": 1.5, "step": 0.05},
-	# 2026-08-14 — REAR LANDING SEQUENCE (operator: drop first, then push):
-	{"key": "rear_land_gain",  "label": "rear_land (drop-first, rear only)", "min": 0.0, "max": 1.5, "step": 0.05},
-	{"key": "rear_knee_plant", "label": "rear_knee_plant (landing angle)",  "min": -0.5, "max": 0.8, "step": 0.05},
-	{"key": "rear_push_ext",   "label": "rear_push (stroke knee-extend)",   "min": 0.0, "max": 1.5, "step": 0.05},
-	# 2026-08-02 — ceiling raised 0.10 -> 0.30.  The old max sat exactly at the BOTTOM of
-	# the range that works, so this lever could not be found by eye.  Measured on the
-	# pure-HK base at 20k, n=4: steps 41 -> 141 -> 163 -> 226 and net_disp 0.56 -> 0.68
-	# -> 1.79 -> 2.17 across ctrl_lr 0.01 / 0.05 / 0.10 / 0.20, with falls rising
-	# 1.00 -> 1.75.  Playful Machine reference: hexapod epsC=0.1, dog epsC=0.05 -- we had
-	# been running 0.01, i.e. 5-10x below every legged experiment of theirs.
-	# NOTE the activity PEAKS around 14-20k ticks and then decays, so judge this slider
-	# over minutes, not seconds.
-	{"key": "ctrl_lr",           "label": "ctrl_lr  (HK drive; PM=0.05-0.1)", "min": 0.0, "max": 0.30, "step": 0.01},
-	# The model rate is the other half of the pair and has never been on the panel.
-	# PM: hexapod epsA=0.05, dog epsA=0.01.  Ours defaults to 0.02.  A model that learns
-	# too slowly makes the loop Jacobian stale, which is what the HK gradient descends.
-	{"key": "model_lr",          "label": "model_lr  (self-model; PM=0.01-0.05)", "min": 0.0, "max": 0.20, "step": 0.005},
-	{"key": "explore_noise",     "label": "explore_noise  (motion)",    "min": 0.0,  "max": 0.50, "step": 0.01},
-	# gait oscillation
-	{"key": "amp_target",        "label": "amp_target  (osc size)",     "min": 0.0,  "max": 1.5,  "step": 0.05},
-	{"key": "coupling_gain",     "label": "coupling_gain  (Rung3 sync)","min": 0.0,  "max": 2.0,  "step": 0.05},
-	# 0 = the legacy UNIFORM neighbour mean.  Above 0 each leg listens to its neighbours in
-	# proportion to how well each of THEM predicts itself; below 0 is the wrong-sign control.
-	{"key": "couple_prec_gain",  "label": "couple_prec_gain (trust)",   "min": -2.0, "max": 2.0,  "step": 0.1},
-	{"key": "stroke_gain",       "label": "stroke_gain  (fwd thrust)",  "min": 0.0,  "max": 2.0,  "step": 0.05},
-	# balance / posture
-	{"key": "balance_gain",      "label": "balance_gain  (vestibular)", "min": -3.0, "max": 3.0,  "step": 0.05},
-	{"key": "height_homeo_gain", "label": "height_homeo  (stand tall)", "min": 0.0,  "max": 0.1,  "step": 0.005},
-	{"key": "postural_gain",     "label": "postural_gain  (damp/hold)", "min": 0.0,  "max": 2.0,  "step": 0.05},
-	# steering
-	{"key": "heading_gain",      "label": "heading_gain (go-straight)", "min": -3.0, "max": 3.0,  "step": 0.05},
-	{"key": "heading_hold_gain", "label": "heading_hold (yaw-rate)",    "min": -3.0, "max": 3.0,  "step": 0.05},
-	{"key": "heading_bearing_hold_gain", "label": "heading→spawn (go-straight, POS)", "min": 0.0, "max": 12.0, "step": 0.5},
-	{"key": "stuck_explore_gain", "label": "stuck→explore (propulsion)", "min": 0.0, "max": 5.0,  "step": 0.25},
-	{"key": "progress_commit_gain", "label": "progress→commit (drive)", "min": 0.0, "max": 3.0,  "step": 0.25},
-	{"key": "forward_flow_gain",  "label": "fwd-flow (homeokinetic)",   "min": 0.0, "max": 2.0,  "step": 0.1},
-	{"key": "propulsion_balance_gain", "label": "prop_bal (leg catch-up)", "min": 0.0, "max": 2.0, "step": 0.05},
-	# coordination / agency (reward-free homeokinetic drives, not RL)
-	{"key": "cruse_gain",        "label": "cruse_gain  (leg coord)",    "min": 0.0,  "max": 0.50, "step": 0.02},
-	{"key": "cruse_rule3_weight","label": "cruse_rule3  (contra load)", "min": 0.0,  "max": 2.0,  "step": 0.1},
-	{"key": "cruse_rule5_gain",  "label": "cruse_rule5 (load→grip)",    "min": 0.0,  "max": 0.30, "step": 0.02},
-	{"key": "stance_lift_gain",  "label": "stance_lift (belly-up knee)", "min": -1.5, "max": 1.5, "step": 0.1},
-	# Purchase gate on the power stroke. Needs torque_topic wired (ConstructionOnly, so
-	# this slider cannot supply it -- use a loadstroke config arm). 0 = off.
-	{"key": "stroke_load_gain",  "label": "stroke_load (purchase gate)", "min": 0.0, "max": 8.0, "step": 0.5},
-	# 2026-07-27 — stroke TIMING, live.  `stroke_phase` never had a slider even though it is
-	# the sharpest knob on the whole gait: the deployed -2.85 sits in a good window only
-	# ~90 deg wide, and both cardinal offsets outside it (0, pi/2) collapse the gait to
-	# net_z ~0.  Pair this with the inspector's Gait-raster tab (gait_raster_diag=1) and the
-	# push band can be slid into alignment with stance BY EYE, which is the tightest loop
-	# available for a timing lever.
-	{"key": "stroke_phase",      "label": "stroke_phase (push timing)", "min": -3.14, "max": 3.14, "step": 0.05},
-	# Phase SOURCE. 0 = the leg's own oscillator phase (deployed). 1 = a touchdown-referenced
-	# step clock, 2 = the same from hip1 load.  1 and 2 are REFUTED as gait levers (net_z
-	# 4.58 -> 0.20 at the deployed offset, refuted across the full circle against a matched
-	# control row) -- kept on the panel because flipping it live against the raster is the
-	# clearest demonstration of WHY: the legs keep stepping and the body stops moving.
-	{"key": "stroke_phase_src",  "label": "phase src: 0=leg 1=contact 2=load", "min": 0.0, "max": 2.0, "step": 1.0},
-	# Swing tuck: the mirror of stance_lift -- folds hip2+knee on legs that are OFF the
-	# ground so sweeping them forward stops spinning the chassis. Needs contact_topic.
-	# Tibia-plumb: hip2 nulls the shank's deviation from vertical so the knee's drive
-	# translates the foot instead of arcing it. Needs no extra topics.
-	{"key": "tibia_plumb_gain",  "label": "tibia_plumb (hip2 -> shank vert)", "min": -1.5, "max": 1.5, "step": 0.1},
-	{"key": "swing_tuck_hip2",   "label": "swing_tuck hip2 (fold femur)", "min": -1.5, "max": 1.5, "step": 0.1},
-	{"key": "swing_tuck_knee",   "label": "swing_tuck knee (fold shank)", "min": -1.5, "max": 1.5, "step": 0.1},
-	{"key": "coord_reward_drive","label": "agency_drive (phase search)","min": 0.0,  "max": 0.60, "step": 0.05},
-	{"key": "coord_stab_penalty","label": "agency_stab (tilt guard)",   "min": 0.0,  "max": 1.0,  "step": 0.05},
-	{"key": "coord_fitness_mode","label": "fitness: 0=fwd_v REWARD 1=free","min": 0.0, "max": 1.0, "step": 1.0},
-	# ---- plasticity / forgetting (2026-07-26) --------------------------------------
-	# homeo_leak_cycles is the "learn fast, forget fast" knob: the stride-cycle time
-	# constant over which height_bias + amp_gain forget toward minimum authority, so an
-	# inverted excursion cannot latch.  ~5 measured free; ~2 is too aggressive (wobble).
-	# NOTE it wants rhythm_topic=rhythm.body.gait in the CONFIG to read the body's real
-	# stride period; without it the leak falls back to a fixed 70-tick stride.
-	{"key": "homeo_leak_cycles", "label": "homeo_leak (forget, strides)", "min": 0.0, "max": 20.0, "step": 1.0},
-	{"key": "homeo_upright_gate","label": "upright_gate (FREEZE homeo)",  "min": 0.0, "max": 1.0,  "step": 0.05},
-	{"key": "height_unwind_free","label": "height unwind-while-moving",   "min": 0.0, "max": 1.0,  "step": 1.0},
-	{"key": "swing_hyst_frac",   "label": "swing deadband (MAD units)",   "min": 0.0, "max": 3.0,  "step": 0.25},
-	{"key": "coord_lat_penalty", "label": "agency_lat  (anti-crab)",    "min": 0.0,  "max": 1.0,  "step": 0.05},
+	{"section": "HANDOVER  (walker <-> stepper; [L] flips it now)", "only_if": "pose_sequencer"},
+	{"id": "pose_sequencer", "only_if": "pose_sequencer", "key": "engage", "label": "legs: 0 walker, 1 stepper", "tip": "who owns the legs (0 = the LPG walker, 1 = the stepper); [L] flips it", "min": 0.0, "max": 1.0, "step": 1.0},
+	{"body": true, "only_if": "pose_sequencer", "key": "handover_every_s", "label": "alternate every (s; 0 = off)", "min": 0.0, "max": 120.0, "step": 5.0},
+	{"id": "pose_sequencer", "only_if": "pose_sequencer", "key": "engage_ramp_ticks", "label": "crossfade (ticks; 50 = 1 s)", "min": 10.0, "max": 300.0, "step": 10.0},
+	{"only_if": "pose_sequencer", "key": "homeo_pose_hold", "label": "hold walker's gain (0/1)", "tip": "homeo_pose_hold: the walker's amplitude gain is held while the stepper owns the legs (0/1)", "min": 0.0, "max": 1.0, "step": 1.0},
+	{"id": "pose_sequencer", "only_if": "pose_sequencer", "key": "handback_stand", "label": "stand before handback (0/1/2)", "tip": "handback_stand (2026-11-19): before the walker takes the legs back the stepper lands its toe and stands -- 0 off (the blend starts from wherever the crawl is), 1 on the stepper's neutral toes, 2 in the walker's own mean pose (learned while the walker drives)", "min": 0.0, "max": 2.0, "step": 1.0},
+	{"id": "pose_sequencer", "only_if": "walker_outage", "key": "engage_follow", "label": "automatic selection (0/1)", "tip": "engage_follow (2026-11-20): 1 = the selection owns the legs -- the walker by default, the stepper once the walker has browned out twice inside a minute, the walker tried again after the body has travelled; the row above and [L] are then overridden every tick. 0 = the selection only reports (shadow)", "min": 0.0, "max": 1.0, "step": 1.0},
+	{"section": "SUPPLY  (brownouts: the servo rail's resets)"},
+	{"body": true, "key": "brownout_mode", "label": "brownout model (0/1/2)", "tip": "OGMA_PICRAWLER_BROWNOUT, live (2026-11-21): 0 = no resets are modelled; 1 = a reset is counted and published to the brain (sense.hat_reset, sense.hat_rail), the body is untouched; 2 = also its consequence, every servo holds still for the 2.5 s outage. Needs the power model (on in a windowed run). The reset criterion is uncalibrated: rates order arms, they do not predict the robot's", "min": 0.0, "max": 2.0, "step": 1.0},
+	{"id": "walker_outage", "only_if": "walker_outage", "key": "veto_n", "label": "brownouts/min to switch", "tip": "walker_outage.veto_n (SCAFFOLD): a walker that browns out this many times inside a minute of its own driving loses the legs to the other one. The daemon stops recovering on its own past 3, so the switch has to act below that", "min": 0.0, "max": 6.0, "step": 1.0},
+	{"section": "STEPPER  (PoseSequencer)", "only_if": "pose_sequencer"},
+	{"id": "pose_sequencer", "only_if": "pose_sequencer", "key": "tempo", "label": "stepper tempo (x rates)", "tip": "pose_sequencer.tempo (2026-11-21): the stepper's shift, lift, swing and lowering rates together, as a multiple of the rates the config gives; the slider starts at the config's own tempo (2 on the stack of record, 1 where a config does not set it)", "min": 0.5, "max": 3.0, "step": 0.1},
+	{"id": "pose_sequencer", "only_if": "pose_sequencer", "key": "lo_gain", "label": "offset authority (0 = scaffold)", "min": 0.0, "max": 1.0, "step": 0.05},
+	{"id": "pose_sequencer", "only_if": "pose_sequencer", "key": "ik_knee_guard", "label": "knee guard (0/1)", "tip": "knee guard: 1 = the IK never takes a knee past straight", "min": 0.0, "max": 1.0, "step": 1.0},
+	{"id": "pose_sequencer", "only_if": "pose_sequencer", "key": "plan_model_margin", "label": "plan predicts lift gate (0/1)", "tip": "the plan predicts its own lift gate (1 = on)", "min": 0.0, "max": 1.0, "step": 1.0},
+	{"id": "pose_sequencer", "only_if": "pose_sequencer", "key": "crouch_max_m", "label": "crouch to reach (m; 0 off)", "tip": "the body crouches toward a toe that cannot reach its ground (m; 0 = off)", "min": 0.0, "max": 0.05, "step": 0.005},
+	{"section": "PACE  (meta: period + stroke together)"},
+	{"meta": "pace", "key": "pace", "label": "pace (0 slow .. 1 fast)", "min": 0.0, "max": 1.0, "step": 0.05},
+	{"section": "GAIT  (LoadPhaseGait)"},
+	{"id": "load_phase", "key": "period_ticks", "label": "LPG period (ticks / stride)", "min": 20.0, "max": 120.0, "step": 1.0},
+	{"id": "load_phase", "key": "sigma_ratio",  "label": "LPG load hold (sigma ratio)",  "min": 0.0,  "max": 4.0,   "step": 0.1},
+	{"section": "SERVOS  (sim body)"},
+	{"body": true, "key": "MAX_SERVO_SPEED", "label": "servo speed (rad/s; robot 4.22)", "min": 1.5, "max": 8.0, "step": 0.1},
+	{"body": true, "key": "leg_strength",    "label": "servo strength (x torque cap)",   "min": 0.1, "max": 1.5, "step": 0.05},
+	{"section": "STRIDE"},
+	{"key": "stroke_gain",         "label": "stroke (forward push)",      "min": 0.0,  "max": 2.0, "step": 0.05},
+	{"key": "leg_phase_lift_hip2", "label": "swing lift, femur (- = up)", "min": -0.9, "max": 0.0, "step": 0.05},
+	{"key": "leg_phase_lift_knee", "label": "swing lift, knee (+ = fold)", "min": 0.0, "max": 0.6, "step": 0.05},
+	{"key": "stance_lift_gain",    "label": "stance press (fixed)",       "min": 0.0,  "max": 1.5, "step": 0.05},
+	{"section": "HEIGHT  (belly ToF learners)"},
+	{"key": "press_target_m",      "label": "press target (m)",           "min": 0.03, "max": 0.10, "step": 0.005},
+	{"key": "press_learn_rate",    "label": "press learner rate (0 off)", "min": 0.0,  "max": 0.05, "step": 0.005},
+	{"key": "press_phase",         "label": "press over phase (0/1)",     "min": 0.0,  "max": 1.0,  "step": 1.0},
+	{"key": "press_kin",           "label": "press follows kinematics", "tip": "the press follows the leg's kinematics (0/1)", "min": 0.0, "max": 1.0, "step": 1.0},
+	{"key": "tuck_learn_target_m", "label": "femur target (m)",           "min": 0.03, "max": 0.10, "step": 0.005},
+	{"key": "tuck_learn_rate",     "label": "femur learner rate (0 off)", "min": 0.0,  "max": 0.05, "step": 0.002},
+	{"section": "LEARNERS / LEVELLING"},
+	{"key": "swing_learn_rate",    "label": "swing-lift learner (0 off)", "min": 0.0,  "max": 0.03, "step": 0.005},
+	{"key": "level_int_gain",      "label": "corner integrator",          "min": 0.0,  "max": 0.02, "step": 0.001},
+	{"key": "stroke_level_gain",   "label": "level gate on the stroke",   "min": 0.0,  "max": 8.0,  "step": 0.5},
+	{"section": "SEARCH / RECOVERY"},
+	{"key": "conf_gain",           "label": "confidence handover",        "min": 0.0,  "max": 1.0,  "step": 0.1},
+	{"key": "conf_noise",          "label": "search noise",               "min": 0.0,  "max": 0.5,  "step": 0.05},
+	{"key": "panic_push_orient",   "label": "panic push to gravity",      "min": 0.0,  "max": 1.0,  "step": 0.1},
+	{"key": "motor_gain",          "label": "learned layer gain",         "min": 0.0,  "max": 5.0,  "step": 0.1},
+	{"key": "explore_noise",       "label": "explore noise",              "min": 0.0,  "max": 0.5,  "step": 0.01},
 ]
 
 var _body: Node = null
+# PACE meta-control (operator, 2026-10-31): one slider that moves the LPG period over the span the 2026-10-26 speed
+# map swept (90 -> 30 ticks over pace 0 -> 1) and the stroke with it, as a fraction of the config's own stroke, so
+# the config's point is exactly reproduced at its own pace.  Until a pace error learns this, it is how a faster or
+# slower gait is tried live.  The same mapping is the dash's o/p keys (pi_host/tools/dash_run.py, pace_targets).
+const _PACE_PERIOD_SLOW: float = 90.0
+const _PACE_PERIOD_FAST: float = 30.0
+const _PACE_STROKE_SLOPE: float = 0.5
+const _PACE_STROKE_MIN: float = 0.4
+const _PACE_STROKE_MAX: float = 1.2
+var _pace_period_cfg: float = -1.0    # the config's period and stroke, captured at the first sync
+var _pace_stroke_cfg: float = -1.0
+# STEPPER TEMPO meta-control (operator, 2026-11-18: "I have not yet seen how the stepper performs at faster rates"): one
+# slider over the sequencer's five rates, each a multiple of the config's own value, captured at the first sync.  1.5 / 2 / 3
+# are the speed arms of the ledger's 2026-11-18 dose-response (zz_arm_t15 / t20 / t30).  A handle on existing parameters, not
+# a lever: nothing in the brain reads it.
+# Row layout (2026-11-18, operator: a long label took the whole row and left its slider no width).  The label has a fixed
+# column and is clipped to it (its full text, or the row's "tip", is the tooltip); the slider keeps a minimum width.
+const _LABEL_W: float = 168.0
+const _SLIDER_MIN_W: float = 100.0
 var _content_vb: VBoxContainer = null
 var _status: Label = null
 var _minimise_btn: Button = null
-var _value_labels: Dictionary = {}    # key -> Label
+var _value_labels: Dictionary = {}    # "where/key" -> Label (where = module id, or "body")
+var _optional: Array = []             # [module id, Control]: rows and headings shown only when the config has that module
 var _synced: bool = false             # initial pull landed (brain ready)
 # Minimise/expand: collapse to the header row.  The panel
 # is anchored bottom=1.0, so we must flip anchor_bottom to 0.0 and clamp
@@ -162,7 +150,7 @@ func _ready() -> void:
 	header.add_theme_constant_override("separation", 4)
 	outer.add_child(header)
 	var title := Label.new()
-	title.text = "MOTOR-EPM  (live homeokinetic controller knobs)"
+	title.text = "SIM TUNING  (stepper, LPG gait, servos, height)"
 	title.add_theme_font_size_override("font_size", 13)
 	title.add_theme_color_override("font_color", Color(0.9, 1.0, 0.9, 1.0))
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -179,12 +167,21 @@ func _ready() -> void:
 	outer.add_child(_content_vb)
 
 	for spec in _SLIDERS:
-		_build_slider_row(_content_vb, spec)
+		if spec.has("section"):
+			var sec := Label.new()
+			sec.text = str(spec["section"])
+			sec.add_theme_font_size_override("font_size", 11)
+			sec.add_theme_color_override("font_color", Color(0.75, 0.9, 1.0, 1.0))
+			_content_vb.add_child(sec)
+			if spec.has("only_if"):
+				_optional.append([str(spec["only_if"]), sec])
+		else:
+			_build_slider_row(_content_vb, spec)
 
 	_status = Label.new()
 	_status.add_theme_font_size_override("font_size", 10)
 	_status.add_theme_color_override("font_color", Color(0.7, 0.8, 0.7, 1.0))
-	_status.text = "waiting for body…  (legs weak → raise motor_gain; jerky → lower ctrl_lr/noise)"
+	_status.text = "waiting for body…"
 	_status.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	_content_vb.add_child(_status)
 
@@ -196,7 +193,11 @@ func _build_slider_row(parent: VBoxContainer, spec: Dictionary) -> void:
 	var name_label := Label.new()
 	name_label.text = str(spec["label"])
 	name_label.add_theme_font_size_override("font_size", 11)
-	name_label.custom_minimum_size = Vector2(150, 0)
+	name_label.custom_minimum_size = Vector2(_LABEL_W, 0)
+	name_label.clip_text = true                      # with the column fixed, no label can take the slider's width
+	name_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	name_label.tooltip_text = str(spec.get("tip", spec["label"]))
+	name_label.mouse_filter = Control.MOUSE_FILTER_PASS   # a Label ignores the mouse by default: no tooltip
 	row.add_child(name_label)
 
 	var slider := HSlider.new()
@@ -204,8 +205,13 @@ func _build_slider_row(parent: VBoxContainer, spec: Dictionary) -> void:
 	slider.max_value = float(spec["max"])
 	slider.step = float(spec["step"])
 	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.custom_minimum_size = Vector2(_SLIDER_MIN_W, 0)
+	slider.tooltip_text = name_label.tooltip_text
 	var key := str(spec["key"])
-	slider.value_changed.connect(func(v: float) -> void: _on_slider(key, v))
+	var where := "body" if bool(spec.get("body", false)) else str(spec.get("id", _MODULE_ID))
+	if spec.has("meta"):
+		where = "meta"
+	slider.value_changed.connect(func(v: float) -> void: _on_slider(where, key, v))
 	row.add_child(slider)
 
 	var value_label := Label.new()
@@ -213,9 +219,13 @@ func _build_slider_row(parent: VBoxContainer, spec: Dictionary) -> void:
 	value_label.custom_minimum_size = Vector2(46, 0)
 	value_label.text = "—"
 	row.add_child(value_label)
-	_value_labels[key] = value_label
+	_value_labels[where + "/" + key] = value_label
+	if spec.has("only_if"):
+		_optional.append([str(spec["only_if"]), row])
+		value_label.set_meta("only_if", str(spec["only_if"]))
 	# stash the slider so the initial pull can set it without re-emitting apply
 	value_label.set_meta("slider", slider)
+	value_label.set_meta("name", name_label)
 
 func _process(_dt: float) -> void:
 	# Find the body once, then keep retrying the initial value-pull until it
@@ -229,6 +239,15 @@ func _process(_dt: float) -> void:
 				break
 	if _body != null and not _synced:
 		_synced = _sync_from_module()
+	# The handover row follows the body: [L] and the timer flip `engage` outside this panel.
+	if _synced and _body != null and _value_labels.has("pose_sequencer/engage"):
+		var he = _body.get("handover_engage")
+		if he != null and float(he) >= 0.0:
+			var hl: Label = _value_labels["pose_sequencer/engage"]
+			var hs: HSlider = hl.get_meta("slider")
+			if not is_equal_approx(hs.value, float(he)):
+				hs.set_value_no_signal(float(he))
+				hl.text = "%.3f" % float(he)
 
 func _brain() -> Object:
 	if _body == null or not is_instance_valid(_body):
@@ -237,40 +256,185 @@ func _brain() -> Object:
 	return br
 
 func _sync_from_module() -> bool:
-	# Pull current MotorEPM params from the schema so the sliders + value
-	# labels start where the config left them, without firing apply.  Returns
-	# false (keep retrying) until the brain is initialized and answers.
+	# Pull the current values so the sliders start where the config left them, without firing apply.  Returns
+	# false (keep retrying) until the brain is initialized and answers for motor_epm.
 	var br = _brain()
 	if br == null or not br.has_method("get_module_param_schema"):
 		return false
-	var schema = br.get_module_param_schema(_MODULE_ID)
-	if typeof(schema) != TYPE_ARRAY or schema.is_empty():
+	var cur: Dictionary = {}      # "where/key" -> value
+	var ok_main := false
+	var present: Dictionary = {}   # module ids the loaded config answers for
+	var ids: Dictionary = {}
+	for spec in _SLIDERS:
+		if spec.has("key") and not bool(spec.get("body", false)):
+			ids[str(spec.get("id", _MODULE_ID))] = true
+		if spec.has("only_if"):
+			ids[str(spec["only_if"])] = true   # a row may hang on a module other than the one it sets (2026-11-20: engage_follow)
+	for mid in ids.keys():
+		var schema = br.get_module_param_schema(mid)
+		if typeof(schema) != TYPE_ARRAY or schema.is_empty():
+			continue
+		present[mid] = true
+		if mid == _MODULE_ID:
+			ok_main = true
+		for entry in schema:
+			if typeof(entry) == TYPE_DICTIONARY and entry.has("key"):
+				cur[mid + "/" + str(entry["key"])] = entry.get("current_value", entry.get("default_value", null))
+	if not ok_main:
 		return false   # brain not initialized yet — retry next frame
-	var cur: Dictionary = {}
-	for entry in schema:
-		if typeof(entry) == TYPE_DICTIONARY and entry.has("key"):
-			# OgmaBrain returns current_value (falls back to default_value).
-			cur[str(entry["key"])] = entry.get("current_value", entry.get("default_value", null))
-	for key in _value_labels.keys():
-		if cur.has(key) and cur[key] != null:
-			var v := float(cur[key])
-			var lbl: Label = _value_labels[key]
-			var sld: HSlider = lbl.get_meta("slider")
+	for spec in _SLIDERS:
+		if spec.has("key") and bool(spec.get("body", false)):
+			var bv = _body.get(str(spec["key"]))
+			if bv != null:
+				cur["body/" + str(spec["key"])] = bv
+	# The pace slider starts at the pace of the config's own period; it needs both handles present.
+	if cur.has("load_phase/period_ticks") and cur.has(_MODULE_ID + "/stroke_gain") \
+			and cur["load_phase/period_ticks"] != null and cur[_MODULE_ID + "/stroke_gain"] != null:
+		_pace_period_cfg = float(cur["load_phase/period_ticks"])
+		_pace_stroke_cfg = float(cur[_MODULE_ID + "/stroke_gain"])
+		cur["meta/pace"] = _pace_from_period(_pace_period_cfg)
+	for opt in _optional:
+		(opt[1] as Control).visible = present.has(opt[0])
+	var missing := 0
+	var hidden := 0
+	for k in _value_labels.keys():
+		var lbl: Label = _value_labels[k]
+		var sld: HSlider = lbl.get_meta("slider")
+		if lbl.has_meta("only_if") and not present.has(str(lbl.get_meta("only_if"))):
+			hidden += 1   # a row for a module this config does not have: not shown, not counted as missing
+			continue
+		if cur.has(k) and cur[k] != null and typeof(cur[k]) in [TYPE_FLOAT, TYPE_INT, TYPE_BOOL]:
+			var v := float(cur[k])
 			sld.set_value_no_signal(v)
 			lbl.text = "%.3f" % v
-	_status.text = "MotorEPM live — drag to retune by eye (legs weak → motor_gain↑)"
+		else:
+			sld.editable = false
+			lbl.text = "—"
+			missing += 1
+	_status.text = "live — drag to retune" + (("  (%d controls not in this config)" % missing) if missing > 0 else "")
+	print("SimTuningPanel: synced %d controls (%d not in this config)" % [_value_labels.size() - hidden - missing, missing])
+	# OGMA_PANEL_SELFTEST=1: turn one gait knob, one body knob and (on a sequencer config) the stepper's authority through
+	# the real handler and read them back (a headless run cannot drag a slider).  The read-back waits a few physics frames:
+	# a patch lands at the brain's next tick, and a read in the same frame returns the value before it (2026-11-17: the
+	# first form of this test printed the config's own 30 after setting 41).
+	if OS.get_environment("OGMA_PANEL_SELFTEST") == "1":
+		if _value_labels.has("pose_sequencer/tempo") and _value_labels.has("body/brownout_mode"):
+			print("SimTuningPanel selftest: at sync, before any set: tempo row at %s, brownout model row at %s" % [
+				str((_value_labels["pose_sequencer/tempo"].get_meta("slider") as HSlider).value), str((_value_labels["body/brownout_mode"].get_meta("slider") as HSlider).value)])
+		_on_slider("load_phase", "period_ticks", 41.0)
+		_on_slider("body", "MAX_SERVO_SPEED", 5.5)
+		if present.has("pose_sequencer"):
+			_on_slider("pose_sequencer", "lo_gain", 0.35)
+			_on_slider("pose_sequencer", "engage_ramp_ticks", 150.0)   # the handover rows (2026-11-18)
+			_on_slider(_MODULE_ID, "homeo_pose_hold", 1.0)
+			_on_slider("body", "handover_every_s", 20.0)
+			_on_slider("pose_sequencer", "tempo", 2.5)
+			_on_slider("pose_sequencer", "handback_stand", 2.0)   # the stand before the hand-back (2026-11-19)
+		_on_slider("body", "brownout_mode", 2.0)                 # the supply's row (2026-11-21): an int field set from a float
+		if present.has("walker_outage"):
+			_on_slider("walker_outage", "veto_n", 3.0)
+		_selftest_readback(present.has("pose_sequencer"))
 	return true
 
-func _on_slider(key: String, v: float) -> void:
+func _schema_value(mid: String, key: String):
 	var br = _brain()
-	if br == null or not br.has_method("apply_patch"):
+	if br == null:
+		return null
+	for e in br.get_module_param_schema(mid):
+		if typeof(e) == TYPE_DICTIONARY and str(e.get("key", "")) == key:
+			return e.get("current_value", null)
+	return null
+
+func _selftest_readback(has_stepper: bool) -> void:
+	for _i in range(10):
+		await get_tree().physics_frame
+	print("SimTuningPanel selftest: load_phase.period_ticks -> %s (set 41), body MAX_SERVO_SPEED -> %s (set 5.5)" % [str(_schema_value("load_phase", "period_ticks")), str(_body.get("MAX_SERVO_SPEED"))])
+	var row_visible := str(_value_labels["pose_sequencer/lo_gain"].get_parent().visible)
+	print("SimTuningPanel selftest: supply: body brownout_mode -> %s (set 2), walker_outage.veto_n -> %s (set 3 where the config has the module; row visible %s)" % [
+		str(_body.get("brownout_mode")), str(_schema_value("walker_outage", "veto_n")), str(_value_labels["walker_outage/veto_n"].get_parent().visible)])
+	if has_stepper:
+		print("SimTuningPanel selftest: pose_sequencer.lo_gain -> %s (set 0.35; row visible %s)" % [str(_schema_value("pose_sequencer", "lo_gain")), row_visible])
+		print("SimTuningPanel selftest: handover: engage_ramp_ticks -> %s (set 150), homeo_pose_hold -> %s (set 1), body handover_every_s -> %s (set 20), engage row %s" % [
+			str(_schema_value("pose_sequencer", "engage_ramp_ticks")), str(_schema_value(_MODULE_ID, "homeo_pose_hold")), str(_body.get("handover_every_s")),
+			("present, at %s" % str((_value_labels["pose_sequencer/engage"].get_meta("slider") as HSlider).value)) if _value_labels.has("pose_sequencer/engage") else "MISSING"])
+		print("SimTuningPanel selftest: stepper tempo -> %s (set 2.5); the config's rates are untouched: shift_v_mps %s, lift_v_mps %s" % [str(_schema_value("pose_sequencer", "tempo")), str(_schema_value("pose_sequencer", "shift_v_mps")), str(_schema_value("pose_sequencer", "lift_v_mps"))])
+		print("SimTuningPanel selftest: handback_stand -> %s (set 2; row %s)" % [str(_schema_value("pose_sequencer", "handback_stand")), "present" if _value_labels.has("pose_sequencer/handback_stand") else "MISSING"])
+	else:
+		print("SimTuningPanel selftest: no pose_sequencer in this config (stepper rows visible %s)" % row_visible)
+	# The layout, as it is drawn: every shown row's slider width, and the labels the column clips (a headless run cannot look).
+	visible = true
+	for _i in range(3):
+		await get_tree().process_frame
+	var narrowest := 1.0e9
+	var narrow_key := ""
+	var clipped: Array = []
+	var rows := 0
+	for k in _value_labels.keys():
+		var vl: Label = _value_labels[k]
+		if not (vl.get_parent() as Control).visible:
+			continue
+		rows += 1
+		var sl: HSlider = vl.get_meta("slider")
+		if sl.size.x < narrowest:
+			narrowest = sl.size.x
+			narrow_key = k
+		var nl: Label = vl.get_meta("name")
+		var tw: float = nl.get_theme_font("font").get_string_size(nl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, nl.get_theme_font_size("font_size")).x
+		if tw > nl.size.x:
+			clipped.append("%s (%.0f px in %.0f)" % [nl.text, tw, nl.size.x])
+	print("SimTuningPanel selftest: layout: %d rows shown, narrowest slider %.0f px (%s), panel content %.0f px wide, labels clipped: %s" % [
+		rows, narrowest, narrow_key, _content_vb.size.x, ("none" if clipped.is_empty() else "; ".join(clipped))])
+	visible = false
+
+func _pace_from_period(period: float) -> float:
+	return clampf((_PACE_PERIOD_SLOW - period) / (_PACE_PERIOD_SLOW - _PACE_PERIOD_FAST), 0.0, 1.0)
+
+func _on_pace(p: float) -> void:
+	# One meta-control, two handles: the LPG period and the stroke (see the constants above).
+	if _pace_period_cfg < 0.0 or _pace_stroke_cfg < 0.0:
+		if _status != null:
+			_status.text = "pace: this config has no LPG period or stroke_gain"
 		return
-	var res = br.apply_patch({"op": "set_param", "id": _MODULE_ID, "key": key, "value": v})
-	if _value_labels.has(key):
-		_value_labels[key].text = "%.3f" % v
+	p = clampf(p, 0.0, 1.0)
+	var period := roundf(_PACE_PERIOD_SLOW - (_PACE_PERIOD_SLOW - _PACE_PERIOD_FAST) * p)
+	var stroke := clampf(_pace_stroke_cfg * (1.0 + _PACE_STROKE_SLOPE * (p - _pace_from_period(_pace_period_cfg))),
+		_PACE_STROKE_MIN, _PACE_STROKE_MAX)
+	_on_slider("load_phase", "period_ticks", period)
+	_on_slider(_MODULE_ID, "stroke_gain", stroke)
+	for lk in ["load_phase/period_ticks", _MODULE_ID + "/stroke_gain"]:
+		if _value_labels.has(lk):
+			var sld: HSlider = _value_labels[lk].get_meta("slider")
+			sld.set_value_no_signal(period if lk.ends_with("period_ticks") else stroke)
+	if _value_labels.has("meta/pace"):
+		_value_labels["meta/pace"].text = "%.2f" % p
 	if _status != null:
-		var ok: bool = typeof(res) == TYPE_DICTIONARY and bool(res.get("success", false))
-		_status.text = "%s = %.3f%s" % [key, v, ("" if ok else "  (apply failed: " + str(res.get("error", "")) + ")")]
+		_status.text = "pace %.2f -> period %.0f ticks (%.2f s/stride), stroke %.2f" % [p, period, period / 50.0, stroke]
+
+func _on_slider(where: String, key: String, v: float) -> void:
+	var ok := false
+	var err := ""
+	if where == "meta":
+		_on_pace(v)
+		return
+	if where == "body":
+		if _body != null and is_instance_valid(_body):
+			_body.set(key, v)
+			ok = is_equal_approx(float(_body.get(key)), v)
+	else:
+		var br = _brain()
+		if br == null or not br.has_method("apply_patch"):
+			return
+		var res = br.apply_patch({"op": "set_param", "id": where, "key": key, "value": v})
+		ok = typeof(res) == TYPE_DICTIONARY and bool(res.get("success", false))
+		if not ok and typeof(res) == TYPE_DICTIONARY:
+			err = str(res.get("error", ""))
+	if where == "pose_sequencer" and key == "engage" and ok and _body != null and is_instance_valid(_body):
+		_body.set("handover_engage", v)   # the body's read-back, so the row does not snap back before its next read
+	var lk := where + "/" + key
+	if _value_labels.has(lk):
+		_value_labels[lk].text = "%.3f" % v
+	if _status != null:
+		_status.text = "%s.%s = %.3f%s" % [where, key, v, ("" if ok else "  (apply failed " + err + ")")]
 
 func _on_minimise() -> void:
 	# Hide the content AND shrink the panel rect to the header row, so the

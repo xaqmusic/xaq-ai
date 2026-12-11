@@ -1,0 +1,36 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 120,
+ "scene": "the start mark: robot folded on the floor, square to block 2, the front toes ~9 cm from the sheet's marked ledge and ~16 cm from block 2's face (standing brings them a few cm closer); bench supply ~8.2 V with 3 x 2200 uF at the HAT input, the Pi on its own supply; zone camera on its own mount at the near end of the strips, floor calibration zone_calib_20261125",
+ "abort": [
+  "cmd_frozen",
+  "at_limit",
+  "hat_reset",
+  "gap",
+  "zone_dead"
+ ],
+ "note": "the pad-release margin (2026-11-25): stepper_block_120s with the learned per-leg margin driven by the lifted toe's own pad release (lm_source 1): a leg whose pad let go later than 12 mm of commanded rise asks for more margin before its next lift (gain 0.5, at most 20 mm); a clean release gives some back; a silent pad at the lift is not judged. Release run e01 (this afternoon) measured FR 25, RL 26, RR 14, FL 4 mm in the sent pulses (27/33/22/9 mm commanded). Controls: mission_20261125_075139_yp e04 (same day), run1125 e01-e03; the IMU-error learned margin: mission_20261124_*_lm*.",
+ "params": [
+  [
+   "pose_sequencer",
+   "lm_gain",
+   0.5
+  ],
+  [
+   "pose_sequencer",
+   "lm_source",
+   1
+  ],
+  [
+   "pose_sequencer",
+   "lm_max_m",
+   0.02
+  ],
+  [
+   "pose_sequencer",
+   "lm_release_ok_m",
+   0.012
+  ]
+ ]
+}

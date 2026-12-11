@@ -25,6 +25,12 @@
 //                                              → inverse-variance weights;
 //                                                 arms: --dead_at, --placeholder_at,
 //                                                 --subrate
+//   S9   K clusters, Markov visitation (as S1m), plus a TARGET channel: a value per cluster + noise; a Generator
+//        decodes the EPM's nodes into the target `--horizon` ticks ahead → the exact floor is
+//        target noise + the spread the switching adds over the horizon (generator_and_belief_filter.md, G1)
+//   S10  K overlapping clusters, sticky Markov switching, optional periodic DROPOUT (--dropout_every / --dropout_len):
+//        the BeliefFilter over the EPM's nodes vs the raw reading, the EPM winner's prototype, and the forward filter
+//        given the TRUE model (the optimum) → MSE of the estimate against the true cluster mean (G2)
 //   S6   a ring of K poses visited IN ORDER (dwell ticks each), the whole ring
 //        rotating slowly (--omega rad/tick)   → the gait-like stream the picrawler
 //                                                 body_pose EPM sees; measures
@@ -66,6 +72,8 @@
 #include "ogma/modules/DescendingPredictor.hpp"
 #include "ogma/modules/EPM.hpp"
 #include "ogma/modules/LateralVoter.hpp"
+#include "ogma/modules/Generator.hpp"
+#include "ogma/modules/BeliefFilter.hpp"
 
 using json = nlohmann::json;
 
@@ -79,6 +87,10 @@ struct Args {
     int         dim        = 8;
     double      sigma      = 0.1;     // expected noise norm
     int         K          = 3;       // S1m clusters
+    int         horizon    = 0;       // S9 generator horizon (ticks)
+    int         dropout_every = 0;    // S10: a silent window starts every N ticks (0 = none)
+    int         dropout_len   = 0;    // S10: silent ticks per window
+    double      target_sigma = 0.1;   // S9 target noise (sd)
     double      p_stay     = 0.9;     // S1m Markov self-probability
     double      q          = 0.0;     // S2/S5 random-walk variance per tick (norm²); S3 process noise
     double      p_switch   = 0.02;    // S4 teleport probability per transition
@@ -114,6 +126,10 @@ Args parse_args(int argc, char** argv) {
         else if (k == "--dim")            a.dim = std::stoi(need(i));
         else if (k == "--sigma")          a.sigma = std::stod(need(i));
         else if (k == "--K")              a.K = std::stoi(need(i));
+        else if (k == "--horizon")        a.horizon = std::stoi(need(i));
+        else if (k == "--dropout_every")  a.dropout_every = std::stoi(need(i));
+        else if (k == "--dropout_len")    a.dropout_len = std::stoi(need(i));
+        else if (k == "--target_sigma")   a.target_sigma = std::stod(need(i));
         else if (k == "--p_stay")         a.p_stay = std::stod(need(i));
         else if (k == "--q")              a.q = std::stod(need(i));
         else if (k == "--p_switch")       a.p_switch = std::stod(need(i));
@@ -339,6 +355,174 @@ int run_S1m(Args const& a, Emitter& em) {
         Eigen::VectorXf x = mus[k] + gauss(rng, a.dim, sd);
         s.step(uint64_t(t), x, json{{"k", k}});
     }
+    return 0;
+}
+
+// ---- S9: decode a target from the EPM's nodes (Generator, stage G1) ----------
+
+int run_S9(Args const& a, Emitter& em) {
+    std::mt19937_64 rng(a.seed);
+    const double sd = a.sigma / std::sqrt(double(a.dim));
+    const int K = a.K, h = a.horizon;
+    std::vector<Eigen::VectorXf> mus;
+    std::vector<double> tv;
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::uniform_int_distribution<int> pick(0, K - 1);
+    for (int k = 0; k < K; ++k) { mus.push_back(unit_vec(rng, a.dim)); tv.push_back(2.0 * u(rng) - 1.0); }
+    // The exact floor: knowing the true cluster c, the best prediction of the target h ticks on is
+    // m_c = sum_j P^h(c, j) t_j, and its mean squared error is target noise + sum_j P^h(c, j) (t_j - m_c)^2.
+    Eigen::MatrixXd T = Eigen::MatrixXd::Constant(K, K, (1.0 - a.p_stay) / double(K - 1));
+    for (int k = 0; k < K; ++k) T(k, k) = a.p_stay;
+    Eigen::MatrixXd Ph = Eigen::MatrixXd::Identity(K, K);
+    for (int i = 0; i < h; ++i) Ph = Ph * T;
+    double floor = 0.0, var_all = 0.0, mean_all = 0.0;
+    for (int k = 0; k < K; ++k) mean_all += tv[size_t(k)] / K;
+    for (int c = 0; c < K; ++c) {
+        double m = 0.0; for (int j = 0; j < K; ++j) m += Ph(c, j) * tv[size_t(j)];
+        double v = 0.0; for (int j = 0; j < K; ++j) v += Ph(c, j) * (tv[size_t(j)] - m) * (tv[size_t(j)] - m);
+        floor += v / K;
+        var_all += (tv[size_t(c)] - mean_all) * (tv[size_t(c)] - mean_all) / K;
+    }
+    floor += a.target_sigma * a.target_sigma;
+    const double mean_base = var_all + a.target_sigma * a.target_sigma;
+    em.line(header(a, json{{"K", K}, {"p_stay", a.p_stay}, {"horizon", h}, {"target_sigma", a.target_sigma},
+                           {"targets", tv}, {"floor_mse", floor}, {"mean_baseline_mse", mean_base}}));
+    ogma::InProcessBus bus;
+    ogma::EPM epm; epm.set_id("epm");
+    epm.on_setup(&bus, epm_params(a, "epm", "bench", "s", "obs.s", a.dim, /*subtract=*/false));
+    ogma::Generator gen; gen.set_id("gen");
+    gen.on_setup(&bus, ogma::ParamMap{{"reality_topic", std::string("reality.bench.s")},
+                                      {"target_topics", std::vector<std::string>{"target.s"}},
+                                      {"horizon", int64_t(h)}, {"warmup", int64_t(20)}});
+    std::normal_distribution<double> tn(0.0, a.target_sigma);
+    std::map<int, std::vector<int>> wc;   // winner -> counts per true cluster (purity, second half)
+    double se2 = 0.0; int n2 = 0;         // second-half squared error of the published prediction (horizon 0 only)
+    int k = pick(rng);
+    for (int t = 1; t <= a.ticks; ++t) {
+        if (u(rng) > a.p_stay) { int nk = pick(rng); if (nk == k) nk = (nk + 1) % K; k = nk; }
+        Eigen::VectorXf x = mus[size_t(k)] + gauss(rng, a.dim, sd);
+        bus.begin_tick(uint64_t(t));
+        bus.publish("obs.s", make_obs(x, uint64_t(t)));
+        epm.tick(uint64_t(t));
+        auto tgt = std::make_shared<ogma::ProprioToken>();
+        tgt->tick_id = uint64_t(t); tgt->producer_id = "bench"; tgt->values.resize(1);
+        tgt->values[0] = float(tv[size_t(k)] + tn(rng));
+        bus.publish("target.s", tgt);
+        gen.tick(uint64_t(t));
+        auto gp = std::dynamic_pointer_cast<const ogma::ProprioToken>(bus.last_value("gen.gen"));
+        bus.end_tick();
+        if (h == 0 && t > a.ticks / 2 && gp && gp->tick_id == uint64_t(t)) {
+            const double e = double(gp->values[0]) - double(tgt->values[0]); se2 += e * e; ++n2;
+        }
+        if (t > a.ticks / 2) {
+            auto tok = last_token(bus, "reality.bench.s");
+            if (tok) { auto& v = wc[tok->winner_id]; if (v.empty()) v.assign(size_t(K), 0); v[size_t(k)]++; }
+        }
+    }
+    int imp = 0, tot = 0;
+    for (auto const& [w, v] : wc) { int mx = 0, sm = 0; for (int c : v) { mx = std::max(mx, c); sm += c; } imp += sm - mx; tot += sm; }
+    auto d = gen.diag_snapshot();
+    em.line(json{{"event", "summary"}, {"gen_mse", d["mse"]}, {"floor_mse", floor}, {"mean_baseline_mse", mean_base},
+                 {"gen_mean_baseline_measured", d["mse_mean_baseline"]}, {"gen_persistence", d["mse_persistence"]},
+                 {"nis", d["nis"]}, {"nodes_tracked", d["nodes_tracked"]}, {"scored", d["scored"]},
+                 {"excess_over_floor", double(d["mse"]) / floor - 1.0},
+                 {"impure_frac", tot > 0 ? double(imp) / tot : 0.0},
+                 {"second_half_mse", n2 > 0 ? se2 / n2 : -1.0}});
+    return 0;
+}
+
+// ---- S10: the belief filter vs the true-model forward filter (G2) ------------
+
+int run_S10(Args const& a, Emitter& em) {
+    std::mt19937_64 rng(a.seed);
+    const int K = a.K, D = a.dim;
+    const double sd = a.sigma / std::sqrt(double(D));
+    std::vector<Eigen::VectorXf> mus;
+    for (int k = 0; k < K; ++k) mus.push_back(unit_vec(rng, D));
+    em.line(header(a, json{{"K", K}, {"p_stay", a.p_stay}, {"sd_per_dim", sd}, {"dropout_every", a.dropout_every},
+                           {"dropout_len", a.dropout_len}}));
+    ogma::InProcessBus bus;
+    ogma::EPM epm; epm.set_id("epm");
+    epm.on_setup(&bus, epm_params(a, "epm", "bench", "s", "obs.s", D, /*subtract=*/false));
+    ogma::BeliefFilter bf; bf.set_id("bf");
+    bf.on_setup(&bus, ogma::ParamMap{{"reality_topic", std::string("reality.bench.s")}, {"obs_topic", std::string("obs.raw")}});
+    std::uniform_real_distribution<double> u(0.0, 1.0);
+    std::uniform_int_distribution<int> pick(0, K - 1);
+    // the oracle: the forward filter with the true transition matrix, means and noise
+    std::vector<double> ob(size_t(K), 1.0 / K);
+    const double pswitch = (1.0 - a.p_stay) / double(K - 1);
+    int k = pick(rng);
+    Eigen::VectorXf last_proto = Eigen::VectorXf::Zero(D), last_obs = Eigen::VectorXf::Zero(D);
+    double se_raw = 0, se_epm = 0, se_bf = 0, se_or = 0; int n_on = 0;
+    double de_epm = 0, de_bf = 0, de_or = 0; int n_off = 0;
+    double ent_on = 0, ent_off = 0;
+    // A single-hypothesis Kalman filter (random-walk state, per dimension, known measurement noise), at several process
+    // noises; the best one is reported, so the comparison favours it.
+    const std::vector<double> kq = {1e-5, 1e-4, 1e-3, 3e-3, 1e-2, 3e-2, 1e-1};
+    std::vector<Eigen::VectorXf> kx(kq.size(), Eigen::VectorXf::Zero(D));
+    std::vector<double> kp(kq.size(), 1.0), kse_on(kq.size(), 0.0), kse_off(kq.size(), 0.0);
+    for (int t = 1; t <= a.ticks; ++t) {
+        if (u(rng) > a.p_stay) { int nk = pick(rng); if (nk == k) nk = (nk + 1) % K; k = nk; }
+        const bool silent = a.dropout_every > 0 && (t % a.dropout_every) < a.dropout_len && t > a.ticks / 4;
+        Eigen::VectorXf x = mus[size_t(k)] + gauss(rng, D, sd);
+        // oracle predict
+        std::vector<double> pr(size_t(K), 0.0);
+        for (int i = 0; i < K; ++i) for (int j = 0; j < K; ++j) pr[size_t(j)] += ob[size_t(i)] * (i == j ? a.p_stay : pswitch);
+        if (!silent) {
+            double z = 0.0;
+            for (int j = 0; j < K; ++j) {
+                const double d2 = double((x - mus[size_t(j)]).squaredNorm());
+                pr[size_t(j)] *= std::exp(-0.5 * d2 / (sd * sd)); z += pr[size_t(j)];
+            }
+            for (double& v : pr) v /= z;
+        }
+        ob = pr;
+        Eigen::VectorXf oest = Eigen::VectorXf::Zero(D);
+        for (int j = 0; j < K; ++j) oest += float(ob[size_t(j)]) * mus[size_t(j)];
+        bus.begin_tick(uint64_t(t));
+        if (!silent) {
+            bus.publish("obs.s", make_obs(x, uint64_t(t)));
+            epm.tick(uint64_t(t));
+            auto ro = std::make_shared<ogma::ProprioToken>();
+            ro->tick_id = uint64_t(t); ro->producer_id = "bench"; ro->values = x;
+            bus.publish("obs.raw", ro);
+            auto tok = last_token(bus, "reality.bench.s");
+            if (tok && tok->winner_prototype.size() == D) last_proto = tok->winner_prototype;
+            last_obs = x;
+        }
+        bf.tick(uint64_t(t));
+        bus.end_tick();
+        for (size_t qi = 0; qi < kq.size(); ++qi) {
+            kp[qi] += kq[qi];
+            if (!silent) {
+                const double r = sd * sd, g = kp[qi] / (kp[qi] + r);
+                kx[qi] += float(g) * (x - kx[qi]); kp[qi] *= (1.0 - g);
+            }
+            if (t > a.ticks / 2) {
+                const double e = double((kx[qi] - mus[size_t(k)]).squaredNorm()) / D;
+                if (!silent) kse_on[qi] += e; else kse_off[qi] += e;
+            }
+        }
+        if (t > a.ticks / 2 && bf.estimate().size() == D) {
+            const Eigen::VectorXf& m = mus[size_t(k)];
+            if (!silent) {
+                se_raw += (x - m).squaredNorm() / D; se_epm += (last_proto - m).squaredNorm() / D;
+                se_bf += (bf.estimate() - m).squaredNorm() / D; se_or += (oest - m).squaredNorm() / D; ++n_on;
+                ent_on += bf.entropy();
+            } else {
+                de_epm += (last_proto - m).squaredNorm() / D; de_bf += (bf.estimate() - m).squaredNorm() / D;
+                de_or += (oest - m).squaredNorm() / D; ++n_off; ent_off += bf.entropy();
+            }
+        }
+    }
+    json sm{{"event", "summary"}, {"n_on", n_on}, {"n_off", n_off}};
+    if (n_on) { sm["mse_raw"] = se_raw / n_on; sm["mse_epm"] = se_epm / n_on; sm["mse_bf"] = se_bf / n_on; sm["mse_oracle"] = se_or / n_on; sm["entropy_on"] = ent_on / n_on; }
+    if (n_off) { sm["drop_mse_epm"] = de_epm / n_off; sm["drop_mse_bf"] = de_bf / n_off; sm["drop_mse_oracle"] = de_or / n_off; sm["entropy_off"] = ent_off / n_off; }
+    if (n_on) { double b = 1e300; for (double v : kse_on) b = std::min(b, v / n_on); sm["mse_kf_best"] = b; }
+    if (n_off) { double b = 1e300; for (double v : kse_off) b = std::min(b, v / n_off); sm["drop_mse_kf_best"] = b; }
+    auto d = bf.diag_snapshot();
+    sm["bf_nodes"] = d["nodes"]; sm["agree_with_epm"] = d["agree_with_epm"];
+    em.line(sm);
     return 0;
 }
 
@@ -586,6 +770,8 @@ int main(int argc, char** argv) {
         if (a.scenario == "S4")  return run_S4(a, em);
         if (a.scenario == "S5")  return run_S5(a, em);
         if (a.scenario == "S6")  return run_S6(a, em);
+        if (a.scenario == "S9")  return run_S9(a, em);
+        if (a.scenario == "S10") return run_S10(a, em);
     } catch (std::exception const& e) {
         die(std::string("exception: ") + e.what());
     }

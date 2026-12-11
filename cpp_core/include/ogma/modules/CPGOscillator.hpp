@@ -71,6 +71,7 @@ public:
     void tick(uint64_t tick_id) override;
     void on_param_change(std::string_view key, ParamValue const& value) override;
     nlohmann::json snapshot_state() const override;
+    void           restore_state(nlohmann::json const& s) override;   // brain persistence, 2026-11-28
 
     int n_joints()       const { return int(input_topics_.size()); }
     int total_outputs()  const { return total_outputs_; }

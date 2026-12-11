@@ -11,6 +11,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <type_traits>
+#include "ogma/PersistJson.hpp"
+
 namespace ogma {
 
 // Oscillation amplitude a leg must exceed before its phase is admitted to the inter-leg
@@ -44,6 +47,78 @@ std::vector<double> get_double_vec(ParamValue const& v, std::string const& key) 
     if (auto p = std::get_if<std::vector<double>>(&v)) return *p;
     throw std::invalid_argument("MotorEPMv2 param '" + key + "' must be numeric array");
 }
+
+
+// ---- persistence helpers (brain persistence, 2026-11-28) ----
+// One generic put/get pair over every member type the module holds, so the "persist" block is a plain
+// list of member names (MEPM_PERSIST_FIELDS below).  Floats and doubles go through jnum/num (NaN/inf
+// safe, exact; a JSON null reads back as NaN); Eigen dense objects carry their shape; containers recurse.
+namespace persist_io {
+using J = nlohmann::json;
+template <class T> struct is_vector : std::false_type {};
+template <class T, class A> struct is_vector<std::vector<T, A>> : std::true_type {};
+template <class T> struct is_stdarray : std::false_type {};
+template <class T, size_t N> struct is_stdarray<std::array<T, N>> : std::true_type {};
+template <class T> struct is_pair : std::false_type {};
+template <class A, class B> struct is_pair<std::pair<A, B>> : std::true_type {};
+
+template <class T> J put(T const& v);
+template <class T> void get(J const& j, T& v);
+
+template <class T> J put(T const& v) {
+    if constexpr (std::is_same_v<T, bool>) return J(v);
+    else if constexpr (std::is_floating_point_v<T>) return ogma::persist::jnum(double(v));
+    else if constexpr (std::is_integral_v<T>) return J(int64_t(v));
+    else if constexpr (std::is_same_v<T, std::string>) return J(v);
+    else if constexpr (std::is_array_v<T> || is_vector<T>::value || is_stdarray<T>::value) {
+        J a = J::array();
+        for (auto const& x : v) a.push_back(put(x));
+        return a;
+    } else if constexpr (is_pair<T>::value) {
+        return J::array({put(v.first), put(v.second)});
+    } else {   // Eigen dense: [rows, cols, column-major data]
+        J d = J::array();
+        for (Eigen::Index i = 0; i < v.size(); ++i) d.push_back(ogma::persist::jnum(double(v.data()[i])));
+        return J::array({int64_t(v.rows()), int64_t(v.cols()), std::move(d)});
+    }
+}
+template <class T> void get(J const& j, T& v) {
+    if constexpr (std::is_same_v<T, bool>) { if (j.is_boolean()) v = j.get<bool>(); }
+    else if constexpr (std::is_floating_point_v<T>) {
+        if (j.is_null()) v = std::numeric_limits<T>::quiet_NaN();
+        else v = T(ogma::persist::num(j, double(v)));
+    }
+    else if constexpr (std::is_integral_v<T>) { if (j.is_number()) v = T(j.get<int64_t>()); }
+    else if constexpr (std::is_same_v<T, std::string>) { if (j.is_string()) v = j.get<std::string>(); }
+    else if constexpr (std::is_array_v<T> || is_stdarray<T>::value) {
+        if (!j.is_array()) return;
+        size_t i = 0;
+        for (auto& x : v) { if (i >= j.size()) break; get(j[i++], x); }
+    } else if constexpr (is_vector<T>::value) {
+        if (!j.is_array()) return;
+        T out(j.size());
+        for (size_t i = 0; i < j.size(); ++i) {
+            typename T::value_type x{};
+            get(j[i], x);
+            out[i] = std::move(x);
+        }
+        v.swap(out);
+    } else if constexpr (is_pair<T>::value) {
+        if (j.is_array() && j.size() == 2) { get(j[0], v.first); get(j[1], v.second); }
+    } else {   // Eigen dense
+        if (!j.is_array() || j.size() != 3) return;
+        const Eigen::Index r = j[0].get<int64_t>(), c = j[1].get<int64_t>();
+        if constexpr (T::SizeAtCompileTime != Eigen::Dynamic) {
+            if (r != v.rows() || c != v.cols()) return;
+        } else {
+            v.resize(r, c);
+        }
+        auto const& d = j[2];
+        for (Eigen::Index i = 0; i < v.size() && i < Eigen::Index(d.size()); ++i)
+            v.data()[i] = typename T::Scalar(ogma::persist::num(d[size_t(i)]));
+    }
+}
+}  // namespace persist_io
 
 } // namespace
 
@@ -85,11 +160,26 @@ std::vector<TopicSpec> MotorEPMv2::input_topics() const {
     if (!upright_topic_.empty())
         v.emplace_back(upright_topic_, std::type_index(typeid(ProprioToken)),
                        SubscriptionKind::Direct, /*required=*/false);
+    if (!belly_topic_.empty())
+        v.emplace_back(belly_topic_, std::type_index(typeid(ProprioToken)),
+                       SubscriptionKind::Direct, /*required=*/false);
     if (!rhythm_topic_.empty())
         v.emplace_back(rhythm_topic_, std::type_index(typeid(ProprioToken)),
                        SubscriptionKind::Direct, /*required=*/false);
     if (!contact_topic_.empty())
         v.emplace_back(contact_topic_, std::type_index(typeid(ProprioToken)),
+                       SubscriptionKind::Direct, /*required=*/false);
+    if (!reach_load_topic_.empty())
+        v.emplace_back(reach_load_topic_, std::type_index(typeid(ProprioToken)),
+                       SubscriptionKind::Direct, /*required=*/false);
+    for (auto const& t : leg_phase_topics_)
+        v.emplace_back(t, std::type_index(typeid(ProprioToken)),
+                       SubscriptionKind::Direct, /*required=*/false);
+    if (!stuck_topic_.empty())
+        v.emplace_back(stuck_topic_, std::type_index(typeid(ProprioToken)),
+                       SubscriptionKind::Direct, /*required=*/false);
+    if (!current_topic_.empty())
+        v.emplace_back(current_topic_, std::type_index(typeid(ProprioToken)),
                        SubscriptionKind::Direct, /*required=*/false);
     if (!torque_topic_.empty())
         v.emplace_back(torque_topic_, std::type_index(typeid(ProprioToken)),
@@ -109,6 +199,8 @@ std::vector<TopicSpec> MotorEPMv2::output_topics() const {
     for (auto const& t : action_topics_)
         v.emplace_back(t, std::type_index(typeid(ActionOut)),
                        SubscriptionKind::Direct, /*required=*/true);
+    if (!track_topic_.empty())
+        v.emplace_back(track_topic_, std::type_index(typeid(ProprioToken)), SubscriptionKind::Direct, /*required=*/false);
     return v;
 }
 
@@ -810,6 +902,12 @@ ParamSchema MotorEPMv2::params_schema() const {
         {"goal_bearing_topic", ParamMutability::ConstructionOnly,
          "L1 NAV SETPOINT. ProprioToken [vx,vy], an EGOCENTRIC unit vector (vy = forward) naming where the nav layer wants to go; atan2(vx,vy) becomes the heading PD's bearing error. Empty (default) = the PD holds the spawn bearing exactly as before = BYTE-IDENTICAL. Deliberately NOT nav_topic: nav_on gates the whole heading PD off (P and D) plus the forward facing gate, which discards the variance collapse the PD exists for.",
          ParamValue{std::string("")}},
+        {"speed_topic", ParamMutability::ConstructionOnly,
+         "S2 OF THE MICRODUCK PORT: THE SPEED SOCKET. ProprioToken [s], s in [-1, 1], scaling the FORWARD THRUST (the propulsion term of the hip1 stroke only; the steer differential and the heading hold are untouched, so turning stays authoritative at any speed). Empty (default) or never published = 1.0 = byte-identical. 0 = no propulsion (the gait's other terms still run: stepping in place is what to watch for). Negative = REVERSE: the stroke runs the other way. With goal_bearing_topic this completes the level-1 intent boundary the duck's loops drive: [bearing, speed] in, the gait out. Consumer check: speed_msgs.",
+         ParamValue{std::string("")}},
+        {"goal_bearing_rezero_hold", ParamMutability::HotMutable,
+         "With a goal_bearing message, re-zero the heading hold's integrator (heading_bearing_) so that if the loop goes silent the PD holds the heading the body HAS rather than the spawn's. The integrator clamps at +/-2 turns and the robot never sends events.reset, so an hour of right turns would otherwise rail it (port plan trap T4). 0 = legacy, byte-identical; 1 = on. No effect without goal_bearing messages.",
+         ParamValue{0.0}, ParamValue{0.0}, ParamValue{1.0}},
         {"couple_prec_gain", ParamMutability::HotMutable,
          "PRECISION-WEIGHT the Kuramoto neighbour average by each neighbour's OWN prediction error: w_j = (amp_j/(tle_j+eps))^k, L1-normalised. 0 = the legacy uniform mean over the other legs (byte-identical). 1 = the LateralVoter's plain 1/(tle+eps) trust, one layer down: a leg pulls toward its neighbours in proportion to how well each of THEM predicts itself, so a flailing leg stops dragging the other three. NEGATIVE = the wrong-sign control arm (trust the leg that predicts itself WORST). k is a sharpness exponent, not a scale: the normalised weights are invariant to a common factor on the precisions, so nothing here is tuned to the residual's magnitude.",
          ParamValue{0.0}, ParamValue{-2.0}, ParamValue{2.0}},
@@ -941,6 +1039,9 @@ ParamSchema MotorEPMv2::params_schema() const {
         {"homeo_upright_gate", ParamMutability::HotMutable,
          "UPRIGHT GATE for the homeostat integrators (height_bias, amp_gain): freeze them whenever uprightness (cos_pitch*cos_roll, ~basis.y.y from the accelerometer) falls below this. Both integrate toward setpoints that are MEANINGLESS when the body is not upright — the belly rangefinder is not looking at the ground it stands on, and amp_target is unreachable — so an inverted episode rails both and they never return. Measured 2026-07-26: after a self-righting from inversion, forward progress stayed NEGATIVE for 7200+ ticks with height_bias pinned at its clamp and amp_gain stuck 30-40x high, while the LEARNED structures (HK self-model, phase search) recovered fine. So this forgetting is an integrator-windup bug, not a learned-weights problem. ~0.5 = freeze past ~60 deg of tilt. 0 = off (byte-identical).",
          ParamValue{0.0}, ParamValue{0.0}, ParamValue{1.0}},
+        {"homeo_pose_hold", ParamMutability::HotMutable,
+         "POSE HOLD for the amplitude homeostat (2026-11-18). While a planner owns the legs through the pose socket (pose_topic, engage e), the gait's own oscillation is not what the body does: amp_ema reads near zero against amp_target and the integrator winds amp_gain to its ceiling (measured 0.1 -> 5.0 over a four-minute sequencer bout; handed the legs back, the gait starts at fifty times its working gain and the body flipped in 2 of 4 seeds). With this > 0 the integration AND the leak are scaled by the gait's own share of the command, 1 - e: a gait that does not own the legs holds its gain (held, not decayed, not trained on another controller's motion). 0 = off (byte-identical).",
+         ParamValue{0.0}, ParamValue{0.0}, ParamValue{1.0}},
         {"height_unwind_free", ParamMutability::HotMutable,
          "ASYMMETRIC WINDUP FADE for height_bias. The windup fix multiplies the height integration by height_rest_frac (which -> 0 while moving forward), so a bias cannot wind up while walking — but it equally cannot UNWIND while walking, so a value railed during a disruption is latched for as long as the robot keeps trying to walk. Non-zero fades ONLY the winding direction, preserving the incline fix while letting a railed bias recover. 0 = legacy symmetric fade (byte-identical).",
          ParamValue{0.0}, ParamValue{0.0}, ParamValue{1.0}},
@@ -977,6 +1078,293 @@ ParamSchema MotorEPMv2::params_schema() const {
         {"contact_topic", ParamMutability::ConstructionOnly,
          "TRUE per-leg ground-contact topic (reality.proprio.foot_contact) — the physics touch flag, and the sensor a REAL picrawler has (a foot switch). When set, a leg is in SWING iff it is not touching: a MEASUREMENT, with none of the chatter or latching the height proxy suffers. When empty, MotorEPM falls back to INFERRING contact from foot height vs that foot's own moving average, which measured 40.3 % 'swinging' while the feet were genuinely down 99.3 % of the time — and every consumer of the swing state (stance_lift, all Cruse rules) gated on that error. This topic was already being published every tick and was simply never wired. Empty = legacy inference (byte-identical).",
          ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"leg_phase_topics", ParamMutability::ConstructionOnly,
+         "LEG-PHASE SOCKET (gait audit 2026-10-12). One ProprioToken topic per leg, [cos phi, sin phi, swing (1/0), load share], "
+         "from a module that owns a per-leg phase the leg's own LOAD holds (LoadPhaseGait: dphi = omega - sigma N cos phi). "
+         "Subscribing alone changes nothing; the three consumers below each have their own gain-0 guard. Empty = byte-identical.",
+         ParamValue{std::vector<std::string>{}}, std::nullopt, std::nullopt},
+        {"leg_phase_stroke", ParamMutability::HotMutable,
+         "1 = the power stroke rides the EXTERNAL leg phase (sin(phi + leg_phase_offset)) instead of L.phase, the atan2 readout "
+         "of the knee it drives (retrograde 2 ticks in 3; the coupling closes a loop on its own output). The phase is an "
+         "integrator held by load, so it is monotone and knows contact by construction. 0 = byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"leg_phase_offset", ParamMutability::HotMutable,
+         "Stroke offset on the external phase (radians). The phase's convention: swing in (0, pi), touchdown at pi, stance in "
+         "(pi, 2pi). -pi/2 makes the hip target -cos phi: fully forward at touchdown, sweeping back through stance. "
+         "The hip's sign convention per leg is stroke_signs, as before.",
+         ParamValue{-1.5707963267948966}, std::nullopt, std::nullopt},
+        {"leg_phase_swing", ParamMutability::HotMutable,
+         "1 = the stance/swing state every gated term reads (stance_lift, its hip2 half, the Cruse rules) is the external "
+         "phase's swing flag, not the foot-height detector (measured to read body ATTITUDE: FK of a servo target array brain "
+         "mode never writes). 0 = byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"leg_phase_lift_hip2", ParamMutability::HotMutable,
+         "Phase-shaped swing lift, femur half: y[hip2] += gain * max(0, sin phi). Negative = femur up (the swing_tuck sign). "
+         "Smooth by construction (no gate edge). 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"level_gain", ParamMutability::HotMutable,
+         "LEVEL REFLEX ON PLANTED LEGS. y[hip2] += gain * (front * sin pitch + left * sin roll) on legs in STANCE only "
+         "(in_swing_ = 0; with leg_phase_swing on, that is the load-held phase's stance half). The error it descends is the "
+         "chassis attitude against level, read from tilt_topic (the fused accelerometer on the robot, the modelled one in the "
+         "sim with HONEST_UPRIGHT + PUBLISH_TILT). Differs from the refuted balance_gain in exactly the gate: that term pressed "
+         "every leg, swing legs included, with god's-eye tilt. Negative = the wrong-sign control. 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"level_knee_gain", ParamMutability::HotMutable,
+         "The KNEE half of level_gain: y[knee] += gain * (front * sin pitch + left * sin roll) on planted legs (knee + = fold "
+         "= raise the corner, the stance press's sign). With level_gain this is the whole-leg corner-altitude reflex the "
+         "operator asked for. 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stroke_level_gain", ParamMutability::HotMutable,
+         "STROKE GATED BY THE LEVEL ERROR. The hip stroke amplitude is scaled by max(floor, 1 - gain * |tilt|), |tilt| = "
+         "sqrt(sin^2 pitch + sin^2 roll) from tilt_topic. Measured (2026-10-13): on the load-held phase every fall is a slow "
+         "tilt ramp driven by one planted leg's 1.3-1.9 rad hip sweep, and a hip2 level reflex cannot catch it; withholding "
+         "the push while the chassis is off level removes the cause rather than fighting the effect. The STEER half of the "
+         "stroke (the heading hold) is not gated. 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"current_topic", ParamMutability::ConstructionOnly,
+         "Servo-branch current in amps (sense.servo_current: the INA on the robot, the power model in the sim). Empty = no "
+         "subscription, byte-identical.",
+         ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"current_gate_lo", ParamMutability::HotMutable,
+         "CURRENT GATE on the push: the propulsion term fades linearly from full at this current to zero at current_gate_hi "
+         "(a 5-tick EMA of the current). The HAT's rail browns out and its MCU resets above ~2.4 A (2026-10-05/18); a stalled "
+         "servo draws ~1 A. hi <= lo = off, byte-identical. The steer keeps its authority.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"current_gate_hi", ParamMutability::HotMutable, "The current (A) at which the push is fully withheld.", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stuck_topic", ParamMutability::ConstructionOnly,
+         "StuckSense's output (reality.proprio.stuck, [score, deficit, expected, observed]). Empty = no subscription, byte-identical.",
+         ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"stuck_gate_src", ParamMutability::HotMutable,
+         "What the stall gate reads. 0 = StuckSense's combined score (its stall channel is stride noise on carpet and withheld "
+         "the push 48 % of a walking run, 2026-10-18). 1 = the RANGE channel alone (values[4]: commanding forward with a surface "
+         "ahead that does not get closer; needs StuckSense expect_from_cmd > 0 to speak at a real stall).",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stuck_gate_tau", ParamMutability::HotMutable, "EMA (ticks) on the gate's input; 0 = raw.", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stuck_gate_gain", ParamMutability::HotMutable,
+         "STALL GATE: the propulsion term is scaled by 1 - gain * stuck score (clamped at 0). On 2026-10-18 the robot browned "
+         "out pushing on an obstacle two seconds after the stuck sense fired with nothing acting on it. 1 = a fully stalled body "
+         "stops pushing. The steer keeps its authority (turning away is how it gets free). 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stroke_level_smooth", ParamMutability::HotMutable,
+         "EMA weight per tick on the |tilt| the level gate reads (0.1 = ~10 ticks). On the robot the fused tilt is noisy "
+         "and a per-tick gate turned it into ~30 command reversals a stride (the sim: 13). 0 = raw, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stroke_level_steer", ParamMutability::HotMutable,
+         "1 = the level gate also scales the steer differential (the heading hold / nav turn) on the hip stroke; 0 = the steer "
+         "keeps full authority (the arena form). In the walled room the turns commanded by the avoid loop drive one side's hip "
+         "through its full range every stride and the body tips about ten times per 12 000 ticks; a turn is a push. "
+         "0 = byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stroke_level_ref_tau", ParamMutability::HotMutable,
+         "LEVEL GATE REFERENCE. 0 = the gate reads absolute tilt (a side slope withholds the push for good). tau > 0 (ticks) = "
+         "the gate reads the DEVIATION of the tilt from its own running mean (alpha = 1/tau): a slope becomes the new normal "
+         "within tau ticks and only transients withhold the push. Try 150-400. 0 = byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"level_int_gain", ParamMutability::HotMutable,
+         "PER-LEG REST-LENGTH INTEGRATOR on planted legs. Each planted leg integrates its corner error e = front*sin pitch + "
+         "left*sin roll into its OWN offset on hip2 and knee (both +, raise the corner): off += gain * e per tick, |off| <= "
+         "level_int_max, frozen while not upright (upright < 0.5), zeroed on a reset. The operator's rule: planted legs hold the "
+         "altitude of their corner. A terrain-written per-leg rest pose; quasi-static. Try 0.001-0.005. 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"level_int_planted_only", ParamMutability::HotMutable,
+         "1 = the per-leg integrated offset is applied only while that leg is planted; in swing the leg lifts from the shared "
+         "rest pose. 0 = applied in swing too (measured to cancel the swing lift on a leg with a large positive offset).",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"kin_route", ParamMutability::HotMutable,
+         "KINEMATIC ROUTE for the other stance-length terms (needs press_kin and jac_topic): the stance reach and the corner "
+         "integrator's positive offset are applied along the leg's own lift direction (the press's feet_jac direction), "
+         "the integrator's negative offset through the femur only, and the reach stops growing while the leg's lift gain is "
+         "below press_kin_min. Robot 2026-10-27: a leg folded under (knee +0.58, knee gain negative) while the reach and "
+         "the integrator, both blind to the leg's geometry, kept adding knee fold. 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"level_int_zero_mean", ParamMutability::HotMutable,
+         "1 = the per-leg integrated offsets are held zero-mean across the legs (each update subtracts their mean): the "
+         "integrator tilts the body and never raises or lowers it, so it cannot cancel the learned stance press. Robot "
+         "2026-10-26: planted legs read themselves as the high corner in a trot and all four offsets ran to -0.30 against a "
+         "press at +0.30. 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stride_center_gain", ParamMutability::HotMutable,
+         "STRIDE-CENTRE HOMEOSTAT, per leg: off -= gain * EMA(achieved hip1) per tick, |off| <= stride_center_max, applied to the "
+         "hip command, so each hip's time-average returns to neutral. The load-held phase dwells at lift-off and leaves every "
+         "hip trailing by ~0.06 rad (measured, not learned), which loads the rear. Try 0.001-0.003. 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stride_center_tau", ParamMutability::HotMutable, "EMA length (ticks) of the achieved hip1 the centre homeostat reads; longer than a stride.", ParamValue{200.0}, std::nullopt, std::nullopt},
+        {"stride_center_max", ParamMutability::HotMutable, "Bound on the per-leg centre offset (command units).", ParamValue{0.3}, std::nullopt, std::nullopt},
+        {"lift_relative_gain", ParamMutability::HotMutable,
+         "SAG-RELATIVE LIFT (sim form): per leg, EMA of the femur's stance sag (hip2 command minus achieved, while planted); in "
+         "swing y[hip2] -= gain * sag * max(0, sin phi) on top of leg_phase_lift_hip2, so a femur that sags under load lifts "
+         "further and its foot still clears. 1 = compensate the full sag. Reads the achieved joint: the robot form must come "
+         "from the foot sensor. 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"lift_relative_tau", ParamMutability::HotMutable, "EMA length (ticks) of the stance sag.", ParamValue{200.0}, std::nullopt, std::nullopt},
+        {"level_int_src", ParamMutability::HotMutable,
+         "The corner error the per-leg integrator reads. 0 = front/left projection of pitch and roll (tilt_topic). 1 = THE "
+         "COMMANDED-FK CORNER SENSOR: e_i = mean over planted feet of commanded depth under gravity minus this foot's (metres, "
+         "from feet_topic = feet_y_gravity_cmd_imu with the body's CMD_FK_SOURCE=1), so level_int_gain is per metre per tick "
+         "(try 0.02-0.05). A planted foot shallower than the others sits under a low corner and lengthens.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"swing_clear_m", ParamMutability::HotMutable,
+         "SWING CLEARANCE from the commanded-FK corner sensor: target height (m) of a swing foot above the planted feet's "
+         "plane, read near mid-swing. Each leg's phase lift is scaled toward it (scale in [1, swing_clear_max]), so a foot "
+         "whose command would not clear lifts further. Needs leg_phase_lift_* and the commanded FK. 0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"swing_clear_gain", ParamMutability::HotMutable, "Per mid-swing tick: scale += gain * (swing_clear_m - clearance).", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"swing_clear_max", ParamMutability::HotMutable, "Upper bound on the per-leg lift scale.", ParamValue{3.0}, std::nullopt, std::nullopt},
+        {"level_int_max", ParamMutability::HotMutable,
+         "Bound on each leg's integrated offset (command units; the stance press is 0.5).",
+         ParamValue{0.3}, std::nullopt, std::nullopt},
+        {"stroke_swingload_gain", ParamMutability::HotMutable,
+         "SWING-LOAD PUSH GATE (Tegotae plan 7.6). The propulsion term is scaled by max(floor, 1 - gain * e), e = the "
+         "largest swing-weighted load of any foot that should be in the air: max_j max(0, sin phi_j) * N_j, from the "
+         "load-held phase tokens (rhythm.leg.*, values[3]; body weights under LoadPhaseGait load_mode 1). The error it "
+         "descends: a foot whose phase says swing still carries weight, because the stance legs' push pitches the body "
+         "onto it. The stance legs withhold the push until it is off the ground. Steer is untouched. 0 = byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stroke_swingload_floor", ParamMutability::HotMutable,
+         "The swing-load gate never scales the push below this fraction.", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stroke_level_floor", ParamMutability::HotMutable,
+         "The least fraction of the stroke the level gate leaves (0 = it may stop the push entirely).",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"swing_gate_src", ParamMutability::HotMutable,
+         "What the contact-gated terms (swing_tuck, the rear landing sequence) read as 'airborne'. 0 = the raw foot-contact "
+         "flag (byte-identical). 1 = the stance/swing state (the load-held phase's swing half under leg_phase_swing): on the "
+         "robot the raw flag flickers at the FSR threshold and every flicker toggles a bias (2026-10-13: 30-45 command "
+         "reversals a stride on hip2/knee against the sim's 6-20).",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"conf_gain", ParamMutability::HotMutable,
+         "CONFIDENCE HANDOVER (Tegotae plan 7.22): the LPG terms (phase stroke, swing lift, stance press, stance reach) are scaled "
+         "by 1 - gain * (1 - conf), conf = ramp(support) * ramp(upright); support = smoothed share of stance-phase legs whose foot "
+         "touches. Needs leg_phase_topics, contact_topic and the tilt (or upright) topic. 0 = byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"conf_tau", ParamMutability::HotMutable, "Ticks of the support EMA.", ParamValue{25.0}, std::nullopt, std::nullopt},
+        {"conf_support_lo", ParamMutability::HotMutable, "Support at which confidence is 0.", ParamValue{0.2}, std::nullopt, std::nullopt},
+        {"conf_support_hi", ParamMutability::HotMutable, "Support at which confidence is 1.", ParamValue{0.6}, std::nullopt, std::nullopt},
+        {"conf_upright_lo", ParamMutability::HotMutable, "Upright (basis y.y) at which confidence is 0.", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"conf_upright_hi", ParamMutability::HotMutable, "Upright at which confidence is 1.", ParamValue{0.7}, std::nullopt, std::nullopt},
+        {"conf_noise", ParamMutability::HotMutable, "Extra undirected motor noise sigma, times the lost confidence (1 - conf_eff).", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"conf_noise_shaped", ParamMutability::HotMutable, "1 = the shaped handover search (7.23: OU, knee-symmetric, escalating); 0 = the 7.22 white form.", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"conf_noise_tau", ParamMutability::HotMutable, "Shaped search: OU hold time (ticks); 0 = white.", ParamValue{15.0}, std::nullopt, std::nullopt},
+        {"conf_noise_knee_fold", ParamMutability::HotMutable, "Shaped search: scale on the knee's fold-side noise (0.27 = symmetric in radians on this body).", ParamValue{0.27}, std::nullopt, std::nullopt},
+        {"conf_noise_esc_max", ParamMutability::HotMutable, "Shaped search: amplitude multiplier reached after conf_noise_esc_ticks of low confidence.", ParamValue{1.0}, std::nullopt, std::nullopt},
+        {"conf_noise_esc_ticks", ParamMutability::HotMutable, "Shaped search: ticks of low confidence per +1 of escalation.", ParamValue{50.0}, std::nullopt, std::nullopt},
+        {"conf_panic_upright", ParamMutability::HotMutable, "Panic latches while upright (basis y.y) is below this (on its back); -2 = never (7.23).", ParamValue{-2.0}, std::nullopt, std::nullopt},
+        {"conf_panic_suspend", ParamMutability::HotMutable, "Panic suspends the handover: conf_eff -> 1 as panic engages (x panic_eff), so inverted/hard-stuck the LPG terms and the learned layer they feed run as without it, and the search noise stops; 0 = off (7.24).", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"belly_topic", ParamMutability::ConstructionOnly, "Belly clearance in metres, unclipped (reality.proprio.belly_m), for the learned stance height. Empty = no subscription (7.28).", ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"tuck_learn_rate", ParamMutability::HotMutable, "LEARNED STANCE HEIGHT: the femur rest angle (hip2 rest, u) moves by rate * (target - belly) per tick (per metre) while upright, supported and with a fresh belly reading; it replaces hip2_tuck_target as every leg's hip2 rest. 0 = off, byte-identical (7.28).", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"tuck_learn_target_m", ParamMutability::HotMutable, "Target belly clearance (m) the learned stance height holds. Live-tunable from picrawler-dash (7.28).", ParamValue{0.065}, std::nullopt, std::nullopt},
+        {"tuck_learn_min", ParamMutability::HotMutable, "Lower bound of the learned hip2 rest (u; + = femur down) (7.28).", ParamValue{-0.1}, std::nullopt, std::nullopt},
+        {"tuck_learn_max", ParamMutability::HotMutable, "Upper bound of the learned hip2 rest (u) (7.28).", ParamValue{0.5}, std::nullopt, std::nullopt},
+        {"tuck_learn_upright", ParamMutability::HotMutable, "Learn only while upright (basis y.y, needs upright_topic) exceeds this; on a slope, wedged or inverted the belly reading is not stance height (7.28).", ParamValue{0.95}, std::nullopt, std::nullopt},
+        {"tuck_learn_planted", ParamMutability::HotMutable, "Learn only with at least this many feet touching (7.28).", ParamValue{3.0}, std::nullopt, std::nullopt},
+        {"track_topic", ParamMutability::ConstructionOnly, "Publishes [ratio] each tick: how far the joints (the servo model's position) trail the previous command, over the command's stroke, mean over legs and joints, smoothed. The adaptive period (LoadPhaseGait period_adapt_*) reads it. Empty = off (7.30).", ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"swing_learn_rate", ParamMutability::HotMutable, "LEARNED SWING LIFT (per leg): while a leg is mid-swing (sin phi > swing_learn_phase) and its foot has touched for swing_learn_debounce ticks, its swing-lift multiplier rises by this per tick; the foot touching in swing is the error the lift exists to remove. 0 = off, byte-identical (7.29).", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"swing_learn_leak", ParamMutability::HotMutable, "Per-tick pull of each leg's swing-lift multiplier back toward 1 (the configured lift) (7.29).", ParamValue{0.001}, std::nullopt, std::nullopt},
+        {"swing_learn_max", ParamMutability::HotMutable, "Upper bound of the per-leg swing-lift multiplier (7.29).", ParamValue{2.0}, std::nullopt, std::nullopt},
+        {"swing_learn_min", ParamMutability::HotMutable, "Lower bound of the per-leg swing-lift multiplier (7.29).", ParamValue{1.0}, std::nullopt, std::nullopt},
+        {"swing_learn_phase", ParamMutability::HotMutable, "sin phi above which a leg counts as mid-swing for the swing-lift learner (avoids liftoff and touchdown) (7.29).", ParamValue{0.3}, std::nullopt, std::nullopt},
+        {"swing_learn_rising", ParamMutability::HotMutable, "1 = the swing-lift learner counts contacts only while the lift is still rising (first half of swing, cos phi > 0): a foot that never leaves the floor, not a toe that lands early (sim 2026-10-24: its mid-swing contacts are early landings; the robot drags from liftoff). 0 = the whole window (7.29).", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"swing_learn_debounce", ParamMutability::HotMutable, "Consecutive touching ticks before a mid-swing contact counts (filters sensor flicker) (7.29).", ParamValue{3.0}, std::nullopt, std::nullopt},
+        {"press_learn_rate", ParamMutability::HotMutable, "LEARNED STANCE PRESS (per leg, over the gait phase): on a planted leg, P(phi) = a + b cos phi + c sin phi is added to hip2 and (x press_knee) the knee; a, b, c step by rate * deficit * (1, cos phi, sin phi) per tick, where deficit (m) = press_target_m - belly + press_lever_m * (front*pitch + left*roll) is this corner's height shortfall. It learns the overshoot a sagging servo needs without its position. Needs belly_topic and upright_topic. 0 = off, byte-identical (7.31).", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"press_learn_leak", ParamMutability::HotMutable, "Per-tick leak of the press coefficients toward 0 (7.31).", ParamValue{0.0005}, std::nullopt, std::nullopt},
+        {"press_learn_max", ParamMutability::HotMutable, "Bound on |a|, |b|, |c| of the learned press (command units) (7.31).", ParamValue{0.3}, std::nullopt, std::nullopt},
+        {"press_target_m", ParamMutability::HotMutable, "Belly clearance (m) the learned press holds. Live-tunable (7.31).", ParamValue{0.065}, std::nullopt, std::nullopt},
+        {"press_lever_m", ParamMutability::HotMutable, "Lever arm (m) turning the corner's attitude error (sin) into height (7.31).", ParamValue{0.08}, std::nullopt, std::nullopt},
+        {"press_phase", ParamMutability::HotMutable, "1 = the learned press varies over the gait phase (a + b cos phi + c sin phi); 0 = one constant per leg (a only). Two diagonal feet are a hinge their own press cannot stiffen, so the phase terms cannot stop the diagonal tip (2026-10-24 A/B) (7.31).", ParamValue{1.0}, std::nullopt, std::nullopt},
+        {"jac_topic", ParamMutability::ConstructionOnly,
+         "Per-leg lift gains from the host, [d depth/d hip2, d depth/d knee] x 4 (m of foot depth below the body per rad, "
+         "from the commanded angles and the body's kinematics; reality.proprio.feet_jac).  Empty = no subscription.",
+         ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"press_kin", ParamMutability::HotMutable,
+         "KINEMATICS-AWARE PRESS (operator 2026-10-26): 1 = the learned press is applied along the (hip2, knee) direction "
+         "that deepens the planted foot fastest (needs jac_topic), and a leg with no lift left may not grow its press; "
+         "0 = the fixed split (press_knee), byte-identical.", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"press_kin_min", ParamMutability::HotMutable,
+         "Lift gain (m of foot depth per unit u) below which a leg is out of lift: its press may only relax.",
+         ParamValue{0.015}, std::nullopt, std::nullopt},
+        {"press_hip2_range", ParamMutability::HotMutable, "rad of hip2 per unit u (the body's HIP_TARGET_RANGE).", ParamValue{1.40}, std::nullopt, std::nullopt},
+        {"press_knee_fold", ParamMutability::HotMutable, "rad of knee per unit u when u >= 0 (KNEE_RANGE_FOLD).", ParamValue{3.20}, std::nullopt, std::nullopt},
+        {"press_knee_hyperext", ParamMutability::HotMutable, "rad of knee per unit u when u < 0 (KNEE_RANGE_HYPEREXT).", ParamValue{0.85}, std::nullopt, std::nullopt},
+        {"press_knee", ParamMutability::HotMutable, "Knee share of the learned press (1 = equal to hip2, the corner integrator's split) (7.31).", ParamValue{1.0}, std::nullopt, std::nullopt},
+        {"tuck_learn_leak", ParamMutability::HotMutable, "Per-tick leak of the learned hip2 rest back toward hip2_tuck_target, so an error the femur angle cannot correct settles at rate*err/leak from it instead of winding into a bound. 0 = off (7.28b).", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"tuck_learn_tau", ParamMutability::HotMutable, "EMA (readings) on the belly clearance the learner compares with its target (7.28).", ParamValue{25.0}, std::nullopt, std::nullopt},
+        {"panic_push_orient", ParamMutability::HotMutable, "Reference the panic push to gravity: its hip2/knee drive is multiplied by (1 - k) + k * upright (basis y.y, needs upright_topic), so inverted it reaches hip2-up / knee-extend toward the ground instead of pressing the feet at the sky; 0 = off, the body-frame push (7.26).", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"selfcol_knee_max", ParamMutability::HotMutable, "SELF-COLLISION KEEP-OUT: the largest knee FOLD command (u) whose lower leg clears the chassis, at hip2 commands evenly spaced over -1..+1 (linear between); the knee command is capped against the commanded hip2. Measured with OGMA_PICRAWLER_SELFCOL_MAP=1 on the body's own FK. Empty = off (7.25).", std::nullopt, std::nullopt, std::nullopt},
+        {"reach_load_topic", ParamMutability::ConstructionOnly,
+         "STANCE REACH input: per-foot load (reality.proprio.foot_load). Empty = off (no subscription).", ParamValue{std::string("")}},
+        {"reach_rate", ParamMutability::HotMutable,
+         "STANCE REACH (Tegotae plan 7.15): while a leg's phase says stance and its foot's normalised load n = load / own "
+         "stance reference is below reach_target, its extension e += rate * (-sin phi) * (target - n); it leaks back at "
+         "reach_leak * min(1, n) * e. Applied in stance: knee += e, hip2 += e * reach_hip2 (the stance press's sign). 0 = byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"reach_target", ParamMutability::HotMutable, "Normalised stance load below which the leg reaches (1 = its usual stance load).", ParamValue{0.5}, std::nullopt, std::nullopt},
+        {"reach_leak", ParamMutability::HotMutable, "Per standing tick leak of e, scaled by the load felt.", ParamValue{0.01}, std::nullopt, std::nullopt},
+        {"reach_max", ParamMutability::HotMutable, "Upper bound on e (command units).", ParamValue{0.6}, std::nullopt, std::nullopt},
+        {"reach_leak_min", ParamMutability::HotMutable, "Floor on the load factor of the leak, so a body whose feet stay unloaded still unwinds (wind-up fix 2026-10-20).", ParamValue{0.25}, std::nullopt, std::nullopt},
+        {"reach_hip2", ParamMutability::HotMutable, "hip2 share of the reach (knee gets 1).", ParamValue{0.5}, std::nullopt, std::nullopt},
+        {"reach_ref_tau", ParamMutability::HotMutable, "Ticks of the per-foot stance-load reference EMA.", ParamValue{500.0}, std::nullopt, std::nullopt},
+        {"wshift_rate", ParamMutability::HotMutable,
+         "LEARNED WEIGHT-SHIFT PRESS (Tegotae plan 7.12). Per standing tick each leg's press amplitude a_i += rate * u - leak * a_i, "
+         "u = sum over the OTHER legs of max(0, sin phi_j) * N_j (load still on feet whose phase says swing; values[3] of the "
+         "rhythm.leg tokens). Applied while the leg stands: knee += a_i, hip2 += a_i * wshift_hip2. 0 = byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"wshift_leak", ParamMutability::HotMutable, "Per standing tick decay of a_i toward 0.", ParamValue{0.002}, std::nullopt, std::nullopt},
+        {"wshift_max", ParamMutability::HotMutable, "Upper bound on a_i (command units; the fixed stance press is 0.5).", ParamValue{1.0}, std::nullopt, std::nullopt},
+        {"wshift_hip2", ParamMutability::HotMutable, "hip2 share of the learned press (the stance press uses 0.25).", ParamValue{0.25}, std::nullopt, std::nullopt},
+        {"leg_phase_late_press", ParamMutability::HotMutable,
+         "PROBE: a fixed press over the second half of stance, y[knee] += g * w, y[hip2] += g * late_press_hip2 * w, "
+         "w = -sin 2phi on (3pi/2, 2pi) (zero at mid-stance and liftoff). + raises the corner (the level reflex's sign). "
+         "Asks whether a leg's pre-liftoff press changes its corner's dip in the following swing. 0 = byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"leg_phase_late_press_legs", ParamMutability::ConstructionOnly,
+         "PROBE: per-leg multipliers on the late-stance press (n_legs values, may be negative). Empty = 1 for every leg.",
+         ParamValue{std::vector<double>{}}},
+        {"leg_phase_late_press_hip2", ParamMutability::HotMutable,
+         "hip2 share of the late-stance press (knee gets 1).", ParamValue{1.0}, std::nullopt, std::nullopt},
+        {"leg_phase_lift_lead", ParamMutability::HotMutable,
+         "Phase lead (rad) of the leg-phase lift: lift = max(0, sin(phi + lead)). > 0 starts the lift in late stance, so a leg "
+         "held at the Tegotae fixed point (cos phi = omega / (sigma N), late stance) unloads itself and is released, as a "
+         "crank-driven foot is. 0 = byte-identical.", ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"lift_handle_topic", ParamMutability::ConstructionOnly,
+         "G4a (LiftDescent): a ProprioToken [front, rear] of multipliers on the phase-shaped swing lift, legs 0-1 and "
+         "2-3.  Feedback (may lag a tick).  Empty = no subscription, byte-identical; until a token arrives the lift is unscaled.",
+         ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"swing_target_topic", ParamMutability::ConstructionOnly,
+         "The careful stepper's socket (2026-11-07): a ProprioToken [lift_mult, reach_m] x 4 (FootholdShaper over "
+         "TerrainMemory's foothold prediction).  lift_mult scales this leg's phase-shaped swing lift; reach_m shifts its "
+         "hip1 by reach_m x swing_reach_rad_per_m in the stroke's sign, taken up in swing and held through stance.  "
+         "Empty = no subscription, byte-identical.",
+         ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"swing_reach_rad_per_m", ParamMutability::HotMutable,
+         "Hip1 radians per metre of requested reach (the toe's lever about hip1 along the body's forward, ~0.2 m x cos 45 deg -> 7).",
+         ParamValue{7.0}, std::nullopt, std::nullopt},
+        {"pose_topic", ParamMutability::ConstructionOnly,
+         "THE POSE SOCKET (2026-11-08): a ProprioToken [engage, u x (n_legs x motor_dim), leg-major]; each leg's command becomes "
+         "(1 - engage) x the gait's + engage x u just before it is published (PoseSequencer).  Feedback.  Empty = no subscription, "
+         "byte-identical.",
+         ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"stance_depth_topic", ParamMutability::ConstructionOnly,
+         "THE STANCE DEPTH HANDLE (2026-11-08): a ProprioToken [delta_m, weight] x 4 asking each PLANTED leg to stand delta_m "
+         "deeper (+ = that corner up) or shallower (-); added to the learned press's deficit for the leg (the learner agrees) and, "
+         "x stance_depth_gain, applied along the leg's kinematic lift direction (needs jac_topic).  Feedback.  Empty = no "
+         "subscription, byte-identical.",
+         ParamValue{std::string("")}, std::nullopt, std::nullopt},
+        {"stance_depth_gain", ParamMutability::HotMutable,
+         "The direct route's gain: the fraction of the requested depth change commanded through the joints at once (0 = the press "
+         "route only; 1 = the whole request, as the Jacobian converts it).",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
+        {"stance_depth_max_u", ParamMutability::HotMutable,
+         "The direct route's bound in action units per leg.",
+         ParamValue{0.3}, std::nullopt, std::nullopt},
+        {"leg_phase_lift_rear_mult", ParamMutability::HotMutable,
+         "REAR SWING LIFT, as a multiple of the front (operator 2026-10-25: the front legs step over bars, the rear "
+         "legs bind; terrain arena, 6 rad/s: swing-phase contact on 25 mm+ edges rear 57 % vs front 31 %).  Scales "
+         "the phase-shaped lift on legs 2-3 only, read every tick (a handle for G4's front/rear operating point).  "
+         "1 = off, byte-identical.",
+         ParamValue{1.0}, std::nullopt, std::nullopt},
+        {"leg_phase_lift_knee", ParamMutability::HotMutable,
+         "Phase-shaped swing lift, shank half: y[knee] += gain * max(0, sin phi). Positive = fold (the swing_tuck sign). "
+         "0 = off, byte-identical.",
+         ParamValue{0.0}, std::nullopt, std::nullopt},
         {"feet_topic", ParamMutability::ConstructionOnly,
          "4-D per-leg foot-height ProprioToken topic for Cruse stance/swing detection. The body publishes reality.proprio.feet_y every tick.",
          std::nullopt, std::nullopt, std::nullopt},
@@ -1259,6 +1647,8 @@ ParamMap MotorEPMv2::current_params() const {
     m["heading_trim_leak"] = heading_trim_leak_;
     m["c_pair_init"] = c_pair_init_;
     m["goal_bearing_topic"] = ParamValue{goal_bearing_topic_};
+    m["speed_topic"] = ParamValue{speed_topic_};
+    m["goal_bearing_rezero_hold"] = goal_bearing_rezero_hold_;
     m["couple_prec_gain"] = couple_prec_gain_;
     m["phase_joint"]      = int64_t(phase_joint_);
     m["rhythm_gains"]     = rhythm_gains_;
@@ -1285,6 +1675,7 @@ ParamMap MotorEPMv2::current_params() const {
     m["swing_hyst_frac"]    = swing_hyst_frac_;
     m["coord_fitness_mode"] = int64_t(coord_fitness_mode_);
     m["homeo_upright_gate"] = homeo_upright_gate_;
+    m["homeo_pose_hold"] = homeo_pose_hold_;
     m["homeo_leak_cycles"] = homeo_leak_cycles_;
     m["homeo_leak_progress_gate"] = homeo_leak_progress_gate_;
     m["homeo_leak_upright_only"]  = homeo_leak_upright_only_;
@@ -1300,6 +1691,64 @@ ParamMap MotorEPMv2::current_params() const {
     m["cruse_rule5_gain"]   = cruse_rule5_gain_;
     m["feet_topic"]         = feet_topic_;
     m["contact_topic"]      = contact_topic_;
+    m["leg_phase_topics"]   = leg_phase_topics_;
+    m["leg_phase_stroke"]   = leg_phase_stroke_;
+    m["leg_phase_offset"]   = leg_phase_offset_;
+    m["leg_phase_swing"]    = leg_phase_swing_;
+    m["leg_phase_lift_hip2"] = leg_phase_lift_hip2_;
+    m["leg_phase_lift_knee"] = leg_phase_lift_knee_;
+    m["leg_phase_lift_rear_mult"] = leg_phase_lift_rear_mult_;
+    m["lift_handle_topic"] = lift_handle_topic_;
+    m["swing_target_topic"] = swing_target_topic_; m["swing_reach_rad_per_m"] = swing_reach_rad_per_m_;
+    m["pose_topic"] = pose_topic_; m["stance_depth_topic"] = stance_depth_topic_; m["stance_depth_gain"] = stance_depth_gain_; m["stance_depth_max_u"] = stance_depth_max_u_;
+    m["jac_topic"] = jac_topic_; m["press_kin"] = press_kin_; m["press_kin_min"] = press_kin_min_;
+    m["press_hip2_range"] = press_hip2_range_; m["press_knee_fold"] = press_knee_fold_; m["press_knee_hyperext"] = press_knee_hyperext_;
+    m["leg_phase_lift_lead"] = leg_phase_lift_lead_;
+    m["leg_phase_late_press"] = leg_phase_late_press_;
+    m["wshift_rate"] = wshift_rate_; m["wshift_leak"] = wshift_leak_; m["wshift_max"] = wshift_max_; m["wshift_hip2"] = wshift_hip2_;
+    m["conf_gain"] = conf_gain_; m["conf_tau"] = conf_tau_; m["conf_support_lo"] = conf_support_lo_; m["conf_support_hi"] = conf_support_hi_;
+    m["conf_upright_lo"] = conf_upright_lo_; m["conf_upright_hi"] = conf_upright_hi_; m["conf_noise"] = conf_noise_;
+    m["conf_noise_shaped"] = conf_noise_shaped_; m["conf_noise_tau"] = conf_noise_tau_; m["conf_noise_knee_fold"] = conf_noise_knee_fold_;
+    m["conf_noise_esc_max"] = conf_noise_esc_max_; m["conf_noise_esc_ticks"] = conf_noise_esc_ticks_; m["conf_panic_upright"] = conf_panic_upright_; m["conf_panic_suspend"] = conf_panic_suspend_; m["selfcol_knee_max"] = selfcol_knee_max_; m["panic_push_orient"] = panic_push_orient_; m["belly_topic"] = belly_topic_; m["tuck_learn_rate"] = tuck_learn_rate_; m["tuck_learn_target_m"] = tuck_learn_target_m_;
+    m["tuck_learn_min"] = tuck_learn_min_; m["tuck_learn_max"] = tuck_learn_max_; m["tuck_learn_upright"] = tuck_learn_upright_;
+    m["tuck_learn_planted"] = tuck_learn_planted_; m["tuck_learn_tau"] = tuck_learn_tau_; m["tuck_learn_leak"] = tuck_learn_leak_; m["press_learn_rate"] = press_learn_rate_; m["press_learn_leak"] = press_learn_leak_; m["press_learn_max"] = press_learn_max_; m["press_target_m"] = press_target_m_; m["press_lever_m"] = press_lever_m_; m["press_knee"] = press_knee_; m["press_phase"] = press_phase_; m["track_topic"] = track_topic_; m["swing_learn_rate"] = swing_learn_rate_; m["swing_learn_leak"] = swing_learn_leak_;
+    m["swing_learn_max"] = swing_learn_max_; m["swing_learn_min"] = swing_learn_min_; m["swing_learn_phase"] = swing_learn_phase_;
+    m["swing_learn_debounce"] = swing_learn_debounce_; m["swing_learn_rising"] = swing_learn_rising_;
+    m["reach_load_topic"] = reach_load_topic_; m["reach_rate"] = reach_rate_; m["reach_target"] = reach_target_;
+    m["reach_leak"] = reach_leak_; m["reach_max"] = reach_max_; m["reach_leak_min"] = reach_leak_min_; m["reach_hip2"] = reach_hip2_; m["reach_ref_tau"] = reach_ref_tau_;
+    m["leg_phase_late_press_hip2"] = leg_phase_late_press_hip2_;
+    m["leg_phase_late_press_legs"] = leg_phase_late_press_legs_;
+    m["swing_gate_src"]      = swing_gate_src_;
+    m["level_gain"]          = level_gain_;
+    m["level_knee_gain"]     = level_knee_gain_;
+    m["stroke_level_gain"]   = stroke_level_gain_;
+    m["stroke_level_floor"]  = stroke_level_floor_;
+    m["stroke_swingload_gain"]  = stroke_swingload_gain_;
+    m["stroke_swingload_floor"] = stroke_swingload_floor_;
+    m["stroke_level_steer"]  = stroke_level_steer_;
+    m["stroke_level_smooth"] = stroke_level_smooth_;
+    m["stuck_topic"]         = stuck_topic_;
+    m["current_topic"]       = current_topic_;
+    m["current_gate_lo"]     = current_gate_lo_;
+    m["current_gate_hi"]     = current_gate_hi_;
+    m["stuck_gate_gain"]     = stuck_gate_gain_;
+    m["stuck_gate_src"]      = stuck_gate_src_;
+    m["stuck_gate_tau"]      = stuck_gate_tau_;
+    m["stroke_level_ref_tau"] = stroke_level_ref_tau_;
+    m["level_int_gain"]      = level_int_gain_;
+    m["level_int_max"]       = level_int_max_;
+    m["level_int_src"]       = level_int_src_;
+    m["swing_clear_m"]       = swing_clear_m_;
+    m["swing_clear_gain"]    = swing_clear_gain_;
+    m["swing_clear_max"]     = swing_clear_max_;
+    m["stride_center_gain"]  = stride_center_gain_;
+    m["stride_center_tau"]   = stride_center_tau_;
+    m["stride_center_max"]   = stride_center_max_;
+    m["lift_relative_gain"]  = lift_relative_gain_;
+    m["lift_relative_tau"]   = lift_relative_tau_;
+    m["level_int_planted_only"] = level_int_planted_only_;
+    m["level_int_zero_mean"] = level_int_zero_mean_;
+    m["kin_route"] = kin_route_;
     m["torque_topic"]       = torque_topic_;
     m["contact_instrument_only"] = contact_instrument_only_;
     m["gait_align_diag"]    = gait_align_diag_;
@@ -1464,6 +1913,8 @@ void MotorEPMv2::on_setup(Bus* bus, ParamMap const& params) {
     apply_param(params, "heading_trim_leak", [&](auto const& v){ heading_trim_leak_ = get_double(v, "heading_trim_leak"); });
     apply_param(params, "c_pair_init", [&](auto const& v){ c_pair_init_ = get_double(v, "c_pair_init"); });
     apply_param(params, "goal_bearing_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) goal_bearing_topic_ = *p; });
+    apply_param(params, "speed_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) speed_topic_ = *p; });
+    apply_param(params, "goal_bearing_rezero_hold", [&](auto const& v){ goal_bearing_rezero_hold_ = get_double(v, "goal_bearing_rezero_hold"); });
     apply_param(params, "couple_prec_gain", [&](auto const& v){ couple_prec_gain_ = get_double(v, "couple_prec_gain"); });
     apply_param(params, "phase_joint",   [&](auto const& v){ phase_joint_   = int(get_int(v, "phase_joint")); });
     apply_param(params, "rhythm_gains",   [&](auto const& v){ rhythm_gains_   = get_double_vec(v, "rhythm_gains"); });
@@ -1509,6 +1960,7 @@ void MotorEPMv2::on_setup(Bus* bus, ParamMap const& params) {
     apply_param(params, "homeo_leak_cycles", [&](auto const& v){ homeo_leak_cycles_ = get_double(v, "homeo_leak_cycles"); });
     apply_param(params, "rhythm_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) rhythm_topic_ = *p; });
     apply_param(params, "homeo_upright_gate", [&](auto const& v){ homeo_upright_gate_ = get_double(v, "homeo_upright_gate"); });
+    apply_param(params, "homeo_pose_hold", [&](auto const& v){ homeo_pose_hold_ = get_double(v, "homeo_pose_hold"); });
     apply_param(params, "height_unwind_free", [&](auto const& v){ height_unwind_free_ = get_double(v, "height_unwind_free"); });
     apply_param(params, "coord_fitness_mode", [&](auto const& v){ coord_fitness_mode_ = int(get_int(v, "coord_fitness_mode")); });
     apply_param(params, "coord_probe_ticks", [&](auto const& v){ coord_probe_ticks_ = get_int(v, "coord_probe_ticks"); });
@@ -1522,6 +1974,113 @@ void MotorEPMv2::on_setup(Bus* bus, ParamMap const& params) {
     apply_param(params, "feet_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) feet_topic_ = *p; });
     apply_param(params, "upright_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) upright_topic_ = *p; });
     apply_param(params, "contact_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) contact_topic_ = *p; });
+    apply_param(params, "leg_phase_topics", [&](auto const& v){ if (auto p = std::get_if<std::vector<std::string>>(&v)) leg_phase_topics_ = *p; });
+    apply_param(params, "leg_phase_stroke",    [&](auto const& v){ leg_phase_stroke_    = get_double(v, "leg_phase_stroke"); });
+    apply_param(params, "leg_phase_offset",    [&](auto const& v){ leg_phase_offset_    = get_double(v, "leg_phase_offset"); });
+    apply_param(params, "leg_phase_swing",     [&](auto const& v){ leg_phase_swing_     = get_double(v, "leg_phase_swing"); });
+    apply_param(params, "leg_phase_lift_hip2", [&](auto const& v){ leg_phase_lift_hip2_ = get_double(v, "leg_phase_lift_hip2"); });
+    apply_param(params, "leg_phase_lift_knee", [&](auto const& v){ leg_phase_lift_knee_ = get_double(v, "leg_phase_lift_knee"); });
+    apply_param(params, "leg_phase_lift_rear_mult", [&](auto const& v){ leg_phase_lift_rear_mult_ = get_double(v, "leg_phase_lift_rear_mult"); });
+    apply_param(params, "lift_handle_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) lift_handle_topic_ = *p; });
+    apply_param(params, "swing_target_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) swing_target_topic_ = *p; });
+    apply_param(params, "swing_reach_rad_per_m", [&](auto const& v){ swing_reach_rad_per_m_ = get_double(v, "swing_reach_rad_per_m"); });
+    apply_param(params, "pose_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) pose_topic_ = *p; });
+    apply_param(params, "stance_depth_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) stance_depth_topic_ = *p; });
+    apply_param(params, "stance_depth_gain", [&](auto const& v){ stance_depth_gain_ = get_double(v, "stance_depth_gain"); });
+    apply_param(params, "stance_depth_max_u", [&](auto const& v){ stance_depth_max_u_ = get_double(v, "stance_depth_max_u"); });
+    apply_param(params, "jac_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) jac_topic_ = *p; });
+    apply_param(params, "press_kin", [&](auto const& v){ press_kin_ = get_double(v, "press_kin"); });
+    apply_param(params, "press_kin_min", [&](auto const& v){ press_kin_min_ = get_double(v, "press_kin_min"); });
+    apply_param(params, "press_hip2_range", [&](auto const& v){ press_hip2_range_ = get_double(v, "press_hip2_range"); });
+    apply_param(params, "press_knee_fold", [&](auto const& v){ press_knee_fold_ = get_double(v, "press_knee_fold"); });
+    apply_param(params, "press_knee_hyperext", [&](auto const& v){ press_knee_hyperext_ = get_double(v, "press_knee_hyperext"); });
+    apply_param(params, "leg_phase_lift_lead", [&](auto const& v){ leg_phase_lift_lead_ = get_double(v, "leg_phase_lift_lead"); });
+    apply_param(params, "leg_phase_late_press", [&](auto const& v){ leg_phase_late_press_ = get_double(v, "leg_phase_late_press"); });
+    apply_param(params, "wshift_rate", [&](auto const& v){ wshift_rate_ = get_double(v, "wshift_rate"); });
+    apply_param(params, "reach_load_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) reach_load_topic_ = *p; });
+    apply_param(params, "conf_gain",       [&](auto const& v){ conf_gain_       = get_double(v, "conf_gain"); });
+    apply_param(params, "conf_tau",        [&](auto const& v){ conf_tau_        = get_double(v, "conf_tau"); });
+    apply_param(params, "conf_support_lo", [&](auto const& v){ conf_support_lo_ = get_double(v, "conf_support_lo"); });
+    apply_param(params, "conf_support_hi", [&](auto const& v){ conf_support_hi_ = get_double(v, "conf_support_hi"); });
+    apply_param(params, "conf_upright_lo", [&](auto const& v){ conf_upright_lo_ = get_double(v, "conf_upright_lo"); });
+    apply_param(params, "conf_upright_hi", [&](auto const& v){ conf_upright_hi_ = get_double(v, "conf_upright_hi"); });
+    apply_param(params, "conf_noise",      [&](auto const& v){ conf_noise_      = get_double(v, "conf_noise"); });
+    apply_param(params, "conf_noise_shaped",    [&](auto const& v){ conf_noise_shaped_    = get_double(v, "conf_noise_shaped"); });
+    apply_param(params, "conf_noise_tau",       [&](auto const& v){ conf_noise_tau_       = get_double(v, "conf_noise_tau"); });
+    apply_param(params, "conf_noise_knee_fold", [&](auto const& v){ conf_noise_knee_fold_ = get_double(v, "conf_noise_knee_fold"); });
+    apply_param(params, "conf_noise_esc_max",   [&](auto const& v){ conf_noise_esc_max_   = get_double(v, "conf_noise_esc_max"); });
+    apply_param(params, "conf_noise_esc_ticks", [&](auto const& v){ conf_noise_esc_ticks_ = get_double(v, "conf_noise_esc_ticks"); });
+    apply_param(params, "conf_panic_upright",   [&](auto const& v){ conf_panic_upright_   = get_double(v, "conf_panic_upright"); });
+    apply_param(params, "conf_panic_suspend",   [&](auto const& v){ conf_panic_suspend_   = get_double(v, "conf_panic_suspend"); });
+    apply_param(params, "selfcol_knee_max",     [&](auto const& v){ selfcol_knee_max_     = get_double_vec(v, "selfcol_knee_max"); });
+    apply_param(params, "panic_push_orient",    [&](auto const& v){ panic_push_orient_    = get_double(v, "panic_push_orient"); });
+    apply_param(params, "belly_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) belly_topic_ = *p; });
+    apply_param(params, "track_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) track_topic_ = *p; });
+    apply_param(params, "tuck_learn_rate",      [&](auto const& v){ tuck_learn_rate_      = get_double(v, "tuck_learn_rate"); });
+    apply_param(params, "tuck_learn_target_m",  [&](auto const& v){ tuck_learn_target_m_  = get_double(v, "tuck_learn_target_m"); });
+    apply_param(params, "tuck_learn_min",       [&](auto const& v){ tuck_learn_min_       = get_double(v, "tuck_learn_min"); });
+    apply_param(params, "tuck_learn_max",       [&](auto const& v){ tuck_learn_max_       = get_double(v, "tuck_learn_max"); });
+    apply_param(params, "tuck_learn_upright",   [&](auto const& v){ tuck_learn_upright_   = get_double(v, "tuck_learn_upright"); });
+    apply_param(params, "tuck_learn_planted",   [&](auto const& v){ tuck_learn_planted_   = get_double(v, "tuck_learn_planted"); });
+    apply_param(params, "tuck_learn_tau",       [&](auto const& v){ tuck_learn_tau_       = get_double(v, "tuck_learn_tau"); });
+    apply_param(params, "tuck_learn_leak",      [&](auto const& v){ tuck_learn_leak_      = get_double(v, "tuck_learn_leak"); });
+    apply_param(params, "press_learn_rate", [&](auto const& v){ press_learn_rate_ = get_double(v, "press_learn_rate"); });
+    apply_param(params, "press_learn_leak", [&](auto const& v){ press_learn_leak_ = get_double(v, "press_learn_leak"); });
+    apply_param(params, "press_learn_max", [&](auto const& v){ press_learn_max_ = get_double(v, "press_learn_max"); });
+    apply_param(params, "press_target_m", [&](auto const& v){ press_target_m_ = get_double(v, "press_target_m"); });
+    apply_param(params, "press_lever_m", [&](auto const& v){ press_lever_m_ = get_double(v, "press_lever_m"); });
+    apply_param(params, "press_knee", [&](auto const& v){ press_knee_ = get_double(v, "press_knee"); });
+    apply_param(params, "press_phase", [&](auto const& v){ press_phase_ = get_double(v, "press_phase"); });
+    apply_param(params, "swing_learn_rate", [&](auto const& v){ swing_learn_rate_ = get_double(v, "swing_learn_rate"); });
+    apply_param(params, "swing_learn_leak", [&](auto const& v){ swing_learn_leak_ = get_double(v, "swing_learn_leak"); });
+    apply_param(params, "swing_learn_max", [&](auto const& v){ swing_learn_max_ = get_double(v, "swing_learn_max"); });
+    apply_param(params, "swing_learn_min", [&](auto const& v){ swing_learn_min_ = get_double(v, "swing_learn_min"); });
+    apply_param(params, "swing_learn_phase", [&](auto const& v){ swing_learn_phase_ = get_double(v, "swing_learn_phase"); });
+    apply_param(params, "swing_learn_debounce", [&](auto const& v){ swing_learn_debounce_ = get_double(v, "swing_learn_debounce"); });
+    apply_param(params, "swing_learn_rising", [&](auto const& v){ swing_learn_rising_ = get_double(v, "swing_learn_rising"); });
+    apply_param(params, "reach_rate",    [&](auto const& v){ reach_rate_    = get_double(v, "reach_rate"); });
+    apply_param(params, "reach_target",  [&](auto const& v){ reach_target_  = get_double(v, "reach_target"); });
+    apply_param(params, "reach_leak",    [&](auto const& v){ reach_leak_    = get_double(v, "reach_leak"); });
+    apply_param(params, "reach_max",     [&](auto const& v){ reach_max_     = get_double(v, "reach_max"); });
+    apply_param(params, "reach_leak_min", [&](auto const& v){ reach_leak_min_ = get_double(v, "reach_leak_min"); });
+    apply_param(params, "reach_hip2",    [&](auto const& v){ reach_hip2_    = get_double(v, "reach_hip2"); });
+    apply_param(params, "reach_ref_tau", [&](auto const& v){ reach_ref_tau_ = std::max(1.0, get_double(v, "reach_ref_tau")); });
+    apply_param(params, "wshift_leak", [&](auto const& v){ wshift_leak_ = get_double(v, "wshift_leak"); });
+    apply_param(params, "wshift_max",  [&](auto const& v){ wshift_max_  = get_double(v, "wshift_max"); });
+    apply_param(params, "wshift_hip2", [&](auto const& v){ wshift_hip2_ = get_double(v, "wshift_hip2"); });
+    apply_param(params, "leg_phase_late_press_hip2", [&](auto const& v){ leg_phase_late_press_hip2_ = get_double(v, "leg_phase_late_press_hip2"); });
+    apply_param(params, "leg_phase_late_press_legs", [&](auto const& v){ if (auto p = std::get_if<std::vector<double>>(&v)) leg_phase_late_press_legs_ = *p; });
+    apply_param(params, "swing_gate_src",      [&](auto const& v){ swing_gate_src_      = get_double(v, "swing_gate_src"); });
+    apply_param(params, "level_gain",          [&](auto const& v){ level_gain_          = get_double(v, "level_gain"); });
+    apply_param(params, "level_knee_gain",     [&](auto const& v){ level_knee_gain_     = get_double(v, "level_knee_gain"); });
+    apply_param(params, "stroke_level_gain",   [&](auto const& v){ stroke_level_gain_   = get_double(v, "stroke_level_gain"); });
+    apply_param(params, "stroke_level_floor",  [&](auto const& v){ stroke_level_floor_  = get_double(v, "stroke_level_floor"); });
+    apply_param(params, "stroke_swingload_gain",  [&](auto const& v){ stroke_swingload_gain_  = get_double(v, "stroke_swingload_gain"); });
+    apply_param(params, "stroke_swingload_floor", [&](auto const& v){ stroke_swingload_floor_ = get_double(v, "stroke_swingload_floor"); });
+    apply_param(params, "stroke_level_steer",  [&](auto const& v){ stroke_level_steer_  = get_double(v, "stroke_level_steer"); });
+    apply_param(params, "stroke_level_smooth", [&](auto const& v){ stroke_level_smooth_ = get_double(v, "stroke_level_smooth"); });
+    apply_param(params, "stuck_topic",         [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) stuck_topic_ = *p; });
+    apply_param(params, "current_topic",       [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) current_topic_ = *p; });
+    apply_param(params, "current_gate_lo",     [&](auto const& v){ current_gate_lo_     = get_double(v, "current_gate_lo"); });
+    apply_param(params, "current_gate_hi",     [&](auto const& v){ current_gate_hi_     = get_double(v, "current_gate_hi"); });
+    apply_param(params, "stuck_gate_gain",     [&](auto const& v){ stuck_gate_gain_     = get_double(v, "stuck_gate_gain"); });
+    apply_param(params, "stuck_gate_src",      [&](auto const& v){ stuck_gate_src_      = get_double(v, "stuck_gate_src"); });
+    apply_param(params, "stuck_gate_tau",      [&](auto const& v){ stuck_gate_tau_      = get_double(v, "stuck_gate_tau"); });
+    apply_param(params, "stroke_level_ref_tau", [&](auto const& v){ stroke_level_ref_tau_ = get_double(v, "stroke_level_ref_tau"); });
+    apply_param(params, "level_int_gain",      [&](auto const& v){ level_int_gain_      = get_double(v, "level_int_gain"); });
+    apply_param(params, "level_int_max",       [&](auto const& v){ level_int_max_       = get_double(v, "level_int_max"); });
+    apply_param(params, "level_int_src",       [&](auto const& v){ level_int_src_       = get_double(v, "level_int_src"); });
+    apply_param(params, "swing_clear_m",       [&](auto const& v){ swing_clear_m_       = get_double(v, "swing_clear_m"); });
+    apply_param(params, "swing_clear_gain",    [&](auto const& v){ swing_clear_gain_    = get_double(v, "swing_clear_gain"); });
+    apply_param(params, "swing_clear_max",     [&](auto const& v){ swing_clear_max_     = get_double(v, "swing_clear_max"); });
+    apply_param(params, "stride_center_gain",  [&](auto const& v){ stride_center_gain_  = get_double(v, "stride_center_gain"); });
+    apply_param(params, "stride_center_tau",   [&](auto const& v){ stride_center_tau_   = std::max(1.0, get_double(v, "stride_center_tau")); });
+    apply_param(params, "stride_center_max",   [&](auto const& v){ stride_center_max_   = get_double(v, "stride_center_max"); });
+    apply_param(params, "lift_relative_gain",  [&](auto const& v){ lift_relative_gain_  = get_double(v, "lift_relative_gain"); });
+    apply_param(params, "lift_relative_tau",   [&](auto const& v){ lift_relative_tau_   = std::max(1.0, get_double(v, "lift_relative_tau")); });
+    apply_param(params, "level_int_planted_only", [&](auto const& v){ level_int_planted_only_ = get_double(v, "level_int_planted_only"); });
+    apply_param(params, "level_int_zero_mean", [&](auto const& v){ level_int_zero_mean_ = get_double(v, "level_int_zero_mean"); });
+    apply_param(params, "kin_route", [&](auto const& v){ kin_route_ = get_double(v, "kin_route"); });
     apply_param(params, "torque_topic", [&](auto const& v){ if (auto p = std::get_if<std::string>(&v)) torque_topic_ = *p; });
     apply_param(params, "contact_instrument_only", [&](auto const& v){ contact_instrument_only_ = get_double(v, "contact_instrument_only"); });
     apply_param(params, "gait_align_diag", [&](auto const& v){ gait_align_diag_ = get_double(v, "gait_align_diag"); });
@@ -1692,6 +2251,11 @@ void MotorEPMv2::on_setup(Bus* bus, ParamMap const& params) {
             lateral_topic_, SubscriptionKind::Direct,
             [this](std::string_view /*topic*/, MessagePtr p){ handle_lateral(p); }));
     }
+    if (!belly_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(
+            belly_topic_, SubscriptionKind::Direct,
+            [this](std::string_view, MessagePtr p){ handle_belly(p); }));
+    }
     if (!upright_topic_.empty()) {
         sub_ids_.push_back(bus_->subscribe(
             upright_topic_, SubscriptionKind::Direct,
@@ -1706,6 +2270,40 @@ void MotorEPMv2::on_setup(Bus* bus, ParamMap const& params) {
         sub_ids_.push_back(bus_->subscribe(
             contact_topic_, SubscriptionKind::Direct,
             [this](std::string_view /*topic*/, MessagePtr p){ handle_contact(p); }));
+    }
+    if (!reach_load_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(
+            reach_load_topic_, SubscriptionKind::Direct,
+            [this](std::string_view /*topic*/, MessagePtr p){
+                if (!input_allowed(p->producer_id)) return;
+                auto pt = std::dynamic_pointer_cast<const ProprioToken>(p);
+                if (!pt) return;
+                if (int(reach_load_.size()) != n_legs_) reach_load_.assign(size_t(n_legs_), 0.0f);
+                const int k = std::min<int>(int(pt->values.size()), n_legs_);
+                for (int i = 0; i < k; ++i) reach_load_[size_t(i)] = std::max(0.0f, pt->values[i]);
+                reach_seen_ = true;
+            }));
+    }
+    if (!stuck_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(
+            stuck_topic_, SubscriptionKind::Direct,
+            [this](std::string_view /*topic*/, MessagePtr p){ handle_stuck(p); }));
+    }
+    if (!current_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(
+            current_topic_, SubscriptionKind::Direct,
+            [this](std::string_view /*topic*/, MessagePtr p){ handle_current(p); }));
+    }
+    if (!leg_phase_topics_.empty()) {
+        if (int(leg_phase_topics_.size()) != n_legs_)
+            throw std::invalid_argument("MotorEPMv2: leg_phase_topics length must equal n_legs");
+        ext_cos_.assign(size_t(n_legs_), 1.0f); ext_sin_.assign(size_t(n_legs_), 0.0f);
+        ext_swing_.assign(size_t(n_legs_), 0.0f); ext_load_.assign(size_t(n_legs_), 0.0f);
+        ext_seen_.assign(size_t(n_legs_), 0);
+        for (int leg = 0; leg < n_legs_; ++leg)
+            sub_ids_.push_back(bus_->subscribe(
+                leg_phase_topics_[size_t(leg)], SubscriptionKind::Direct,
+                [this, leg](std::string_view /*topic*/, MessagePtr p){ handle_leg_phase(leg, p); }));
     }
     if (!torque_topic_.empty()) {
         sub_ids_.push_back(bus_->subscribe(
@@ -1742,6 +2340,67 @@ void MotorEPMv2::on_setup(Bus* bus, ParamMap const& params) {
         sub_ids_.push_back(bus_->subscribe(
             objective_topics_[leg], SubscriptionKind::Feedback,
             [this, leg](std::string_view /*topic*/, MessagePtr p){ handle_objective(leg, p); }));
+    }
+    // Per-leg lift gains for the kinematics-aware press: Direct, empty = no subscription → byte-identical.
+    if (!jac_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(
+            jac_topic_, SubscriptionKind::Direct,
+            [this](std::string_view /*topic*/, MessagePtr p){
+                if (!input_allowed(p->producer_id)) return;
+                auto pt = std::dynamic_pointer_cast<const ProprioToken>(p);
+                if (!pt || pt->values.size() < 8) return;
+                jac_.assign(pt->values.data(), pt->values.data() + 8); jac_seen_ = true;
+            }));
+    }
+    // G4a lift handle (LiftDescent): Feedback, empty = no subscription → byte-identical.
+    if (!lift_handle_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(
+            lift_handle_topic_, SubscriptionKind::Feedback,
+            [this](std::string_view /*topic*/, MessagePtr p){
+                if (!input_allowed(p->producer_id)) return;
+                auto pt = std::dynamic_pointer_cast<const ProprioToken>(p);
+                if (!pt || pt->values.size() < 2) return;
+                lift_handle_front_ = pt->values[0]; lift_handle_rear_ = pt->values[1]; lift_handle_seen_ = true;
+            }));
+    }
+    // The careful stepper's socket: Feedback, empty = no subscription -> byte-identical.
+    if (!swing_target_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(
+            swing_target_topic_, SubscriptionKind::Feedback,
+            [this](std::string_view /*topic*/, MessagePtr p){
+                if (!input_allowed(p->producer_id)) return;
+                auto pt = std::dynamic_pointer_cast<const ProprioToken>(p);
+                if (!pt || pt->values.size() < 2 * n_legs_) return;
+                if (int(swing_lift_mult_.size()) != n_legs_) { swing_lift_mult_.assign(size_t(n_legs_), 1.0f); swing_reach_m_.assign(size_t(n_legs_), 0.0f); swing_reach_held_.assign(size_t(n_legs_), 0.0f); }
+                for (int i = 0; i < n_legs_; ++i) { swing_lift_mult_[size_t(i)] = pt->values[2 * i]; swing_reach_m_[size_t(i)] = pt->values[2 * i + 1]; }
+                swing_target_seen_ = true;
+            }));
+    }
+    // The pose socket (2026-11-08): Feedback, empty = no subscription -> byte-identical.
+    if (!pose_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(
+            pose_topic_, SubscriptionKind::Feedback,
+            [this](std::string_view /*topic*/, MessagePtr p){
+                if (!input_allowed(p->producer_id)) return;
+                auto pt = std::dynamic_pointer_cast<const ProprioToken>(p);
+                if (!pt || pt->values.size() < 1 + n_legs_ * motor_dim_) return;
+                pose_engage_ = std::clamp(pt->values[0], 0.0f, 1.0f);
+                pose_u_.assign(pt->values.data() + 1, pt->values.data() + 1 + n_legs_ * motor_dim_);
+                pose_seen_ = true;
+            }));
+    }
+    // The stance depth handle (2026-11-08): Feedback, empty = no subscription -> byte-identical.
+    if (!stance_depth_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(
+            stance_depth_topic_, SubscriptionKind::Feedback,
+            [this](std::string_view /*topic*/, MessagePtr p){
+                if (!input_allowed(p->producer_id)) return;
+                auto pt = std::dynamic_pointer_cast<const ProprioToken>(p);
+                if (!pt || pt->values.size() < 2 * n_legs_) return;
+                if (int(stance_depth_m_.size()) != n_legs_) { stance_depth_m_.assign(size_t(n_legs_), 0.0f); stance_depth_w_.assign(size_t(n_legs_), 0.0f); stance_depth_u_.assign(size_t(n_legs_), 0.0f); }
+                for (int i = 0; i < n_legs_; ++i) { stance_depth_m_[size_t(i)] = pt->values[2 * i]; stance_depth_w_[size_t(i)] = std::max(0.0f, pt->values[2 * i + 1]); }
+                stance_depth_seen_ = true;
+            }));
     }
     // PLAN-objective socket (PART III lever b) — the planner's band-gated posture
     // prediction, same Feedback semantics.  Empty list = no subscription → byte-identical.
@@ -1783,6 +2442,10 @@ void MotorEPMv2::on_setup(Bus* bus, ParamMap const& params) {
         sub_ids_.push_back(bus_->subscribe(goal_bearing_topic_, SubscriptionKind::Direct,
             [this](std::string_view, MessagePtr p){ handle_goal_bearing(p); }));
     }
+    if (!speed_topic_.empty()) {
+        sub_ids_.push_back(bus_->subscribe(speed_topic_, SubscriptionKind::Direct,
+            [this](std::string_view, MessagePtr p){ handle_speed(p); }));
+    }
     if (!cpg_phase_topic_.empty())
         sub_ids_.push_back(bus_->subscribe(
             cpg_phase_topic_, SubscriptionKind::Direct,
@@ -1821,6 +2484,11 @@ void MotorEPMv2::handle_event(std::string_view topic, MessagePtr payload) {
         ticks_since_reset_   = 0;
         reset_hit_this_tick_ = true;
         heading_bearing_ = 0.0f;   // respawn = new bearing origin (dead-reckoning restart)
+        for (auto& o : level_off_) o = 0.0f;   // respawn = the terrain-written rest pose is void
+        for (auto& o : reach_e_) o = 0.0f;     // respawn = the stance reach starts unextended (its wind-up, 2026-10-20)
+        for (auto& o : sc_off_) o = 0.0f;
+        for (auto& o : lift_scale_) o = 1.0f;
+        for (auto& o : sc_ema_) o = 0.0f;
         // respawn = fresh stall clock (don't count the post-reset settle as "stuck")
         stuck_ticks_ = 0; stuck_boost_ = 0.0f; fwd_progress_ema_ = 0.0f;
         // respawn = fresh commit clock + cold flow EMAs (levers C/D)
@@ -1913,12 +2581,31 @@ void MotorEPMv2::handle_upright(MessagePtr payload) {
     have_upright_ = true;
 }
 
+// Belly clearance in metres, unclipped (reality.proprio.belly_m: the value both hosts feed ground_clearance()
+// before normalising).  The robot publishes it only on a valid ToF read, so the tick of the last one is kept.
+void MotorEPMv2::handle_belly(MessagePtr payload) {
+    if (!input_allowed(payload->producer_id)) return;
+    auto pt = std::dynamic_pointer_cast<const ProprioToken>(payload);
+    if (!pt || pt->values.size() < 1) return;
+    belly_m_ = pt->values[0];
+    const float a = 1.0f / float(std::max(1.0, tuck_learn_tau_));
+    belly_ema_ = belly_seen_ ? belly_ema_ + a * (belly_m_ - belly_ema_) : belly_m_;
+    belly_seen_ = true;
+    belly_tick_ = tuck_tick_;
+}
+
 void MotorEPMv2::handle_tilt(MessagePtr payload) {
     if (!input_allowed(payload->producer_id)) return;
     auto pt = std::dynamic_pointer_cast<const ProprioToken>(payload);
     if (!pt || pt->values.size() < 4) return;
     tilt_pitch_ = pt->values[0];   // sin(pitch) — signed fore-aft tilt
     tilt_roll_  = pt->values[2];   // sin(roll)  — signed left-right tilt
+    tilt_seen_  = true;
+    if (stroke_level_ref_tau_ > 0.0) {
+        const float a = 1.0f / float(stroke_level_ref_tau_);
+        tilt_p_ref_ += a * (tilt_pitch_ - tilt_p_ref_);
+        tilt_r_ref_ += a * (tilt_roll_  - tilt_r_ref_);
+    }
     // The cos components were RECEIVED and DISCARDED, which left this module unable to
     // distinguish upright from inverted at all — sin(180°) == sin(0°) == 0.  Their product
     // is ~basis.y.y: +1 upright, 0 on its side, −1 on its back.  Accelerometer-derived, so
@@ -1960,6 +2647,18 @@ void MotorEPMv2::handle_goal_bearing(MessagePtr payload) {
     gb_y_ = pt->values[1];
     gb_seen_ = true;
     ++gb_msgs_;
+    // The loop owns the heading now; the hold re-anchors to the body's current heading so a
+    // later silence holds THIS heading, not the spawn's.  Off by default (see the param).
+    if (goal_bearing_rezero_hold_ > 0.0) heading_bearing_ = 0.0f;
+}
+
+void MotorEPMv2::handle_speed(MessagePtr payload) {
+    if (!input_allowed(payload->producer_id)) return;
+    auto pt = std::dynamic_pointer_cast<const ProprioToken>(payload);
+    if (!pt || pt->values.size() < 1) return;
+    speed_cmd_  = std::clamp(pt->values[0], -1.0f, 1.0f);
+    speed_seen_ = true;
+    ++speed_msgs_;
 }
 
 void MotorEPMv2::handle_nav(MessagePtr payload) {
@@ -2093,6 +2792,43 @@ void MotorEPMv2::handle_feet(MessagePtr payload) {
 // from foot HEIGHT relative to that foot's own moving average, which measured 40.3 %
 // "swinging" while the feet were genuinely down 99.3 % of the time.  Every consumer of
 // in_swing_ (stance_lift, all the Cruse rules) was gating on that error.
+// CURRENT GATE input: the servo-branch current (A).  A ProprioToken on both sides.
+void MotorEPMv2::handle_current(MessagePtr payload) {
+    if (!input_allowed(payload->producer_id)) return;
+    auto pt = std::dynamic_pointer_cast<const ProprioToken>(payload);
+    if (!pt || pt->values.size() < 1) return;
+    current_a_ = std::max(0.0f, pt->values[0]);
+    if (!current_seen_) current_ema_ = current_a_;
+    current_ema_ += 0.2f * (current_a_ - current_ema_);     // ~5 ticks
+    current_seen_ = true;
+}
+
+// STALL GATE input: StuckSense's score.
+void MotorEPMv2::handle_stuck(MessagePtr payload) {
+    if (!input_allowed(payload->producer_id)) return;
+    auto pt = std::dynamic_pointer_cast<const ProprioToken>(payload);
+    if (!pt || pt->values.size() < 1) return;
+    stuck_score_ = std::clamp(pt->values[0], 0.0f, 1.0f);
+    const float src = (stuck_gate_src_ > 0.5)
+                    ? std::clamp(pt->values.size() > 4 ? pt->values[4] : pt->values[1], 0.0f, 1.0f)
+                    : stuck_score_;
+    if (stuck_gate_tau_ > 0.0) stuck_gate_in_ += (1.0f / float(stuck_gate_tau_)) * (src - stuck_gate_in_);
+    else                       stuck_gate_in_  = src;
+    stuck_seen_  = true;
+}
+
+// LEG-PHASE SOCKET: one token per leg from the module that owns the load-held phase.
+void MotorEPMv2::handle_leg_phase(int leg, MessagePtr payload) {
+    if (!input_allowed(payload->producer_id)) return;
+    auto pt = std::dynamic_pointer_cast<const ProprioToken>(payload);
+    if (!pt || pt->values.size() < 3 || leg < 0 || leg >= int(ext_seen_.size())) return;
+    ext_cos_[size_t(leg)]   = pt->values[0];
+    ext_sin_[size_t(leg)]   = pt->values[1];
+    ext_swing_[size_t(leg)] = pt->values[2];
+    ext_load_[size_t(leg)]  = pt->values.size() > 3 ? pt->values[3] : 0.0f;
+    ext_seen_[size_t(leg)]  = 1;
+}
+
 void MotorEPMv2::handle_contact(MessagePtr payload) {
     if (!input_allowed(payload->producer_id)) return;
     auto pt = std::dynamic_pointer_cast<const ProprioToken>(payload);
@@ -2715,6 +3451,31 @@ void MotorEPMv2::update_cruse_state() {
     // `contact_instrument_only` splits the subscription from the gate: the diagnostic
     // needs ground truth on the bus while the control path keeps the incumbent detector
     // (wiring contact as the gate is separately refuted — that consumer wanted phase).
+    // LEG-PHASE path (leg_phase_swing): the stance/swing state IS the external phase's
+    // half-cycle.  The phase is held in stance by the leg's own load, so this gate is
+    // contact-referenced without an EMA, a deadband or a self-reference; and because it is
+    // a phase, a consumer that "wanted phase, not contact" (the refutation on the raw flag)
+    // gets exactly that.
+    if (leg_phase_swing_ > 0.0 && ext_all_seen()) {
+        if (int(in_swing_.size()) != n_legs_) {
+            in_swing_.assign(n_legs_, 0);
+            ticks_since_plant_.assign(n_legs_, 1000);
+        }
+        int n_sw = 0;
+        for (int i = 0; i < n_legs_; ++i) {
+            const bool sw = ext_swing_[size_t(i)] > 0.5f;
+            if (in_swing_[i] && !sw) ticks_since_plant_[i] = 0;   // touchdown (by the phase)
+            else ticks_since_plant_[i] += 1;
+            in_swing_[i] = sw ? 1 : 0;
+            if (sw) ++n_sw;
+        }
+        ++ext_swing_ticks_;
+        swing_frac_ema_ = (1.0f - kSwingFracAlpha) * swing_frac_ema_
+                        + kSwingFracAlpha * (float(n_sw) / float(std::max(1, n_legs_)));
+        cruse_bias_mean_ = cruse_bias_n_ ? (cruse_bias_acc_ / float(cruse_bias_n_)) : 0.0f;
+        cruse_bias_acc_ = 0.0f; cruse_bias_n_ = 0;
+        return;
+    }
     if (have_contact_ && contact_instrument_only_ <= 0.0 && int(foot_contact_.size()) == n_legs_) {
         if (int(in_swing_.size()) != n_legs_) {
             in_swing_.assign(n_legs_, 0);
@@ -2804,6 +3565,23 @@ void MotorEPMv2::update_cruse_state() {
     cruse_bias_mean_ = cruse_bias_n_ ? (cruse_bias_acc_ / float(cruse_bias_n_)) : 0.0f;
     cruse_bias_acc_ = 0.0f;
     cruse_bias_n_   = 0;
+}
+
+// Kinematics-aware press (press_kin): the lift gain of leg `leg`'s (hip2, knee) command in metres of foot depth per
+// unit u, from the host's per-radian gains (jac_topic) and the action-to-angle ranges; the knee's range depends on
+// which side of rest its command is (fold >= 0, hyperextend < 0).  Returns the gain's norm; d2, d3 its unit direction.
+float MotorEPMv2::press_lift_dir(int leg, float u_knee, float& d2, float& d3) const {
+    d2 = 1.0f; d3 = 0.0f;
+    if (!jac_seen_ || leg < 0 || 2 * leg + 1 >= int(jac_.size())) return 0.0f;
+    const float g2 = jac_[size_t(2 * leg)]     * float(press_hip2_range_);
+    const float g3 = jac_[size_t(2 * leg + 1)] * float(u_knee >= 0.0f ? press_knee_fold_ : press_knee_hyperext_);
+    const float nrm = std::sqrt(g2 * g2 + g3 * g3);
+    if (nrm > 1e-6f) { d2 = g2 / nrm; d3 = g3 / nrm; }
+    return nrm;
+}
+float MotorEPMv2::press_lift_gain(int leg, float u_knee) const {
+    float d2, d3;
+    return press_lift_dir(leg, u_knee, d2, d3);
 }
 
 void MotorEPMv2::on_param_change(std::string_view key, ParamValue const& value) {
@@ -2906,6 +3684,7 @@ void MotorEPMv2::on_param_change(std::string_view key, ParamValue const& value) 
     else if (key == "homeo_leak_progress_gate") homeo_leak_progress_gate_ = get_double(value, "homeo_leak_progress_gate");
     else if (key == "homeo_leak_cycles") homeo_leak_cycles_ = get_double(value, "homeo_leak_cycles");
     else if (key == "homeo_upright_gate") homeo_upright_gate_ = get_double(value, "homeo_upright_gate");
+    else if (key == "homeo_pose_hold") homeo_pose_hold_ = get_double(value, "homeo_pose_hold");
     else if (key == "height_unwind_free") height_unwind_free_ = get_double(value, "height_unwind_free");
     else if (key == "coord_fitness_mode") coord_fitness_mode_ = int(get_int(value, "coord_fitness_mode"));
     else if (key == "coord_probe_ticks") coord_probe_ticks_ = get_int(value, "coord_probe_ticks");
@@ -2954,6 +3733,100 @@ void MotorEPMv2::on_param_change(std::string_view key, ParamValue const& value) 
     else if (key == "height_windup_guard") height_windup_guard_ = get_double(value, "height_windup_guard");
     else if (key == "height_lift_knee") height_lift_knee_ = get_double(value, "height_lift_knee");
     else if (key == "stance_lift_hip2") stance_lift_hip2_ = get_double(value, "stance_lift_hip2");
+    else if (key == "leg_phase_stroke")    leg_phase_stroke_    = get_double(value, "leg_phase_stroke");
+    else if (key == "leg_phase_offset")    leg_phase_offset_    = get_double(value, "leg_phase_offset");
+    else if (key == "leg_phase_swing")     leg_phase_swing_     = get_double(value, "leg_phase_swing");
+    else if (key == "leg_phase_lift_hip2") leg_phase_lift_hip2_ = get_double(value, "leg_phase_lift_hip2");
+    else if (key == "leg_phase_lift_knee") leg_phase_lift_knee_ = get_double(value, "leg_phase_lift_knee");
+    else if (key == "leg_phase_lift_rear_mult") leg_phase_lift_rear_mult_ = get_double(value, "leg_phase_lift_rear_mult");
+    else if (key == "press_kin") press_kin_ = get_double(value, "press_kin");
+    else if (key == "press_kin_min") press_kin_min_ = get_double(value, "press_kin_min");
+    else if (key == "press_hip2_range") press_hip2_range_ = get_double(value, "press_hip2_range");
+    else if (key == "press_knee_fold") press_knee_fold_ = get_double(value, "press_knee_fold");
+    else if (key == "press_knee_hyperext") press_knee_hyperext_ = get_double(value, "press_knee_hyperext");
+    else if (key == "leg_phase_lift_lead") leg_phase_lift_lead_ = get_double(value, "leg_phase_lift_lead");
+    else if (key == "leg_phase_late_press") leg_phase_late_press_ = get_double(value, "leg_phase_late_press");
+    else if (key == "wshift_rate") wshift_rate_ = get_double(value, "wshift_rate");
+    else if (key == "reach_rate")    reach_rate_    = get_double(value, "reach_rate");
+    else if (key == "conf_gain")       conf_gain_       = get_double(value, "conf_gain");
+    else if (key == "conf_tau")        conf_tau_        = get_double(value, "conf_tau");
+    else if (key == "conf_support_lo") conf_support_lo_ = get_double(value, "conf_support_lo");
+    else if (key == "conf_support_hi") conf_support_hi_ = get_double(value, "conf_support_hi");
+    else if (key == "conf_upright_lo") conf_upright_lo_ = get_double(value, "conf_upright_lo");
+    else if (key == "conf_upright_hi") conf_upright_hi_ = get_double(value, "conf_upright_hi");
+    else if (key == "conf_noise")      conf_noise_      = get_double(value, "conf_noise");
+    else if (key == "conf_noise_shaped")    conf_noise_shaped_    = get_double(value, "conf_noise_shaped");
+    else if (key == "conf_noise_tau")       conf_noise_tau_       = get_double(value, "conf_noise_tau");
+    else if (key == "conf_noise_knee_fold") conf_noise_knee_fold_ = get_double(value, "conf_noise_knee_fold");
+    else if (key == "conf_noise_esc_max")   conf_noise_esc_max_   = get_double(value, "conf_noise_esc_max");
+    else if (key == "conf_noise_esc_ticks") conf_noise_esc_ticks_ = get_double(value, "conf_noise_esc_ticks");
+    else if (key == "conf_panic_upright")   conf_panic_upright_   = get_double(value, "conf_panic_upright");
+    else if (key == "conf_panic_suspend")   conf_panic_suspend_   = get_double(value, "conf_panic_suspend");
+    else if (key == "selfcol_knee_max")     selfcol_knee_max_     = get_double_vec(value, "selfcol_knee_max");
+    else if (key == "panic_push_orient")    panic_push_orient_    = get_double(value, "panic_push_orient");
+    else if (key == "tuck_learn_rate")      tuck_learn_rate_      = get_double(value, "tuck_learn_rate");
+    else if (key == "tuck_learn_target_m")  tuck_learn_target_m_  = get_double(value, "tuck_learn_target_m");
+    else if (key == "tuck_learn_min")       tuck_learn_min_       = get_double(value, "tuck_learn_min");
+    else if (key == "tuck_learn_max")       tuck_learn_max_       = get_double(value, "tuck_learn_max");
+    else if (key == "tuck_learn_upright")   tuck_learn_upright_   = get_double(value, "tuck_learn_upright");
+    else if (key == "tuck_learn_planted")   tuck_learn_planted_   = get_double(value, "tuck_learn_planted");
+    else if (key == "tuck_learn_tau")       tuck_learn_tau_       = get_double(value, "tuck_learn_tau");
+    else if (key == "tuck_learn_leak")      tuck_learn_leak_      = get_double(value, "tuck_learn_leak");
+    else if (key == "press_learn_rate") press_learn_rate_ = get_double(value, "press_learn_rate");
+    else if (key == "press_learn_leak") press_learn_leak_ = get_double(value, "press_learn_leak");
+    else if (key == "press_learn_max") press_learn_max_ = get_double(value, "press_learn_max");
+    else if (key == "press_target_m") press_target_m_ = get_double(value, "press_target_m");
+    else if (key == "stance_depth_gain") stance_depth_gain_ = get_double(value, "stance_depth_gain");
+    else if (key == "stance_depth_max_u") stance_depth_max_u_ = get_double(value, "stance_depth_max_u");
+    else if (key == "press_lever_m") press_lever_m_ = get_double(value, "press_lever_m");
+    else if (key == "press_knee") press_knee_ = get_double(value, "press_knee");
+    else if (key == "press_phase") press_phase_ = get_double(value, "press_phase");
+    else if (key == "swing_learn_rate") swing_learn_rate_ = get_double(value, "swing_learn_rate");
+    else if (key == "swing_learn_leak") swing_learn_leak_ = get_double(value, "swing_learn_leak");
+    else if (key == "swing_learn_max") swing_learn_max_ = get_double(value, "swing_learn_max");
+    else if (key == "swing_learn_min") swing_learn_min_ = get_double(value, "swing_learn_min");
+    else if (key == "swing_learn_phase") swing_learn_phase_ = get_double(value, "swing_learn_phase");
+    else if (key == "swing_learn_debounce") swing_learn_debounce_ = get_double(value, "swing_learn_debounce");
+    else if (key == "swing_learn_rising") swing_learn_rising_ = get_double(value, "swing_learn_rising");
+    else if (key == "reach_target")  reach_target_  = get_double(value, "reach_target");
+    else if (key == "reach_leak")    reach_leak_    = get_double(value, "reach_leak");
+    else if (key == "reach_max")     reach_max_     = get_double(value, "reach_max");
+    else if (key == "reach_leak_min") reach_leak_min_ = get_double(value, "reach_leak_min");
+    else if (key == "reach_hip2")    reach_hip2_    = get_double(value, "reach_hip2");
+    else if (key == "reach_ref_tau") reach_ref_tau_ = std::max(1.0, get_double(value, "reach_ref_tau"));
+    else if (key == "wshift_leak") wshift_leak_ = get_double(value, "wshift_leak");
+    else if (key == "wshift_max")  wshift_max_  = get_double(value, "wshift_max");
+    else if (key == "wshift_hip2") wshift_hip2_ = get_double(value, "wshift_hip2");
+    else if (key == "leg_phase_late_press_hip2") leg_phase_late_press_hip2_ = get_double(value, "leg_phase_late_press_hip2");
+    else if (key == "swing_gate_src")      swing_gate_src_      = get_double(value, "swing_gate_src");
+    else if (key == "level_gain")          level_gain_          = get_double(value, "level_gain");
+    else if (key == "level_knee_gain")     level_knee_gain_     = get_double(value, "level_knee_gain");
+    else if (key == "stroke_level_gain")   stroke_level_gain_   = get_double(value, "stroke_level_gain");
+    else if (key == "stroke_level_floor")  stroke_level_floor_  = get_double(value, "stroke_level_floor");
+    else if (key == "stroke_swingload_gain")  stroke_swingload_gain_  = get_double(value, "stroke_swingload_gain");
+    else if (key == "stroke_swingload_floor") stroke_swingload_floor_ = get_double(value, "stroke_swingload_floor");
+    else if (key == "stroke_level_steer")  stroke_level_steer_  = get_double(value, "stroke_level_steer");
+    else if (key == "stroke_level_smooth") stroke_level_smooth_ = get_double(value, "stroke_level_smooth");
+    else if (key == "stuck_gate_gain")     stuck_gate_gain_     = get_double(value, "stuck_gate_gain");
+    else if (key == "current_gate_lo")     current_gate_lo_     = get_double(value, "current_gate_lo");
+    else if (key == "stuck_gate_src")      stuck_gate_src_      = get_double(value, "stuck_gate_src");
+    else if (key == "stuck_gate_tau")      stuck_gate_tau_      = get_double(value, "stuck_gate_tau");
+    else if (key == "current_gate_hi")     current_gate_hi_     = get_double(value, "current_gate_hi");
+    else if (key == "stroke_level_ref_tau") stroke_level_ref_tau_ = get_double(value, "stroke_level_ref_tau");
+    else if (key == "level_int_gain")      level_int_gain_      = get_double(value, "level_int_gain");
+    else if (key == "level_int_max")       level_int_max_       = get_double(value, "level_int_max");
+    else if (key == "level_int_src")       level_int_src_       = get_double(value, "level_int_src");
+    else if (key == "swing_clear_m")       swing_clear_m_       = get_double(value, "swing_clear_m");
+    else if (key == "swing_clear_gain")    swing_clear_gain_    = get_double(value, "swing_clear_gain");
+    else if (key == "swing_clear_max")     swing_clear_max_     = get_double(value, "swing_clear_max");
+    else if (key == "stride_center_gain")  stride_center_gain_  = get_double(value, "stride_center_gain");
+    else if (key == "stride_center_tau")   stride_center_tau_   = std::max(1.0, get_double(value, "stride_center_tau"));
+    else if (key == "stride_center_max")   stride_center_max_   = get_double(value, "stride_center_max");
+    else if (key == "lift_relative_gain")  lift_relative_gain_  = get_double(value, "lift_relative_gain");
+    else if (key == "lift_relative_tau")   lift_relative_tau_   = std::max(1.0, get_double(value, "lift_relative_tau"));
+    else if (key == "level_int_planted_only") level_int_planted_only_ = get_double(value, "level_int_planted_only");
+    else if (key == "level_int_zero_mean") level_int_zero_mean_ = get_double(value, "level_int_zero_mean");
+    else if (key == "kin_route") kin_route_ = get_double(value, "kin_route");
     else if (key == "support_select_gain") support_select_gain_ = get_double(value, "support_select_gain");
     else if (key == "panic_on") panic_on_ = get_double(value, "panic_on");
     else if (key == "panic_off") panic_off_ = get_double(value, "panic_off");
@@ -3432,8 +4305,12 @@ void MotorEPMv2::tick(uint64_t tick_id) {
     // below panic_off it resumes.  panic_ ramps smoothly so the transition isn't a
     // jerk.  pe ∈ [0,1] is the effective override applied to the gait knobs below.
     if (panic_strength_ > 0.0) {
-        if (!panic_latched_ && distress_ > float(panic_on_))  panic_latched_ = true;
-        else if (panic_latched_ && distress_ < float(panic_off_)) panic_latched_ = false;
+        // INVERSION PANIC (conf_panic_upright; Tegotae plan 7.23): on its back is unambiguous, so it does not wait
+        // for the stall accumulator.  Below the threshold panic latches; it releases only when the body is
+        // upright again AND distress has fallen.  Default -2 = never (the original latch, byte-identical).
+        const bool inverted_now = conf_panic_upright_ > -1.5 && upright_ < float(conf_panic_upright_);
+        if (!panic_latched_ && (distress_ > float(panic_on_) || inverted_now))  panic_latched_ = true;
+        else if (panic_latched_ && distress_ < float(panic_off_) && !inverted_now) panic_latched_ = false;
     } else {
         panic_latched_ = false;
     }
@@ -3619,8 +4496,15 @@ void MotorEPMv2::tick(uint64_t tick_id) {
                     // returning, which is the "movements are exaggerated" symptom.  Freeze
                     // the integrator; the measurement EMA above keeps tracking so it is
                     // current the moment the body is upright again.
+                    // POSE HOLD (homeo_pose_hold, 2026-11-18): while a planner owns the legs through the pose
+                    // socket the gait's oscillation is not the body's motion, so this regulator would wind
+                    // to its ceiling against a target it cannot reach.  Its authority to learn is the gait's
+                    // own share of the command; at full engage the gain is held where it stood.
+                    const bool pose_hold = homeo_pose_hold_ > 0.0 && pose_seen_ && pose_engage_ > 0.0f;
+                    const float own = pose_hold ? (1.0f - pose_engage_) : 1.0f;
                     if (!homeo_gated) {
-                        L.amp_gain += float(amp_homeo_gain_) * (float(amp_target_) - L.amp_ema);
+                        if (pose_hold) L.amp_gain += float(amp_homeo_gain_) * own * (float(amp_target_) - L.amp_ema);
+                        else           L.amp_gain += float(amp_homeo_gain_) * (float(amp_target_) - L.amp_ema);
                     }
                     // Forget toward kAmpGainMin, i.e. MINIMUM AUTHORITY.  Unity (1.0) was
                     // tried first as the "semantically neutral" value for a gain and it cost
@@ -3631,7 +4515,8 @@ void MotorEPMv2::tick(uint64_t tick_id) {
                     // right target is the least-intervention end of the range, where the leak
                     // AGREES with the homeostat in normal operation and only bites after an
                     // excursion.  Applied even when gated so a wound value always decays.
-                    L.amp_gain -= leak_amp_ * (L.amp_gain - kAmpGainMin);
+                    if (pose_hold) L.amp_gain -= leak_amp_ * own * (L.amp_gain - kAmpGainMin);
+                    else           L.amp_gain -= leak_amp_ * (L.amp_gain - kAmpGainMin);
                     L.amp_gain = std::clamp(L.amp_gain, kAmpGainMin, kAmpGainMax);
                 }
             }
@@ -4165,6 +5050,71 @@ void MotorEPMv2::tick(uint64_t tick_id) {
 
     // Cruse stance/swing bookkeeping (once per tick, before the per-leg output).
     if (cruse_gain_ != 0.0 || cruse_rule5_gain_ != 0.0 || stance_lift_gain_ != 0.0) update_cruse_state();
+    // CONFIDENCE HANDOVER (conf_gain; Tegotae plan 7.22).  How well the load-held gait's own assumptions hold:
+    // SUPPORT = the share of legs whose phase says stance that actually touch the ground (smoothed), times UPRIGHT
+    // (+1 on its feet, -1 on its back, from the IMU tilt).  Walking: ~1.  Inverted or high-centred: low.  The LPG
+    // terms (phase stroke, swing lift, stance press, stance reach) are scaled by conf_eff_ = 1 - gain * (1 - conf),
+    // so as the gait's predictions fail its authority passes to what stays: the learned layer, the posture spring,
+    // panic, and (conf_noise) undirected search.  conf_gain 0 => conf_eff_ = 1 exactly, byte-identical.
+    // LEARNED STANCE HEIGHT (tuck_learn_rate; Tegotae plan 7.28).  The femur's rest angle was a constant
+    // (hip2_tuck_target), and the right constant differs between the sim (0.0) and the robot (0.3): the same
+    // command splays the real legs.  The error the stance angle minimises is belly clearance against a target,
+    // so it is integrated from that, on the belly ToF: femur down (+) when the belly is low.  Gated by the state
+    // the reading needs (upright, supported, fresh) and bounded; the target is fixed by the operator, never
+    // adapted (the 2026-10-02 homeostat's ratchet).  One angle for all four legs: height, not levelling.
+    ++tuck_tick_;
+    if (tuck_learn_rate_ > 0.0 && motor_dim_ >= 2) {
+        if (!tuck_init_) {
+            tuck_learned_ = hip2_tuck_target_ > -90.0 ? float(hip2_tuck_target_) : 0.0f;
+            tuck_init_ = true;
+        }
+        int planted = 0;
+        if (have_contact_)
+            for (float c : foot_contact_) if (c > 0.5f) ++planted;
+        const bool learn = belly_seen_ && (tuck_tick_ - belly_tick_) <= 10 && have_upright_
+                           && upright_ > float(tuck_learn_upright_) && planted >= int(tuck_learn_planted_);
+        if (learn) {
+            tuck_learned_ += float(tuck_learn_rate_) * (float(tuck_learn_target_m_) - belly_ema_);
+            tuck_learn_ticks_ += 1.0;
+        }
+        // LEAK (tuck_learn_leak; plan 7.28b).  As a pure integrator the angle ran into a bound whenever the femur
+        // could not close the belly error (sim: -0.1 on half the flat seeds, 0.5 over 100k ticks; on the robot the
+        // low bound is the splayed stance).  The leak anchors it to the configured angle.  0 = off, byte-identical.
+        if (tuck_learn_leak_ > 0.0) {
+            const float anchor = hip2_tuck_target_ > -90.0 ? float(hip2_tuck_target_) : 0.0f;
+            tuck_learned_ += float(tuck_learn_leak_) * (anchor - tuck_learned_);
+        }
+        tuck_learned_ = std::clamp(tuck_learned_, float(tuck_learn_min_), float(tuck_learn_max_));
+        tuck_ticks_ += 1.0;
+        for (auto& Lg : legs_)
+            if (Lg.rest_captured && int(Lg.rest_pos.size()) >= 2) Lg.rest_pos[1] = tuck_learned_;
+    }
+    if (conf_gain_ > 0.0 && ext_all_seen() && have_contact_ && int(foot_contact_.size()) == n_legs_) {
+        int n_st = 0, n_sup = 0;
+        for (int j = 0; j < n_legs_; ++j)
+            if (ext_sin_[size_t(j)] < -0.2f) { ++n_st; if (foot_contact_[size_t(j)] > 0.5f) ++n_sup; }
+        if (n_st > 0) {
+            const float sup = float(n_sup) / float(n_st);
+            conf_support_ema_ += (1.0f / float(std::max(1.0, conf_tau_))) * (sup - conf_support_ema_);
+        }
+        auto ramp = [](float v, double lo, double hi) {
+            return hi > lo ? std::clamp((v - float(lo)) / float(hi - lo), 0.0f, 1.0f) : (v >= float(hi) ? 1.0f : 0.0f);
+        };
+        const float c = ramp(conf_support_ema_, conf_support_lo_, conf_support_hi_) * ramp(upright_, conf_upright_lo_, conf_upright_hi_);
+        float withdraw = float(std::min(1.0, conf_gain_)) * (1.0f - c);
+        // PANIC-SUSPENDED HANDOVER (conf_panic_suspend; Tegotae plan 7.24).  Without the handover the learned layer,
+        // amplified x4 in panic, winds up on the LPG terms still writing into an inverted body until it drives the
+        // joints stop to stop (hip1 clipped 64 % of ticks): that is the thrash that rights the robot.  Withdrawing
+        // those terms starved it (hip1 clipped 8 %).  So the handover yields to panic: upright-but-stalled keeps it,
+        // inverted or hard-stuck runs the old path.  0 = off, byte-identical.
+        if (conf_panic_suspend_ > 0.0)
+            withdraw *= 1.0f - float(std::min(1.0, conf_panic_suspend_)) * std::clamp(panic_ * float(panic_strength_), 0.0f, 1.0f);
+        conf_eff_ = 1.0f - withdraw;
+        conf_eff_ema_ += 0.01 * (double(conf_eff_) - conf_eff_ema_);
+        conf_low_ticks_ = conf_eff_ < 0.5f ? conf_low_ticks_ + 1 : 0;
+    } else {
+        conf_eff_ = 1.0f;
+    }
     // Stroke-to-step lock: advance each leg's touchdown-referenced step clock.  Must run
     // BEFORE the per-leg output loop (the stroke reads L.step_phase) and AFTER the contact
     // /torque handlers have landed this tick's sensor values.  Skipped entirely at the
@@ -5380,14 +6330,291 @@ void MotorEPMv2::tick(uint64_t tick_id) {
                     ++sr_release_ticks_;
                 }
             }
-            y[m - 1] += press * float(stance_lift_gain_);
+            y[m - 1] += press * float(stance_lift_gain_) * conf_eff_;
             // Same sign to hip2 — see stance_lift_hip2.  On a PLANTED foot hip2+ presses
             // down and levers the chassis up; it is the other half of the same raise.
             if (stance_lift_hip2_ != 0.0)
-                y[1] += press * float(stance_lift_hip2_) * float(stance_lift_gain_);
+                y[1] += press * float(stance_lift_hip2_) * float(stance_lift_gain_) * conf_eff_;
         } else if (stance_release_frac_ > 0.0 && leg < int(sr_was_stance_.size())
                    && int(in_swing_.size()) == n_legs_ && in_swing_[leg]) {
             sr_was_stance_[leg] = false;             // swing: arm the next bout's reset
+        }
+        // LEARNED WEIGHT-SHIFT PRESS (wshift_rate; Tegotae plan 7.12).  The error: a foot whose phase
+        // says swing still carries weight (the load-held phase's own sensor, values[3]), so its lift
+        // drops the body's corner instead of raising the foot.  The legs that can clear it are the
+        // OTHER legs, by pressing while they stand.  Each leg learns its own press amplitude a_i: while
+        // it stands, a_i rises with the swing-weighted load still on the other feet and leaks back
+        // when they are clear; the press is applied as the stance press is (knee +a, hip2 +a*wshift_hip2).
+        // It replaces a designer's constant (stance_lift_gain) with an amplitude each leg earns
+        // from the error.  wshift_rate 0 = byte-identical.
+        if (!warmup && wshift_rate_ > 0.0 && m >= 3 && ext_all_seen()) {
+            if (int(wshift_a_.size()) != n_legs_) wshift_a_.assign(size_t(n_legs_), 0.0f);
+            if (ext_sin_[size_t(leg)] < 0.0f) {                       // this leg stands
+                float u = 0.0f;
+                for (int j = 0; j < n_legs_; ++j)
+                    if (j != leg) u += std::max(0.0f, ext_sin_[size_t(j)]) * ext_load_[size_t(j)];
+                float& a = wshift_a_[size_t(leg)];
+                a += float(wshift_rate_) * u - float(wshift_leak_) * a;
+                a = std::clamp(a, 0.0f, float(wshift_max_));
+                y[m - 1] += a;
+                y[1]     += a * float(wshift_hip2_);
+                if (leg == 0) wshift_u_ema_ += 0.01 * (double(u) - wshift_u_ema_);
+            }
+        }
+        // STANCE REACH (reach_rate; Tegotae plan 7.15).  The Tegotae error applied to leg LENGTH: my phase
+        // says stance and my foot feels no ground.  The foot's load is normalised by its own running
+        // stance reference (as the robot's FSR path is), n = load / ref, ~1 in an ordinary stance; shares
+        // cannot be used, because they sum to 1 even when the belly carries the body.  While the leg stands
+        // with n below reach_target, its extension e grows; when the foot bears weight again it leaks back.
+        // e is applied while the leg stands, same sign as the stance press (knee +e, hip2 +e*reach_hip2:
+        // the foot goes down / the corner goes up).  On flat ground e stays near 0.  reach_rate 0 = byte-identical.
+        if (!warmup && reach_rate_ > 0.0 && m >= 3 && reach_seen_ && ext_all_seen()
+            && int(reach_load_.size()) == n_legs_) {
+            if (int(reach_e_.size()) != n_legs_) { reach_e_.assign(size_t(n_legs_), 0.0f); reach_ref_.assign(size_t(n_legs_), 0.0f); reach_n_.assign(size_t(n_legs_), 1.0f); }
+            const float ld = reach_load_[size_t(leg)];
+            float& ref = reach_ref_[size_t(leg)];
+            if (ld > 0.0f && (ref <= 0.0f || ld > 0.3f * ref)) {        // the foot's own stance reference
+                if (ref <= 0.0f) ref = ld;
+                else ref += (1.0f / float(reach_ref_tau_)) * (ld - ref);
+            }
+            const float n = ref > 1e-6f ? ld / ref : 0.0f;
+            reach_n_[size_t(leg)] = n;
+            float& e = reach_e_[size_t(leg)];
+            const float st_w = std::max(0.0f, -ext_sin_[size_t(leg)]);  // 0 at touchdown/liftoff, 1 mid-stance
+            if (st_w > 0.0f) {
+                // KINEMATIC ROUTE (kin_route; see the header): the reach lengthens the leg along its own lift
+                // direction, and does not grow while the leg cannot lift its corner (as the press's learning).
+                const bool kr = kin_route_ > 0.0 && press_kin_ > 0.0 && jac_seen_;
+                float d2 = 1.0f, d3 = 0.0f, cap = 1.0f;
+                if (kr) cap = press_lift_dir(leg, y[m - 1], d2, d3);
+                const bool grow = !kr || cap >= float(press_kin_min_);
+                e += (grow ? float(reach_rate_) * st_w * std::max(0.0f, float(reach_target_) - n) : 0.0f)
+                   - float(reach_leak_) * std::max(float(reach_leak_min_), std::min(1.0f, n)) * e;   // floor: a body whose loads stay low still unwinds
+                e = std::clamp(e, 0.0f, float(reach_max_));
+                const float a = e * std::min(1.0f, 3.0f * st_w) * conf_eff_;   // ramps in over early stance
+                if (kr) { y[1] += a * d2; y[m - 1] += a * d3; }
+                else {
+                    y[m - 1] += a;
+                    y[1]     += a * float(reach_hip2_);
+                }
+            }
+        }
+        // LEG-PHASE LIFT (leg_phase_lift_*): a swing lift shaped by the external phase,
+        // max(0, sin phi) -- zero at liftoff and touchdown, peak mid-swing.  The existing lift
+        // is the withdrawal of the stance press plus the contact-gated swing tuck, both of
+        // which switch at an edge; this one is smooth and cannot act on a loaded leg, because
+        // a loaded leg's phase is held in stance (sin < 0).
+        if (!warmup && (leg_phase_lift_hip2_ != 0.0 || leg_phase_lift_knee_ != 0.0) && m >= 3
+            && leg < int(ext_seen_.size()) && ext_seen_[size_t(leg)]) {
+            // leg_phase_lift_lead (rad): the lift curve sin(phi + lead).  A positive lead starts
+            // the lift in LATE STANCE, so a leg held at the Tegotae rule's stance fixed point
+            // begins to unload itself, as a crank-driven foot does (Owaki's Oscillex: the crank's
+            // foot path rises before liftoff).  0 = max(0, sin phi), byte-identical.
+            const float s_lift = leg_phase_lift_lead_ == 0.0 ? ext_sin_[size_t(leg)]
+                : ext_sin_[size_t(leg)] * float(std::cos(leg_phase_lift_lead_)) + ext_cos_[size_t(leg)] * float(std::sin(leg_phase_lift_lead_));
+            const float lift = std::max(0.0f, s_lift) * conf_eff_;
+            // SWING CLEARANCE (swing_clear_*; see the header): the commanded-FK clearance of
+            // this swing foot above the planted plane scales its lift toward the target.
+            float lscale = 1.0f;
+            if (swing_clear_m_ > 0.0 && swing_clear_gain_ > 0.0 && int(foot_y_.size()) == n_legs_
+                && int(in_swing_.size()) == n_legs_) {
+                if (int(lift_scale_.size()) != n_legs_) { lift_scale_.assign(size_t(n_legs_), 1.0f); clear_ema_.assign(size_t(n_legs_), 0.0f); }
+                if (!warmup && ext_sin_[size_t(leg)] > 0.7f) {
+                    const float c = planted_depth_mean() - (-foot_y_[size_t(leg)]);   // m above the planted plane
+                    clear_ema_[size_t(leg)] += 0.05f * (c - clear_ema_[size_t(leg)]);
+                    lift_scale_[size_t(leg)] = std::clamp(lift_scale_[size_t(leg)] + float(swing_clear_gain_) * (float(swing_clear_m_) - c),
+                                                          1.0f, float(swing_clear_max_));
+                }
+                lscale = lift_scale_[size_t(leg)];
+            }
+            // LEARNED SWING LIFT (swing_learn_rate; Tegotae plan 7.29).  The error a swing lift exists to remove is
+            // the swinging foot touching the floor, and the foot sensor reports it (sim: physics touch; robot: FSR >=
+            // ~4 g).  Per leg, because the corners differ (robot 2026-10-24: 33-69 % of swing samples touching).
+            // Mid-swing only (sin phi above swing_learn_phase: not liftoff, not touchdown), debounced against flicker;
+            // the multiplier leaks back to the configured lift.  0 = off, byte-identical.
+            if (swing_learn_rate_ > 0.0) {
+                if (int(swing_mult_.size()) != n_legs_) { swing_mult_.assign(size_t(n_legs_), 1.0f); swing_touch_run_.assign(size_t(n_legs_), 0); }
+                float& sm = swing_mult_[size_t(leg)];
+                const bool touching = have_contact_ && int(foot_contact_.size()) == n_legs_ && foot_contact_[size_t(leg)] > 0.5f;
+                int& run = swing_touch_run_[size_t(leg)];
+                if (ext_sin_[size_t(leg)] > float(swing_learn_phase_)
+                    && (swing_learn_rising_ <= 0.0 || ext_cos_[size_t(leg)] > 0.0f)) {
+                    run = touching ? run + 1 : 0;
+                    swing_mid_n_ += 1.0;
+                    if (run >= int(swing_learn_debounce_)) { sm += float(swing_learn_rate_); swing_touch_n_ += 1.0; }
+                } else {
+                    run = 0;
+                }
+                sm += float(swing_learn_leak_) * (1.0f - sm);
+                sm = std::clamp(sm, float(swing_learn_min_), float(swing_learn_max_));
+                lscale *= sm;
+            }
+            if (leg >= 2 && leg_phase_lift_rear_mult_ != 1.0) lscale *= float(leg_phase_lift_rear_mult_);   // rear legs
+            if (lift_handle_seen_) lscale *= (leg < 2 ? lift_handle_front_ : lift_handle_rear_);           // G4a handle
+            if (swing_target_seen_ && leg < int(swing_lift_mult_.size())) lscale *= std::max(0.0f, swing_lift_mult_[size_t(leg)]);   // the careful stepper's per-leg lift
+            y[1]     += float(leg_phase_lift_hip2_) * lift * lscale;
+            y[m - 1] += float(leg_phase_lift_knee_) * lift * lscale;
+            ext_lift_acc_ += double(lift); ++ext_lift_n_;
+        }
+        // LATE-STANCE PRESS PROBE (leg_phase_late_press; Tegotae plan 7.8).  A FIXED press on every
+        // leg over the second half of its stance, w = max(0, -sin 2phi) on phi in (3pi/2, 2pi): zero at
+        // mid-stance and at liftoff, peak at 7pi/4.  The probe asks whether the press a leg gives
+        // before liftoff changes how far its corner sinks in the swing that follows -- the actuation
+        // a learned per-leg corner press would need.  Same sign as the level reflex (+ raises the
+        // corner).  0 = byte-identical.
+        if (!warmup && leg_phase_late_press_ != 0.0 && m >= 3
+            && leg < int(ext_seen_.size()) && ext_seen_[size_t(leg)]
+            && ext_sin_[size_t(leg)] < 0.0f && ext_cos_[size_t(leg)] > 0.0f) {
+            const float w = -2.0f * ext_sin_[size_t(leg)] * ext_cos_[size_t(leg)];   // -sin 2phi
+            const float lm = (int(leg_phase_late_press_legs_.size()) == n_legs_)
+                           ? float(leg_phase_late_press_legs_[size_t(leg)]) : 1.0f;     // per-leg multiplier
+            y[1]     += float(leg_phase_late_press_) * lm * float(leg_phase_late_press_hip2_) * w;
+            y[m - 1] += float(leg_phase_late_press_) * lm * w;
+        }
+        // LEVEL REFLEX on planted legs (level_gain; see the header note).  front = FL,FR
+        // (0,1); left = FL,RL (0,2) -- the same corner map balance_gain used, with the
+        // gate that term lacked.
+        if (!warmup && (level_gain_ != 0.0 || level_knee_gain_ != 0.0) && m >= 2 && tilt_seen_
+            && int(in_swing_.size()) == n_legs_ && !in_swing_[leg]) {
+            const float front = (leg == 0 || leg == 1) ? 1.0f : -1.0f;
+            const float left  = (leg == 0 || leg == 2) ? 1.0f : -1.0f;
+            const float e = front * tilt_pitch_ + left * tilt_roll_;
+            y[1]     += float(level_gain_) * e;
+            y[m - 1] += float(level_knee_gain_) * e;
+            level_acc_ += double(std::fabs(e)); ++level_ticks_;
+        }
+        // PER-LEG REST-LENGTH INTEGRATOR (level_int_gain; see the header note).
+        if (level_int_gain_ > 0.0 && m >= 2 && tilt_seen_ && int(in_swing_.size()) == n_legs_) {
+            if (int(level_off_.size()) != n_legs_) level_off_.assign(size_t(n_legs_), 0.0f);
+            if (!warmup && !in_swing_[leg] && upright_ >= 0.5f) {
+                float e;
+                if (level_int_src_ > 0.5 && int(foot_y_.size()) == n_legs_) {
+                    e = planted_depth_mean() - (-foot_y_[size_t(leg)]);   // metres: shallower = low corner
+                } else {
+                    const float front = (leg == 0 || leg == 1) ? 1.0f : -1.0f;
+                    const float left  = (leg == 0 || leg == 2) ? 1.0f : -1.0f;
+                    e = front * tilt_pitch_ + left * tilt_roll_;
+                }
+                if (int(corner_err_.size()) != n_legs_) corner_err_.assign(size_t(n_legs_), 0.0f);
+                corner_err_[size_t(leg)] = e;
+                level_off_[size_t(leg)] = std::clamp(level_off_[size_t(leg)] + float(level_int_gain_) * e,
+                                                     -float(level_int_max_), float(level_int_max_));
+                if (level_int_zero_mean_ > 0.0) {   // the leveler owns attitude, not height (see the header note)
+                    float mu = 0.0f;
+                    for (float o : level_off_) mu += o;
+                    mu /= float(n_legs_);
+                    for (float& o : level_off_) o = std::clamp(o - mu, -float(level_int_max_), float(level_int_max_));
+                }
+            }
+            if (level_int_planted_only_ <= 0.0 || !in_swing_[leg]) {
+                const float off = level_off_[size_t(leg)];
+                if (kin_route_ > 0.0 && press_kin_ > 0.0 && jac_seen_) {   // KINEMATIC ROUTE (see the header)
+                    float d2, d3;
+                    press_lift_dir(leg, y[m - 1], d2, d3);
+                    // Raising the corner goes along the leg's lift direction (2x: the old form put the offset on both
+                    // joints, a vector of length sqrt 2 x off; keep the same reach, |a| = sqrt(2) |off|); lowering it
+                    // relaxes the femur only, as the press does.
+                    if (off > 0.0f) { const float a = 1.41421356f * off; y[1] += a * d2; y[m - 1] += a * d3; }
+                    else            { y[1] += off; }
+                } else {
+                    y[1]     += off;
+                    y[m - 1] += off;
+                }
+            }
+        }
+        // LEARNED STANCE PRESS (press_learn_rate; Tegotae plan 7.31).  Operator, 2026-10-24: the push from the planted
+        // legs is what should be learned to hold the chassis up and let the others swing.  The servos report no
+        // position, so the press learns its OVERSHOOT from the result: this corner's height shortfall, the belly ToF
+        // (centre) plus the IMU attitude times a lever arm (the corner integrator's validated sign: + = corner low, +
+        // press raises it).  A smooth function of the leg's own phase (no bins), so it can press harder exactly when
+        // its diagonal partner is in the air (robot: ~4 deg toward one swinging diagonal).  Planted, upright and with a
+        // fresh belly reading only; leaky, bounded.  0 = off, byte-identical.
+        if (press_learn_rate_ > 0.0 && m >= 2 && leg < int(ext_seen_.size()) && ext_seen_[size_t(leg)]) {
+            if (int(press_a_.size()) != n_legs_) {
+                press_a_.assign(size_t(n_legs_), 0.0f); press_b_.assign(size_t(n_legs_), 0.0f);
+                press_c_.assign(size_t(n_legs_), 0.0f); press_def_.assign(size_t(n_legs_), 0.0f);
+            }
+            const float cph = ext_cos_[size_t(leg)], sph = ext_sin_[size_t(leg)];
+            const bool planted = have_contact_ && int(foot_contact_.size()) == n_legs_
+                                 && foot_contact_[size_t(leg)] > 0.5f && sph < 0.0f;
+            float& pa = press_a_[size_t(leg)]; float& pb = press_b_[size_t(leg)]; float& pc = press_c_[size_t(leg)];
+            if (!warmup && planted && belly_seen_ && (tuck_tick_ - belly_tick_) <= 10 && have_upright_ && upright_ > 0.9f
+                && tilt_seen_) {
+                const float front = (leg == 0 || leg == 1) ? 1.0f : -1.0f;
+                const float left  = (leg == 0 || leg == 2) ? 1.0f : -1.0f;
+                float def = float(press_target_m_) - belly_m_ + float(press_lever_m_) * (front * tilt_pitch_ + left * tilt_roll_);
+                if (stance_depth_seen_ && leg < int(stance_depth_m_.size())) def += stance_depth_w_[size_t(leg)] * stance_depth_m_[size_t(leg)];   // the handle: this corner's requested offset
+                press_def_[size_t(leg)] += 0.05f * (def - press_def_[size_t(leg)]);
+                float k = float(press_learn_rate_) * def;
+                // KINEMATICS-AWARE: a leg whose press direction can no longer lift its corner (lift gain below
+                // press_kin_min) may only relax its press, never grow it — growing it would fold the leg further.
+                if (press_kin_ > 0.0 && jac_seen_ && k > 0.0f && press_lift_gain(leg, y[m - 1]) < float(press_kin_min_)) k = 0.0f;
+                pa += k;
+                if (press_phase_ > 0.0) { pb += k * cph; pc += k * sph; }
+            }
+            const float lk = float(press_learn_leak_), mx = float(press_learn_max_);
+            pa = std::clamp(pa - lk * pa, -mx, mx); pb = std::clamp(pb - lk * pb, -mx, mx); pc = std::clamp(pc - lk * pc, -mx, mx);
+            if (planted) {
+                const float P = pa + pb * cph + pc * sph;
+                if (press_kin_ > 0.0 && jac_seen_) {
+                    // KINEMATICS-AWARE PRESS (operator 2026-10-26): push along the (hip2, knee) direction that deepens
+                    // this foot fastest, from the host's lift gains (d depth / d angle) and the action-to-angle ranges.
+                    // A leg folded under the body has a NEGATIVE knee gain, so the press extends its knee instead of
+                    // folding it further (robot run 2026-10-26: the equal hip2+knee press lifted nothing in 36 % of
+                    // the tucked rear-right leg's planted frames).
+                    // Only a LIFTING press (P > 0) follows the lift direction; a relaxing one (P < 0, the body above its
+                    // target) goes through the femur alone, as press_knee 0 — pulling down along the lift direction
+                    // drives the knees too and rocked the body in the sim (2026-10-26, 1 seed of 4: 2 falls).
+                    float d2 = 0.0f, d3 = 0.0f;
+                    const float cap = press_lift_dir(leg, y[m - 1], d2, d3);
+                    if (int(press_cap_.size()) != n_legs_) press_cap_.assign(size_t(n_legs_), 0.0f);
+                    press_cap_[size_t(leg)] = cap;
+                    if (P > 0.0f) { y[1] += P * d2; y[m - 1] += P * d3; }
+                    else          { y[1] += P; }
+                } else {
+                    y[1]     += P;
+                    y[m - 1] += float(press_knee_) * P;
+                }
+            }
+        }
+        // THE STANCE DEPTH HANDLE's direct route (2026-11-08; see the header): on a planted leg, the requested depth change
+        // x gain, converted to action units by the leg's lift gain and applied along its lift direction.  Bounded.
+        if (stance_depth_gain_ > 0.0 && stance_depth_seen_ && m >= 2 && leg < int(stance_depth_m_.size())) {
+            const bool planted = have_contact_ && int(foot_contact_.size()) == n_legs_ && foot_contact_[size_t(leg)] > 0.5f;
+            float u = 0.0f;
+            if (planted && stance_depth_w_[size_t(leg)] > 0.0f) {
+                float d2 = 1.0f, d3 = 0.0f;
+                const float cap = press_lift_dir(leg, y[m - 1], d2, d3);
+                if (cap > 1e-4f) {
+                    u = std::clamp(float(stance_depth_gain_) * stance_depth_w_[size_t(leg)] * stance_depth_m_[size_t(leg)] / cap,
+                                   -float(stance_depth_max_u_), float(stance_depth_max_u_));
+                    y[1] += u * d2; y[m - 1] += u * d3;
+                }
+            }
+            stance_depth_u_[size_t(leg)] = u;
+        }
+        // STRIDE-CENTRE HOMEOSTAT (stride_center_gain; see the header note).
+        if (stride_center_gain_ > 0.0 && m >= 1 && n >= 1) {
+            if (int(sc_ema_.size()) != n_legs_) { sc_ema_.assign(size_t(n_legs_), 0.0f); sc_off_.assign(size_t(n_legs_), 0.0f); }
+            if (!warmup) {
+                const float a = 1.0f / float(stride_center_tau_);
+                sc_ema_[size_t(leg)] += a * (L.x[0] - sc_ema_[size_t(leg)]);
+                sc_off_[size_t(leg)] = std::clamp(sc_off_[size_t(leg)] - float(stride_center_gain_) * sc_ema_[size_t(leg)],
+                                                  -float(stride_center_max_), float(stride_center_max_));
+            }
+            y[0] += sc_off_[size_t(leg)];
+        }
+        // SAG-RELATIVE LIFT (lift_relative_gain; sim form, see the header note).
+        if (lift_relative_gain_ > 0.0 && m >= 2 && n >= 3 * m && int(in_swing_.size()) == n_legs_
+            && leg < int(ext_seen_.size()) && ext_seen_[size_t(leg)]) {
+            if (int(sag_ema_.size()) != n_legs_) sag_ema_.assign(size_t(n_legs_), 0.0f);
+            if (!warmup && !in_swing_[leg] && L.prev_y.size() > 1) {
+                const float a = 1.0f / float(lift_relative_tau_);
+                const float sag = L.prev_y[1] - L.x[3];          // hip2 command minus achieved, planted
+                sag_ema_[size_t(leg)] += a * (sag - sag_ema_[size_t(leg)]);
+            }
+            const float lift = std::max(0.0f, ext_sin_[size_t(leg)]);
+            y[1] -= float(lift_relative_gain_) * std::max(0.0f, sag_ema_[size_t(leg)]) * lift;
         }
         // TIBIA-PLUMB — hip2 nulls the shank's deviation from vertical, so the knee's
         // gait drive TRANSLATES the foot instead of arcing it.  See the header.  Applied to
@@ -5405,7 +6632,9 @@ void MotorEPMv2::tick(uint64_t tick_id) {
         if (!warmup && (swing_tuck_hip2_ != 0.0 || swing_tuck_knee_ != 0.0) && m >= 3
             && have_contact_ && int(foot_contact_.size()) == n_legs_) {
             ++swing_tuck_ticks_;
-            const bool airborne = foot_contact_[leg] <= 0.5f;
+            const bool airborne = (swing_gate_src_ > 0.5 && int(in_swing_.size()) == n_legs_)
+                                ? (in_swing_[leg] != 0)            // the phase's swing state
+                                : (foot_contact_[leg] <= 0.5f);    // the raw flag (legacy)
             // SWING-DESCENT bookkeeping (self-scaled swing age; see the header note).
             // Runs when EITHER descent half is live — the knee-only arm
             // (swing_descend_knee > 0, hip2 press 0) needs the age tracker too.
@@ -5479,6 +6708,8 @@ void MotorEPMv2::tick(uint64_t tick_id) {
         // shakes loose (alongside the coord phase-search enlargement above).
         float noise_sigma = float(explore_noise_) * (1.0f + float(stuck_explore_gain_) * stuck_boost_) * explore_mult
                           + pe * float(panic_noise_);   // C damps explore_noise (not panic)
+        if (conf_gain_ > 0.0 && conf_noise_ > 0.0 && conf_noise_shaped_ <= 0.0)
+            noise_sigma += float(conf_noise_) * (1.0f - conf_eff_);   // handover search (7.22), white, in command units
         if (state_prior_calm_ > 0.0) noise_sigma *= calm_mult_;   // annealed with the storm
         if (!warmup && noise_sigma > 0.0f) {
             if (explore_noise_tau_ > 0.0) {
@@ -5495,6 +6726,28 @@ void MotorEPMv2::tick(uint64_t tick_id) {
             } else {
                 std::normal_distribution<float> nz(0.0f, noise_sigma);
                 for (int j = 0; j < m; ++j) y[j] += nz(L.babble_rng);
+            }
+        }
+        // SHAPED HANDOVER SEARCH (conf_noise_shaped; Tegotae plan 7.23).  The 7.22 search noise was white in COMMAND
+        // units: per-tick jitter the servo slew averages away, and on the knee a +1 command folds 3.20 rad but -1
+        // extends only 0.85, so symmetric command noise drifted the knees INWARD.  Shaped: an OU process per joint
+        // (hold conf_noise_tau ticks) so excursions reach full range; the knee's fold-side noise scaled by
+        // conf_noise_knee_fold (0.27 = 0.85/3.20 makes it symmetric in radians); amplitude escalating while the
+        // confidence stays low (x1 -> conf_noise_esc_max over conf_noise_esc_ticks).  Separate RNG draws only when on.
+        if (!warmup && conf_gain_ > 0.0 && conf_noise_ > 0.0 && conf_noise_shaped_ > 0.0) {
+            if (int(conf_ou_.size()) != n_legs_ * m) conf_ou_.assign(size_t(n_legs_ * m), 0.0f);
+            const float esc = std::min(float(conf_noise_esc_max_),
+                                       1.0f + float(conf_low_ticks_) / float(std::max(1.0, conf_noise_esc_ticks_)));
+            const float amp = float(conf_noise_) * (1.0f - conf_eff_) * esc;
+            const float rho = conf_noise_tau_ > 0.0 ? std::exp(-1.0f / float(conf_noise_tau_)) : 0.0f;
+            const float kin = std::sqrt(1.0f - rho * rho);
+            std::normal_distribution<float> nz(0.0f, 1.0f);
+            for (int j = 0; j < m; ++j) {
+                float& o = conf_ou_[size_t(leg * m + j)];
+                o = rho * o + kin * nz(L.babble_rng);
+                float v = amp * o;
+                if (j == m - 1 && v > 0.0f) v *= float(conf_noise_knee_fold_);   // fold side, in radians symmetric
+                y[j] += v;
             }
         }
         // INTER-LEG PLV accumulation — one sample per tick per leg pair, over the whole run.
@@ -5667,7 +6920,10 @@ void MotorEPMv2::tick(uint64_t tick_id) {
             // of contacting.  Gating advance to alignment tightens the spiral into a
             // hit.  A small floor keeps it from freezing (no new stall).  steer_eff
             // is NOT gated — turning stays authoritative when off-target.
-            float fwd = nav_on ? std::clamp(0.25f + 0.75f * tc_y_, 0.0f, 1.0f) : 1.0f;
+            // S2: the speed socket scales the same thrust.  Never published => the 1.0f
+            // literal => BYTE-IDENTICAL.  Negative = reverse (the stroke runs the other way).
+            float fwd = nav_on ? std::clamp(0.25f + 0.75f * tc_y_, 0.0f, 1.0f)
+                               : (speed_seen_ ? speed_cmd_ : 1.0f);
             // Skid-steer: the steer differential modulates each leg's stroke
             // MAGNITUDE per side (inside sgn), so left/right thrust DIFFERS → the
             // body yaws.  (Was `sgn*stroke + side*steer`: since stroke_signs == the
@@ -5684,8 +6940,44 @@ void MotorEPMv2::tick(uint64_t tick_id) {
             // this same skid-steer channel, and gating a heading controller by leg load
             // would corrupt it.  gate ≡ 1 when the lever is off ⇒ byte-identical.
             const float load_gate = (int(stroke_gate_.size()) == n_legs_) ? stroke_gate_[leg] : 1.0f;
-            float amp  = sgn * (float(stroke_gain_) * lever_stroke_mult * fwd * load_gate
-                                + side * steer_eff);
+            // LEVEL GATE on the propulsion term only (stroke_level_gain; see the header).
+            // Steer keeps full authority: the heading hold is a promoted controller on
+            // this channel.  level_mult == 1 at gain 0, so the product is byte-identical.
+            float level_mult = 1.0f;
+            if (stroke_level_gain_ > 0.0 && tilt_seen_) {
+                const float dp = (stroke_level_ref_tau_ > 0.0) ? tilt_pitch_ - tilt_p_ref_ : tilt_pitch_;
+                const float dr = (stroke_level_ref_tau_ > 0.0) ? tilt_roll_  - tilt_r_ref_ : tilt_roll_;
+                float tmag = std::sqrt(dp * dp + dr * dr);
+                if (stroke_level_smooth_ > 0.0) {
+                    if (leg == 0) tilt_mag_ema_ += float(stroke_level_smooth_) * (tmag - tilt_mag_ema_);
+                    tmag = tilt_mag_ema_;
+                }
+                level_mult = std::max(float(stroke_level_floor_), 1.0f - float(stroke_level_gain_) * tmag);
+                if (leg == 0) stroke_level_ema_ += 0.01 * (double(level_mult) - stroke_level_ema_);
+            }
+            const float steer_mult = (stroke_level_steer_ > 0.0) ? level_mult : 1.0f;
+            // STALL GATE (stuck_gate_gain): a stalled body stops pushing; steer untouched.
+            const float stall_mult = (stuck_gate_gain_ > 0.0 && stuck_seen_)
+                                   ? std::max(0.0f, 1.0f - float(stuck_gate_gain_) * stuck_gate_in_) : 1.0f;
+            // CURRENT GATE (current_gate_lo/hi): the push fades as the servo current climbs
+            // toward the HAT's reset line; steer untouched.
+            float cur_mult = 1.0f;
+            if (current_gate_hi_ > current_gate_lo_ && current_seen_) {
+                const float x = (current_ema_ - float(current_gate_lo_)) / float(current_gate_hi_ - current_gate_lo_);
+                cur_mult = 1.0f - std::clamp(x, 0.0f, 1.0f);
+            }
+            // SWING-LOAD PUSH GATE (stroke_swingload_gain; see the schema).  An EXPLICIT branch:
+            // at gain 0 swl_mult is the literal 1.0f and the product below is unchanged.
+            float swl_mult = 1.0f;
+            if (stroke_swingload_gain_ > 0.0 && ext_all_seen()) {
+                float e = 0.0f;
+                for (int j = 0; j < n_legs_; ++j)
+                    e = std::max(e, std::max(0.0f, ext_sin_[size_t(j)]) * ext_load_[size_t(j)]);
+                swl_mult = std::max(float(stroke_swingload_floor_), 1.0f - float(stroke_swingload_gain_) * e);
+                if (leg == 0) swingload_ema_ += 0.01 * (double(swl_mult) - swingload_ema_);
+            }
+            float amp  = sgn * (float(stroke_gain_) * lever_stroke_mult * fwd * load_gate * level_mult * stall_mult * cur_mult * swl_mult
+                                + side * steer_eff * steer_mult);
             // STROKE-TO-STEP LOCK.  The ONLY consumer of L.step_phase: coupling, the
             // amplitude homeostat and prop-credit all keep the legacy L.phase, so this is
             // one lever on one consumer (`phase_joint` moved all six at once, which is
@@ -5693,9 +6985,26 @@ void MotorEPMv2::tick(uint64_t tick_id) {
             // blend — at stroke_phase_src == 0 this selects L.phase and the expression is
             // the legacy one character for character, so the gain-0 guard holds by
             // construction rather than by floating-point luck.
-            const float stroke_ph = (stroke_phase_src_ > 0.0 && L.step_locked)
-                                  ? L.step_phase : L.phase;
-            y[0] += (1.0f - pe) * amp * std::sin(stroke_ph + float(stroke_phase_));
+            float stroke_ph  = (stroke_phase_src_ > 0.0 && L.step_locked)
+                             ? L.step_phase : L.phase;
+            float stroke_off = float(stroke_phase_);
+            // LEG-PHASE SOCKET (leg_phase_stroke): the stroke rides the load-held external
+            // phase.  Its own offset, because that phase is referenced to touchdown (pi)
+            // while L.phase's reference is wherever the knee's atan2 puts it.
+            if (leg_phase_stroke_ > 0.0 && leg < int(ext_seen_.size()) && ext_seen_[size_t(leg)]) {
+                stroke_ph  = std::atan2(ext_sin_[size_t(leg)], ext_cos_[size_t(leg)]);
+                stroke_off = float(leg_phase_offset_);
+                ++ext_stroke_ticks_;
+            }
+            y[0] += (1.0f - pe) * amp * std::sin(stroke_ph + stroke_off) * (leg_phase_stroke_ > 0.0 ? conf_eff_ : 1.0f);
+        }
+        // The careful stepper's REACH: a per-leg hip1 bias in the stroke's sign, taken up while the leg swings (its phase's
+        // sin > 0) and held through stance, so the touchdown moves where the policy asks and a loaded foot is never dragged.
+        if (swing_target_seen_ && leg < int(swing_reach_held_.size()) && m >= 1) {
+            const bool swinging = leg < int(ext_seen_.size()) && ext_seen_[size_t(leg)] && ext_sin_[size_t(leg)] > 0.0f;
+            if (swinging) swing_reach_held_[size_t(leg)] = swing_reach_m_[size_t(leg)];
+            const float sgn_r = leg < int(stroke_signs_.size()) ? float(stroke_signs_[size_t(leg)]) : 1.0f;
+            y[0] += sgn_r * swing_reach_held_[size_t(leg)] * float(swing_reach_rad_per_m_);
         }
         // --- Per-leg propulsive-credit homeostat (functional L/R propulsion balance).
         // Credit = the hip1 motion component phase-aligned with the fore-aft power
@@ -5883,6 +7192,15 @@ void MotorEPMv2::tick(uint64_t tick_id) {
             float off  = float(leg) * (2.0f * float(M_PI) / float(n_legs_));
             float pump = 0.5f + 0.5f * std::sin(panic_phase_ + off);   // [0,1] — always toward LIFT
             float drive = pe * float(panic_push_amp_) * pump;
+            // GRAVITY-REFERENCED PUSH (panic_push_orient; Tegotae plan 7.26).  "Feet toward the ground" was written in the
+            // body frame (hip2 +, knee +), which is right upright and backwards on its back: inverted the push pressed the
+            // feet at the sky and folded the knees into the chassis, and hip2 never reached up (5-95 % -0.42..+1.13 rad).
+            // Scaled by the IMU's uprightness the same reflex reaches over toward the ground when inverted and fades on
+            // its side.  0 = off, byte-identical.
+            if (panic_push_orient_ > 0.0) {
+                const float k = float(std::min(1.0, panic_push_orient_));
+                drive *= (1.0f - k) + k * std::clamp(upright_, -1.0f, 1.0f);
+            }
             // Both joints driven toward the CHASSIS-RAISING direction (the height
             // homeostat proved hip2+ lifts; the spider tuck knee+ suspends the body
             // higher).  knee− (extend) was UN-tucking and fighting the hip2 lift →
@@ -5939,8 +7257,55 @@ void MotorEPMv2::tick(uint64_t tick_id) {
             for (int j = 0; j < m; ++j) y[j] = std::tanh(y[j]);
         else
             for (int j = 0; j < m; ++j) y[j] = std::clamp(y[j], -1.0f, 1.0f);
+        // SELF-COLLISION KEEP-OUT (selfcol_knee_max; Tegotae plan 7.25).  With hip2 down and the knee folded the toe
+        // meets the chassis (operator, 2026-10-22); the measured boundary is a fold cap that falls from 1.0 at hip2-up
+        // to 0.68 at hip2-down and does not depend on hip1.  A body limit like the servo stops, applied to the final
+        // command so it holds on the robot too.  Empty = off, byte-identical.
+        if (m >= 3 && selfcol_knee_max_.size() >= 2) {
+            const int nk = int(selfcol_knee_max_.size());
+            const float pos = (std::clamp(y[1], -1.0f, 1.0f) + 1.0f) * 0.5f * float(nk - 1);
+            const int k0 = std::min(nk - 2, int(pos));
+            const float fr = pos - float(k0);
+            const float cap = float((1.0 - fr) * selfcol_knee_max_[size_t(k0)] + fr * selfcol_knee_max_[size_t(k0 + 1)]);
+            if (!warmup) selfcol_n_ += 1.0;
+            if (y[m - 1] > cap) { y[m - 1] = cap; if (!warmup) selfcol_capped_ += 1.0; }
+        }
         L.outmag_ema = (1.0f - kTeleEmaAlpha) * L.outmag_ema + kTeleEmaAlpha * float(y.norm());
+        // SERVO TRACKING (track_topic; Tegotae plan 7.30): the joint position this tick against the command sent last
+        // tick, over the stroke (2x the mean absolute deviation of the command from its own running mean).  Under
+        // honest joints the position is the servo model's, slew-limited at the configured speed, on both hosts.
+        if (!track_topic_.empty() && L.n >= 3 * m) {
+            if (int(trk_prev_.size()) != n_legs_) {
+                trk_prev_.assign(size_t(n_legs_), Eigen::VectorXf()); trk_mean_.assign(size_t(n_legs_), Eigen::VectorXf());
+                trk_amp_.assign(size_t(n_legs_), Eigen::VectorXf()); trk_lag_.assign(size_t(n_legs_), 0.0f);
+            }
+            auto& pv = trk_prev_[size_t(leg)]; auto& mu = trk_mean_[size_t(leg)]; auto& am = trk_amp_[size_t(leg)];
+            if (pv.size() == m) {
+                float lag = 0.0f, amp = 0.0f;
+                for (int j = 0; j < m; ++j) {
+                    lag += std::fabs(pv[j] - L.x[3 * j]);
+                    mu[j] += 0.01f * (y[j] - mu[j]);
+                    am[j] += 0.01f * (std::fabs(y[j] - mu[j]) - am[j]);
+                    amp += 2.0f * am[j];
+                }
+                trk_lag_[size_t(leg)] += 0.02f * (lag / std::max(amp, 1e-3f) - trk_lag_[size_t(leg)]);
+            } else {
+                mu = y; am = Eigen::VectorXf::Zero(m);
+            }
+            pv = y;
+            if (leg == n_legs_ - 1) {
+                float r = 0.0f;
+                for (float v : trk_lag_) r += v;
+                trk_ratio_ = r / float(n_legs_);
+                auto tk = std::make_shared<ProprioToken>();
+                tk->tick_id = tick_id; tk->producer_id = id_.empty() ? std::string("motor_epm") : id_;
+                tk->sensor = "track_ratio"; tk->values.resize(1); tk->values[0] = trk_ratio_;
+                bus_->publish(track_topic_, tk);
+            }
+        }
 
+        if (pose_seen_ && pose_engage_ > 0.0f && int(pose_u_.size()) >= (leg + 1) * m)   // the pose socket: the planner's share of the command
+            for (int j = 0; j < m; ++j) y[j] = (1.0f - pose_engage_) * y[j] + pose_engage_ * std::clamp(pose_u_[size_t(leg * m + j)], -1.0f, 1.0f);
         for (int j = 0; j < m; ++j) {
             auto out = std::make_shared<ActionOut>();
             out->tick_id     = tick_id;
@@ -6088,6 +7453,47 @@ float MotorEPMv2::outmag_ema_mean() const {
 }
 
 // ---- snapshot / restore (determinism contract) ----
+// ---- brain persistence (2026-11-28) ----
+// The shadow check (OGMA_SHADOW_AT) found a clone diverging after one tick: the snapshot dropped most of
+// what a tick carries forward.  These lists are every member a tick (or a deriving handler) writes that the
+// keys above do not already hold; they travel under "persist" and are restored LAST, after the bus replay
+// and the applied-gains replay, so every replay side effect on them is undone.  Not listed: params, topic
+// names, and the latest copies of input messages (the clone's bus replay refills those).
+#define MEPM_PERSIST_FIELDS(X) \
+    X(heading_trim_) X(gb_msgs_) X(speed_msgs_) X(sat_clip_leg_) X(sat_pre_leg_) X(cw_spr_acc_) X(cw_n_) \
+    X(rhythm_scale_) X(coupling_eff_) X(homeo_leak_eff_) X(leak_amp_) X(leak_h_) X(flow_quality_diag_) \
+    X(height_rest_frac_) X(cur_amp_) X(foot_y_ema_) X(in_swing_) X(ticks_since_plant_) X(cruse_bias_acc_) \
+    X(cruse_bias_n_) X(foot_y_mad_) X(swing_reach_held_) X(wshift_u_ema_) X(reach_ref_) X(conf_support_ema_) \
+    X(conf_eff_ema_) X(trk_prev_) X(trk_mean_) X(trk_amp_) X(trk_lag_) X(swing_touch_run_) X(swing_touch_n_) \
+    X(swing_mid_n_) X(belly_seen_) X(tuck_init_) X(belly_tick_) X(tuck_tick_) X(tuck_learn_ticks_) \
+    X(tuck_ticks_) X(selfcol_capped_) X(selfcol_n_) X(conf_ou_) X(conf_low_ticks_) X(stuck_seen_) \
+    X(current_seen_) X(tilt_mag_ema_) X(tilt_r_ref_) X(sc_ema_) X(stroke_level_ema_) X(swingload_ema_) \
+    X(level_acc_) X(ext_lift_acc_) X(ext_lift_n_) X(ga_con_iv_sum_) X(ga_con_iv_sq_) X(ga_con_iv_n_) \
+    X(ga_bout_run_) X(ga_bout_state_) X(ga_st_bout_sum_) X(ga_st_bout_n_) X(ga_st_bout_short_) \
+    X(ga_sw_bout_sum_) X(ga_sw_bout_n_) X(ga_sw_bout_short_) X(ga_rs_iv_sum_) X(ga_rs_iv_sq_) X(ga_rs_iv_n_) \
+    X(ga_rs_last_) X(ga_prev_yaw_rate_) X(ga_yaw_prev_init_) X(stroke_gate_) X(step_load_ema_) X(raster_) \
+    X(raster_head_) X(raster_n_) X(swing_tuck_hits_) X(swing_tuck_ticks_) X(sat_clip_hits_) X(sat_pre_abs_) \
+    X(sat_pre_max_) X(sat_hk_abs_) X(sat_n_) X(hk_agree_) X(hk_agree_n_) X(Aw_) X(Cw_) X(bw_) X(hw_) X(Xw_) \
+    X(prevXw_) X(prevYw_) X(Zw_) X(Cdepw_) X(prevPrevYw_) X(wb_ready_) X(wb_have_prev_) X(plv_cos_) \
+    X(plv_sin_) X(plv_pair_n_) X(plv_n_) X(plv_win_cos_) X(plv_win_sin_) X(plv_win_sup_) X(prop_credit_mean_) \
+    X(yaw_rate_ema_) X(cog_steer_msgs_) X(cog_thrust_msgs_) X(sr_released_) X(sr_was_stance_) X(sr_prev_dh1_) \
+    X(sr_stance_ticks_) X(sr_release_ticks_) X(resp_ema_) X(resp_seen_) X(pending_gains_) \
+    X(reset_hit_this_tick_) X(phase_vel_ema_) X(phase_pos_ema_) X(phase_sym_init_) X(shA_amp_) X(shA_period_) \
+    X(shA_omega_) X(shA_phi_) X(shA_tsu_) X(shA_below_) X(shB_phi_) X(shC_pos_) X(shC_vel_) X(shC_init_) \
+    X(shC_phi_) X(shA_prev_) X(shB_prev_) X(shC_prev_) X(sh_prev_init_) X(ctd_cos_) X(ctd_sin_) X(ctd_n_) \
+    X(ctd_prev_con_) X(ccv_dev_sum_) X(ccv_dev_n_) X(dh1_ema_) X(swd_age_) X(swd_dur_) X(swd_air_) \
+    X(swd_assisted_) X(td_off_) X(td_ref_cos_) X(td_ref_sin_) X(intent_msgs_) X(err_run_ema_) X(la_dev_ema_) \
+    X(gate_mean_) X(state_prior_calm_indices_) X(state_prior_step_norm_) X(state_prior_isolate_kept_) \
+    X(prior_col_keep_) X(reach_lw_last_) X(bank_switches_) X(state_prior_applied_) X(calm_mult_) \
+    X(fwd_profile_) X(fwd_profile_n_) X(rhythm_spread_ema_) X(rhythm_dev_diag_) X(res_x_) X(res_y_) X(res_w_) \
+    X(res_amp_ema_) X(res_in_spread_) X(res_lock_cos_) X(res_lock_sin_) X(couple_R_diag_) X(phase_freq_diag_) \
+    X(phase_retro_diag_) X(ev_spread_ema_) X(ew_spread_ema_) X(commit_prec_diag_)
+// Per-leg fields the "legs" entries do not carry (restore_state rebuilds every leg from Leg{}).
+#define MEPM_LEG_PERSIST_FIELDS(X) \
+    X(pulse_x0) X(pulse_motor) X(pulse_sign) X(pulse_dplus) X(pulse_dplus_motor) X(prior_step) X(prev_phi_ctx) \
+    X(x) X(prev_prev_y) X(Cdep) X(gate_fast) X(gate_slow) X(gate_var) X(gate_g) X(tgate_var) X(tgate) X(fresh) \
+    X(noise_ou) X(phase) X(phase_prev)
+
 nlohmann::json MotorEPMv2::snapshot_state() const {
     nlohmann::json legs = nlohmann::json::array();
     for (auto const& L : legs_) {
@@ -6460,6 +7866,8 @@ nlohmann::json MotorEPMv2::snapshot_state() const {
     mod["heading_trim"] = double(heading_trim_);   // consumer check for the I term
     mod["goal_bearing_msgs"] = double(gb_msgs_);
     mod["goal_bearing_err"]  = gb_seen_ ? double(std::atan2(gb_x_, gb_y_) * 0.318309886f) : 0.0;
+    mod["speed_msgs"] = double(speed_msgs_);      // 0 with speed_topic set = publisher never fired
+    mod["speed_cmd"]  = speed_seen_ ? double(speed_cmd_) : 1.0;
     mod["couple_w_spr"]  = cw_n_ ? cw_spr_acc_ / double(cw_n_) : 0.0;
     mod["couple_w_mean"] = cw_n_ ? 1.0 : 0.0;   // 0 = never evaluated (k=0, or coupling off)
     // ★ INTRA-LEG COORDINATION (2026-08-03).  The operator observed, for the first time,
@@ -6483,6 +7891,47 @@ nlohmann::json MotorEPMv2::snapshot_state() const {
         mod["obj_legs"]   = oc;
     }
     mod["swing_tuck_frac"] = swing_tuck_frac_;
+    mod["leg_phase_on"]           = !leg_phase_topics_.empty() && ext_all_seen();
+    mod["leg_phase_stroke_ticks"] = ext_stroke_ticks_;
+    mod["leg_phase_swing_ticks"]  = ext_swing_ticks_;
+    mod["leg_phase_lift_mean"]    = ext_lift_n_ ? float(ext_lift_acc_ / double(ext_lift_n_)) : 0.0f;
+    mod["level_ticks"]            = level_ticks_;
+    mod["level_err_mean"]         = level_ticks_ ? float(level_acc_ / double(level_ticks_)) : 0.0f;
+    mod["stroke_level_mean"]      = float(stroke_level_ema_);
+    mod["swingload_gate_mean"]    = float(swingload_ema_);
+    mod["wshift_a"]               = wshift_a_;
+    mod["wshift_u"]               = float(wshift_u_ema_);
+    mod["reach_e"]                = reach_e_;
+    mod["conf_eff"]               = conf_eff_;
+    mod["conf_eff_mean"]          = float(conf_eff_ema_);
+    mod["selfcol_cap_frac"]       = selfcol_n_ > 0.0 ? float(selfcol_capped_ / selfcol_n_) : 0.0f;
+    mod["tuck_learned"]           = tuck_learned_;
+    mod["swing_mult"]             = swing_mult_;
+    mod["press_a"] = press_a_;
+    mod["press_b"] = press_b_;
+    mod["press_c"] = press_c_;
+    mod["press_def"] = press_def_;
+    mod["press_cap"] = press_cap_;
+    mod["stance_depth_u"] = stance_depth_u_;
+    mod["track_ratio"]            = trk_ratio_;
+    mod["swing_touch_frac"]       = swing_mid_n_ > 0.0 ? float(swing_touch_n_ / swing_mid_n_) : 0.0f;
+    mod["belly_ema"]              = belly_ema_;
+    mod["tuck_learn_frac"]        = tuck_ticks_ > 0.0 ? float(tuck_learn_ticks_ / tuck_ticks_) : 0.0f;
+    mod["reach_n"]                = reach_n_;
+    mod["stuck_score"]            = stuck_score_;
+    mod["stuck_gate_in"]          = stuck_gate_in_;
+    mod["current_a"]              = current_a_;
+    mod["current_ema"]            = current_ema_;
+    mod["level_off"]              = level_off_;
+    mod["sc_off"]                 = sc_off_;
+    mod["corner_err"]             = corner_err_;
+    mod["lift_scale"]             = lift_scale_;
+    mod["clear_ema"]              = clear_ema_;
+    mod["foot_y_cmd"]             = foot_y_;
+    mod["sag"]                    = sag_ema_;
+    mod["tilt_p_ref"]             = tilt_p_ref_;
+    mod["tilt_pitch"]             = tilt_pitch_;
+    mod["tilt_roll"]              = tilt_roll_;
     mod["tibia_off_mean"]  = ga_tib_n_ ? (ga_tib_acc_ / double(ga_tib_n_)) : 0.0;
     // ---- 2026-08-02 Phase-0 instruments (report-only; see
     //      docs/reports/playful_machine_source_analysis.md §4) --------------------
@@ -6523,6 +7972,16 @@ nlohmann::json MotorEPMv2::snapshot_state() const {
         }
         mod["pre_mag_j"]   = pmag;  mod["pre_max_j"] = pmax;
         mod["hk_mag_j"]    = hkm;   mod["hk_share"]  = pre_sum > 1e-9 ? hk_sum / pre_sum : 0.0;
+    }
+    {   // Per-leg controller size (2026-10-27, instrument only): on the robot one leg at a time went into saturated
+        // chatter after minutes; |C| (Frobenius) and |h| say whether that leg's own controller grew first.
+        std::vector<double> cn(n_legs_, 0.0), hn(n_legs_, 0.0);
+        for (int i = 0; i < n_legs_ && i < int(legs_.size()); ++i) {
+            if (!legs_[size_t(i)].initialized) continue;
+            cn[size_t(i)] = legs_[size_t(i)].C.size() ? double(legs_[size_t(i)].C.norm()) : 0.0;
+            hn[size_t(i)] = legs_[size_t(i)].h.size() ? double(legs_[size_t(i)].h.norm()) : 0.0;
+        }
+        mod["hk_cnorm"] = cn; mod["hk_hnorm"] = hn;
     }
     // (F2) ECHO CHANNEL.  The per-joint state is [pos, last_action, delta], so state
     // index 3j+1 IS the command just issued — a channel the self-model can predict
@@ -6576,7 +8035,21 @@ nlohmann::json MotorEPMv2::snapshot_state() const {
     mod["stroke_gate_spread"] = stroke_gate_spread_;
     mod["stroke_load_ema"]    = stroke_load_ema_;
     // wb_steps: the whole-body babble counter (2026-09-29) -- a restored brain must not babble again
-    return nlohmann::json{{"version", 2}, {"legs", legs}, {"module", mod}, {"wb_steps", wb_steps_}};
+    nlohmann::json persist;
+#define MEPM_PUT(f) persist[#f] = persist_io::put(f);
+    MEPM_PERSIST_FIELDS(MEPM_PUT)
+#undef MEPM_PUT
+    nlohmann::json plegs = nlohmann::json::array();
+    for (auto const& L : legs_) {
+        nlohmann::json pl;
+#define MEPM_PUT_LEG(f) pl[#f] = persist_io::put(L.f);
+        MEPM_LEG_PERSIST_FIELDS(MEPM_PUT_LEG)
+#undef MEPM_PUT_LEG
+        plegs.push_back(std::move(pl));
+    }
+    persist["legs"] = std::move(plegs);
+    return nlohmann::json{{"version", 2}, {"legs", legs}, {"module", mod}, {"wb_steps", wb_steps_},
+                          {"persist", std::move(persist)}};
 }
 
 // The high-rate payload (xaq_voice at up to 60 Hz).  Every field is an already-computed
@@ -6642,6 +8115,15 @@ nlohmann::json MotorEPMv2::diag_snapshot() const {
         j["clip_duty_j"] = duty;
         j["clip_duty"]   = duty_mean;
         j["hk_share"]    = pre_sum > 1e-9 ? hk_sum / pre_sum : 0.0;
+        {   // per-leg controller size (see the full diag); brain_diag reads THIS snapshot
+            std::vector<double> cn(n_legs_, 0.0), hn(n_legs_, 0.0);
+            for (int i = 0; i < n_legs_ && i < int(legs_.size()); ++i) {
+                if (!legs_[size_t(i)].initialized) continue;
+                cn[size_t(i)] = legs_[size_t(i)].C.size() ? double(legs_[size_t(i)].C.norm()) : 0.0;
+                hn[size_t(i)] = legs_[size_t(i)].h.size() ? double(legs_[size_t(i)].h.norm()) : 0.0;
+            }
+            j["hk_cnorm"] = cn; j["hk_hnorm"] = hn;
+        }
     }
     j["gait_coherence"]    = gait_coherence();  // Kuramoto phase-lock ∈[0,1]; rises as legs lock to the gait
     j["coupling_eff"]      = coupling_eff_;      // Gate 2: live (faded) coupling strength
@@ -6855,6 +8337,8 @@ nlohmann::json MotorEPMv2::diag_snapshot() const {
     j["panic_eff"]        = double(panic_) * panic_strength_;
     j["goal_bearing_msgs"] = double(gb_msgs_);
     j["goal_bearing_err"]   = gb_seen_ ? double(std::atan2(gb_x_, gb_y_) * 0.318309886f) : 0.0;
+    j["speed_msgs"]         = double(speed_msgs_);
+    j["speed_cmd"]          = speed_seen_ ? double(speed_cmd_) : 1.0;
     j["couple_w_spr"]     = cw_n_ ? cw_spr_acc_ / double(cw_n_) : 0.0;
     j["couple_w_mean"]    = cw_n_ ? 1.0 : 0.0;
     {
@@ -6909,6 +8393,48 @@ nlohmann::json MotorEPMv2::diag_snapshot() const {
     j["tibia_off_mean"]      = ga_tib_n_ ? float(ga_tib_acc_ / double(ga_tib_n_)) : 0.0f;   // mean |shank off vertical|, radians
     j["swing_tuck_active"]   = ((swing_tuck_hip2_ != 0.0 || swing_tuck_knee_ != 0.0) && have_contact_);
     j["swing_tuck_frac"]     = swing_tuck_frac_;
+    j["leg_phase_on"]        = !leg_phase_topics_.empty() && ext_all_seen();
+    j["leg_phase_stroke_ticks"] = ext_stroke_ticks_;
+    j["leg_phase_swing_ticks"]  = ext_swing_ticks_;
+    j["leg_phase_lift_mean"] = ext_lift_n_ ? float(ext_lift_acc_ / double(ext_lift_n_)) : 0.0f;
+    j["level_ticks"]         = level_ticks_;
+    j["level_err_mean"]      = level_ticks_ ? float(level_acc_ / double(level_ticks_)) : 0.0f;
+    j["stroke_level_mean"]   = float(stroke_level_ema_);
+    j["swingload_gate_mean"] = float(swingload_ema_);
+    j["wshift_a"]            = wshift_a_;
+    j["wshift_u"]            = float(wshift_u_ema_);
+    j["reach_e"]             = reach_e_;
+    j["conf_eff"]            = conf_eff_;
+    // The learned stance height (7.28) in the DIAG view too: module_diag (the robot's brain_diag, picrawler-dash's TUNE
+    // line) reads this, not snapshot_state; without it the robot never showed the learner (2026-10-23).
+    j["tuck_learned"]        = tuck_learned_;
+    j["swing_mult"]          = swing_mult_;
+    j["press_a"] = press_a_;
+    j["press_b"] = press_b_;
+    j["press_c"] = press_c_;
+    j["press_def"] = press_def_;
+    j["stance_depth_u"] = stance_depth_u_; j["pose_engage"] = pose_engage_;
+    j["press_cap"] = press_cap_;
+    j["track_ratio"]         = trk_ratio_;
+    j["swing_touch_frac"]    = swing_mid_n_ > 0.0 ? float(swing_touch_n_ / swing_mid_n_) : 0.0f;
+    j["belly_ema"]           = belly_ema_;
+    j["tuck_learn_frac"]     = tuck_ticks_ > 0.0 ? float(tuck_learn_ticks_ / tuck_ticks_) : 0.0f;
+    j["reach_n"]             = reach_n_;
+    j["stuck_score"]         = stuck_score_;
+    j["stuck_gate_in"]       = stuck_gate_in_;
+    j["current_a"]           = current_a_;
+    j["current_ema"]         = current_ema_;
+    j["level_off"]           = level_off_;
+    j["sc_off"]              = sc_off_;
+    j["corner_err"]          = corner_err_;
+    j["lift_scale"]          = lift_scale_;
+    j["clear_ema"]           = clear_ema_;
+    j["foot_y_cmd"]          = foot_y_;
+    j["sag"]                 = sag_ema_;
+    j["tilt_p_ref"]          = tilt_p_ref_;
+    j["tilt_r_ref"]          = tilt_r_ref_;
+    j["tilt_pitch"]          = tilt_pitch_;
+    j["tilt_roll"]           = tilt_roll_;
     {
         const double ap = ga_yaw_allplant_n_ ? ga_yaw_allplant_ / double(ga_yaw_allplant_n_) : 0.0;
         const double sw = ga_yaw_anyswing_n_ ? ga_yaw_anyswing_ / double(ga_yaw_anyswing_n_) : 0.0;
@@ -7298,6 +8824,77 @@ void MotorEPMv2::restore_state(nlohmann::json const& s) {
         if (mod.contains("ga_knee_above"))  ga_knee_above_  = mod["ga_knee_above"].get<std::vector<char>>();
         if (mod.contains("ga_prev_contact"))ga_prev_contact_= mod["ga_prev_contact"].get<std::vector<char>>();
         if (mod.contains("ga_prev_swing"))  ga_prev_swing_  = mod["ga_prev_swing"].get<std::vector<char>>();
+        // Written under "module" all along but never restored (2026-11-28).  The keys hold the member
+        // itself (no rounding); persist_io::get maps a null (a NaN nlohmann wrote) back to NaN.
+        if (mod.contains("upright")) persist_io::get(mod["upright"], upright_);
+        if (mod.contains("stance_depth_u")) persist_io::get(mod["stance_depth_u"], stance_depth_u_);
+        if (mod.contains("press_cap")) persist_io::get(mod["press_cap"], press_cap_);
+        if (mod.contains("wshift_a")) persist_io::get(mod["wshift_a"], wshift_a_);
+        if (mod.contains("reach_e")) persist_io::get(mod["reach_e"], reach_e_);
+        if (mod.contains("reach_n")) persist_io::get(mod["reach_n"], reach_n_);
+        if (mod.contains("conf_eff")) persist_io::get(mod["conf_eff"], conf_eff_);
+        if (mod.contains("track_ratio")) persist_io::get(mod["track_ratio"], trk_ratio_);
+        if (mod.contains("swing_mult")) persist_io::get(mod["swing_mult"], swing_mult_);
+        if (mod.contains("press_a")) persist_io::get(mod["press_a"], press_a_);
+        if (mod.contains("press_b")) persist_io::get(mod["press_b"], press_b_);
+        if (mod.contains("press_c")) persist_io::get(mod["press_c"], press_c_);
+        if (mod.contains("press_def")) persist_io::get(mod["press_def"], press_def_);
+        if (mod.contains("belly_ema")) persist_io::get(mod["belly_ema"], belly_ema_);
+        if (mod.contains("tuck_learned")) persist_io::get(mod["tuck_learned"], tuck_learned_);
+        if (mod.contains("stuck_gate_in")) persist_io::get(mod["stuck_gate_in"], stuck_gate_in_);
+        if (mod.contains("current_ema")) persist_io::get(mod["current_ema"], current_ema_);
+        if (mod.contains("tilt_p_ref")) persist_io::get(mod["tilt_p_ref"], tilt_p_ref_);
+        if (mod.contains("level_off")) persist_io::get(mod["level_off"], level_off_);
+        if (mod.contains("sc_off")) persist_io::get(mod["sc_off"], sc_off_);
+        if (mod.contains("sag")) persist_io::get(mod["sag"], sag_ema_);
+        if (mod.contains("lift_scale")) persist_io::get(mod["lift_scale"], lift_scale_);
+        if (mod.contains("corner_err")) persist_io::get(mod["corner_err"], corner_err_);
+        if (mod.contains("clear_ema")) persist_io::get(mod["clear_ema"], clear_ema_);
+        if (mod.contains("level_ticks")) persist_io::get(mod["level_ticks"], level_ticks_);
+        if (mod.contains("leg_phase_stroke_ticks")) persist_io::get(mod["leg_phase_stroke_ticks"], ext_stroke_ticks_);
+        if (mod.contains("leg_phase_swing_ticks")) persist_io::get(mod["leg_phase_swing_ticks"], ext_swing_ticks_);
+        if (mod.contains("explore_mult")) persist_io::get(mod["explore_mult"], explore_mult_diag_);
+        if (mod.contains("stroke_gate_mean")) persist_io::get(mod["stroke_gate_mean"], stroke_gate_mean_);
+        if (mod.contains("stroke_gate_spread")) persist_io::get(mod["stroke_gate_spread"], stroke_gate_spread_);
+        if (mod.contains("step_lock")) persist_io::get(mod["step_lock"], step_lock_frac_);
+        if (mod.contains("step_period")) persist_io::get(mod["step_period"], step_period_mean_);
+        if (mod.contains("swing_tuck_frac")) persist_io::get(mod["swing_tuck_frac"], swing_tuck_frac_);
+        if (mod.contains("height_k_eff")) persist_io::get(mod["height_k_eff"], height_k_eff_);
+        if (mod.contains("support_value")) persist_io::get(mod["support_value"], support_value_diag_);
+        if (mod.contains("support_resp")) persist_io::get(mod["support_resp"], support_resp_diag_);
+        if (mod.contains("support_mult")) persist_io::get(mod["support_mult"], support_mult_diag_);
+        if (mod.contains("support_bin")) persist_io::get(mod["support_bin"], support_bin_diag_);
+        if (mod.contains("plan_pull")) persist_io::get(mod["plan_pull"], plan_pull_ema_);
+        if (mod.contains("plan_w")) persist_io::get(mod["plan_w"], plan_w_mean_);
+        if (mod.contains("sh_a_retro")) persist_io::get(mod["sh_a_retro"], shA_retro_);
+        if (mod.contains("sh_c_retro")) persist_io::get(mod["sh_c_retro"], shC_retro_);
+        if (mod.contains("coord_td_R")) persist_io::get(mod["coord_td_R"], coord_td_R_diag_);
+        if (mod.contains("coord_cv_dev")) persist_io::get(mod["coord_cv_dev"], coord_cv_diag_);
+        if (mod.contains("rear_land_ticks")) persist_io::get(mod["rear_land_ticks"], rear_land_ticks_);
+        if (mod.contains("rear_push_ticks")) persist_io::get(mod["rear_push_ticks"], rear_push_ticks_);
+        if (mod.contains("swd_press_ticks")) persist_io::get(mod["swd_press_ticks"], swd_press_ticks_);
+        if (mod.contains("swd_overdue_ticks")) persist_io::get(mod["swd_overdue_ticks"], swd_overdue_ticks_);
+        if (mod.contains("td_pull_events")) persist_io::get(mod["td_pull_events"], td_pull_events_);
+        if (mod.contains("sh_b_retro")) persist_io::get(mod["sh_b_retro"], shB_retro_);
+    }
+    // Everything else a tick carries forward (see MEPM_PERSIST_FIELDS).  Last, so the bus replay's and
+    // the applied-gains replay's side effects on these members are overwritten.
+    if (s.contains("persist") && s["persist"].is_object()) {
+        auto const& p = s["persist"];
+#define MEPM_GET(f) if (p.contains(#f)) persist_io::get(p[#f], f);
+        MEPM_PERSIST_FIELDS(MEPM_GET)
+#undef MEPM_GET
+        if (p.contains("legs") && p["legs"].is_array()) {
+            auto const& pls = p["legs"];
+            for (int leg = 0; leg < n_legs_ && leg < int(legs_.size()) && leg < int(pls.size()); ++leg) {
+                Leg& L = legs_[size_t(leg)];
+                if (!L.initialized) continue;
+                auto const& pl = pls[size_t(leg)];
+#define MEPM_GET_LEG(f) if (pl.contains(#f)) persist_io::get(pl[#f], L.f);
+                MEPM_LEG_PERSIST_FIELDS(MEPM_GET_LEG)
+#undef MEPM_GET_LEG
+            }
+        }
     }
 }
 

@@ -245,6 +245,14 @@ func _make_contact_mat() -> PhysicsMaterial:
 	if _contact_mat == null:
 		_contact_mat = PhysicsMaterial.new()
 		_contact_mat.friction = 1.5
+		# DIAGNOSTIC (2026-10-18, the rear-foot drag): OGMA_PICRAWLER_GROUND_FRICTION sets this shared
+		# material (floor, obstacles, feet) -- the only way to lower foot-floor friction, because Godot
+		# combines two `rough` materials by keeping the HIGHER friction, so a per-foot material cannot
+		# go below the floor's.  Unset = 1.5, unchanged.
+		var _gf: String = OS.get_environment("OGMA_PICRAWLER_GROUND_FRICTION")
+		if _gf != "":
+			_contact_mat.friction = max(0.0, _gf.to_float())
+			print("PicrawlerBody: \u26a0 GROUND_FRICTION %.2f (floor, obstacles, feet; diagnostic)" % _contact_mat.friction)
 		_contact_mat.rough    = true
 		_contact_mat.bounce   = 0.0
 		_contact_mat.absorbent = true
@@ -296,7 +304,7 @@ var _limb_mat: PhysicsMaterial = null
 func _make_limb_mat() -> PhysicsMaterial:
 	if _limb_mat == null:
 		_limb_mat = PhysicsMaterial.new()
-		_limb_mat.rough     = true
+		_limb_mat.rough     = _TerrainGym.slip_mu_env() <= 0.0   # smooth under the slip sheet (see _make_leg_contact_mat)
 		_limb_mat.bounce    = 0.0
 		_limb_mat.absorbent = true
 	_limb_mat.friction = limb_friction    # re-read so the slider works live
@@ -316,6 +324,23 @@ func set_limb_friction(v: float) -> void:
 	limb_friction = clampf(v, 0.0, 3.0)
 	if _limb_mat != null:
 		_limb_mat.friction = limb_friction
+
+# THE LEGS UNDER THE SLIP SHEET (terrain_gym.gd, OGMA_PICRAWLER_TERRAIN_SLIP).  Godot gives a contact the `rough`
+# side's friction whenever either side is rough (slide test, 2026-10-26), so rough feet at 1.5 grip any floor at 1.5 at
+# least.  With the sheet on, the leg segments are SMOOTH (same mu): against every rough floor the contact takes the
+# floor's friction — 1.5 on all the old ground, identical — and the sheet's own mu on the sheet.  Off: the shared
+# rough contact material, unchanged.
+var _leg_smooth_mat: PhysicsMaterial = null
+func _make_leg_contact_mat() -> PhysicsMaterial:
+	if _TerrainGym.slip_mu_env() <= 0.0:
+		return _make_contact_mat()
+	if _leg_smooth_mat == null:
+		_leg_smooth_mat = PhysicsMaterial.new()
+		_leg_smooth_mat.friction  = _make_contact_mat().friction
+		_leg_smooth_mat.rough     = false
+		_leg_smooth_mat.bounce    = 0.0
+		_leg_smooth_mat.absorbent = true
+	return _leg_smooth_mat
 
 var _slick_mat: PhysicsMaterial = null
 func _make_slick_mat() -> PhysicsMaterial:
@@ -362,6 +387,19 @@ const LEG_COLORS: Array = [
 	Color(0.30, 0.50, 0.95, 1.0),   # RL (rear-left)   blue
 	Color(0.95, 0.85, 0.20, 1.0),   # RR (rear-right)  yellow
 ]
+# ---- FOOT FORCE ON THE LOWER LEG (2026-10-25, operator) -----------------------------------
+# A raw FSR count is hard to read, so the lower-leg segment itself shows it: its leg colour
+# while the foot is unloaded, PURPLE once contact is sensed, brighter as the load rises
+# (full at FOOT_SHOW_FULL_LOAD of body weight).  The sim drives it from its own contact and
+# foot_load; the bench dashboard sets foot_display_external and drives it from the robot's
+# FSRs (BrainInputs FsrModel: contact at 200 counts, grams through the divider curve).
+# Visual only — no physics, no brain input; skipped headless.
+const FOOT_SHOW_PURPLE := Color(0.62, 0.25, 0.95)
+const FOOT_SHOW_FULL_LOAD := 0.5
+var foot_display_external: bool = false
+var _foot_show_mats: Array = []        # StandardMaterial3D of each lower-leg mesh
+var _foot_show_base: Array = []        # its leg colour
+var _foot_show_state: Array = [-1.0, -1.0, -1.0, -1.0]   # last shown level (skip redundant writes)
 
 # Episode failure thresholds (chassis-COM-relative).  No paired
 # "alive" thresholds — the reward is graded by chassis_y via the
@@ -429,6 +467,18 @@ const FAIL_HEIGHT: float = 0.025     # below this = collapsed
 # FROZEN inside the deadband (output stays 0 there regardless), leak ALWAYS applied,
 # contribution clamped to ≤ SERVO_KI_AUTH_FRAC × max_torque.  0 = off, byte-identical.
 @export var servo_ki: float = 0.0
+# 2026-10-24 — SERVO COMPLIANCE (OGMA_PICRAWLER_SERVO_COMPLY, radians; 0 = off, byte-identical).  The sim servo is a
+# velocity controller that holds its target until the load exceeds its torque cap, so weakening it (leg_strength) does
+# not make it droop: at strength 0.25 the belly still rode 77 mm where the real robot settles near 41.  A hobby servo is
+# a position controller of finite stiffness and settles off target in proportion to the load.  With this set, the
+# motor's force cap scales with the tracking error up to full force at this many radians, so a loaded joint gives
+# until the error carries the load: a spring, as on the robot.  The brain cannot see it (honest joints report the
+# servo model of the command), exactly as on the robot.
+# ⚠ MEASURED INEFFECTIVE (2026-10-24, robot_p1, n = 6 at 0.05-0.3 rad, single seeds at 1-30 rad): the belly stays at
+# 65-76 mm (no load-proportional sag).  Something besides the motor impulse holds these joints (the 6-DOF joint's own
+# springs / limits / damping are the suspects); leg_strength is a cliff (0.01 walks at 63 mm, 0.003 collapses).  A
+# sag model needs the joint model understood first.  Kept, off, with that re-use context.
+var servo_comply_rad: float = 0.0
 const SERVO_KI_TAU: float = 0.4          # leak time constant, seconds
 const SERVO_KI_AUTH_FRAC: float = 0.5    # boost cap, fraction of max_torque
 var _ki_int: Array[float] = []           # 12 accumulators, [joint*4 + leg]
@@ -790,7 +840,8 @@ const AUTO_RESET_OUTER_WALL_RADIUS: float = 9.5  # m
 # could share symmetry if the influence is light enough."  0 = off.  Light = 0.1–0.3.
 @export var leg_symmetry_fr_blend: float = 0.0
 @export var physics_hz: int          = 240
-@export var solver_iterations: int   = 64    # more iterations = constraint chain converges
+@export var solver_iterations: int   = 256   # DEFAULT 256 from 2026-10-19 (operator): 64 did not converge the loaded leg chain (rear feet dragged; Tegotae plan 7.13). OGMA_SOLVER_ITERATIONS=64 reproduces earlier runs    # more iterations = constraint chain converges
+@export var contact_max_penetration: float = 0.002   # m; engine default 10 mm sank the last-built leg (see _ready); env OGMA_PICRAWLER_CONTACT_PENETRATION
 											  # cleanly under contact load (was 32; with 12-DOF
 											  # chain + 4-foot ground contact, 32 left residual
 											  # constraint error → ragdoll twitching).
@@ -1527,6 +1578,18 @@ var _slick_at: int = 0
 var _slick_done: bool = false
 var _lesion_at: int = -1
 var _sched_patches: Array = []   # SETPARAM_AT entries: {t, id, key, val, done}
+# THE HANDOVER BETWEEN THE TWO WALKERS, BY HAND AND ON A TIMER (2026-11-18, operator: "I want to observe the
+# transitions").  [L] flips who owns the legs -- the sequencer's own `engage` (1 = the stepper, 0 = the load-phase
+# walker); the module does the crossfade over its engage_ramp_ticks.  handover_every_s > 0 flips it on a timer (robot
+# seconds at 50 ticks/s; the MOTOR-EPM panel's HANDOVER section, or OGMA_PICRAWLER_HANDOVER_EVERY_S).  An operator's
+# instrument: it sets a parameter a config or a selector could set, and nothing else.  handover_engage is the
+# parameter as last read back from the brain (-1 = this config carries no sequencer), for the HUD and the panel.
+var handover_every_s: float = 0.0
+var handover_engage: float = -1.0
+var handover_walker_gain: float = -1.0   # the walker's amplitude gain as the body log last read it (it winds under the stepper unless homeo_pose_hold is on)
+var _handover_seen_s: float = 0.0
+var _handover_next_tick: int = -1
+var _handover_probed: bool = false
 var _lesion_until: int = 0x7FFFFFFF
 var _lesion_scale: float = 0.2
 # "action" (default) attenuates the leg's COMMANDED MOTION; "torque" caps its torque
@@ -1583,7 +1646,237 @@ var _pending_teleport_flip: int = -1
 # Ramp-debug: last raw belly rangefinder reading (metres), cached at publish so the
 # diag can log the rangefinder output + homeostat state on the hump.
 var _dbg_gc_raw: float = 0.0
+# ---- FORWARD ULTRASONIC MODEL (S1 of the MicroDuck port plan, 2026-10-10) -----------
+# The robot's HC-SR04-class module on the front face: two transducer centres 11 mm
+# above the chassis bottom, 25 mm apart (operator's measurement; the model's "eyes"
+# sit there).  Level with the chassis: there is no downward pitch in the mount
+# (operator, 2026-10-10).  Published as `sense.range` = [distance_m, valid], the
+# robot's exact format (pi_host/src/ogma_host.cpp): a no-echo ping reads max_range_m
+# with valid = 0, never 0 (zero would map "saw nothing" onto "something against the
+# sensor").  Cadence 20 Hz, the driver's measured reliable ceiling (Ultrasonic.hpp);
+# the held reading is published every brain tick, as ground_clearance is.
+# What the model does, and does not do:
+#   * a fan of rays inside the ~15 deg lobe; the nearest echo wins (the real lobe
+#     "reports the nearest thing in a fat lobe", BOM §7);
+#   * an echo returns only from a surface inside the glancing limit: past ~30 deg
+#     off-normal the real echo "reflects away" (BOM §7) and the ping reads empty.
+#     That is the channel's built-in confound: a wall at a glancing angle and open
+#     floor read the same, and only `valid` plus the body's other senses can tell
+#     them apart.  Deliberate (memory: confounds ride in the channel).  It is also
+#     why the level beam does not see the floor: the -5 deg rays reach it ~1 m out
+#     at 85 deg incidence.  A nose-down pitch past ~25 deg would, as on the robot;
+#   * no absorption (carpet), no noise, no servo-whine coupling.  Each is a later
+#     lever with its own switch.
+# OFF by default: with ultrasonic_model false nothing is cast, registered or
+# published and the JSONL carries no range field, so every existing run is
+# byte-identical.
+@export var ultrasonic_model: bool = false      # OGMA_PICRAWLER_ULTRASONIC=1
+# 2026-10-18 — TEGOTAE INSTRUMENTS (docs/plans-and-designs/tegotae_replication_plan.md).
+# energy_log (OGMA_PICRAWLER_ENERGY_LOG=1): the diag line carries the stepper's per-step forward-acceleration energy
+# (ps_acce: [last leg, last mean-square, its backward share, its ticks, steps, baseline, the baseline's backward share], m^2/s^4). Off, byte-identical.
+var _energy_log: bool = OS.get_environment("OGMA_PICRAWLER_ENERGY_LOG") == "1"
+# load_log (OGMA_PICRAWLER_LOAD_LOG=1): every diag line carries the published per-foot
+# load (`fload`, body weights) and the chassis's own ground load (`bload`, body weights,
+# from the solver's normal impulse on the chassis — god's-eye, NEVER published).  The
+# question it answers is whether a lifted foot's weight goes to the other feet (Owaki's
+# "physical communication") or to the belly.  Instrument only: off = the log unchanged.
+@export var load_log: bool = false
+var _chassis_load_ema: float = 0.0
+# com_shift (OGMA_PICRAWLER_COM_SHIFT="dx,dy,dz", metres, chassis frame, +z = front):
+# moves the chassis centre of mass, the weight-distribution change of Owaki et al. 2013.
+# A body FIXTURE for the experiment, not a brain input.  Unset = the body unchanged.
+var com_shift: Vector3 = Vector3.ZERO
+var _com_shift_set: bool = false
+const ULTRASONIC_MAX_RANGE_M: float = 1.5       # driver max_range_m; a no-echo ping reads this, valid 0
+const ULTRASONIC_MIN_RANGE_M: float = 0.02338   # commissioned floor (picrawler_senses.json dim_min)
+const ULTRASONIC_HZ: float = 20.0               # driver Config.hz, measured 2026-09-01
+const ULTRASONIC_GLANCE_DEG: float = 30.0       # past this incidence the echo reflects away
+const ULTRASONIC_MOUNT_ABOVE_BOTTOM: float = 0.011   # transducer centre above the chassis bottom
+# NEAR DEADZONE (operator, 2026-10-25; OGMA_PICRAWLER_US_DEADZONE, metres, 0 = off).  On the robot
+# both front legs in front of the two transducers read ~0.06 m — a jump with no approach — while a
+# real obstacle closes through the avoid reflex's 0.5 / 0.15 m first.  A valid reading closer than
+# this goes out as no echo, here exactly as ogma_host --range-deadzone does, so one config means the
+# same sensor on both bodies.  (The sim's rays do not see the legs; the deadzone still applies to
+# anything that close.)
+var ultrasonic_deadzone_m: float = 0.0
+# Per-leg LIFT GAINS (OGMA_PICRAWLER_FEET_JAC=1; operator 2026-10-26): metres of foot depth below the body per radian of
+# hip2 and of knee at the commanded (slew-limited) pose, along the fused gravity — [g_hip2, g_knee] x 4 on
+# reality.proprio.feet_jac, the same numbers ogma_host --feet-jac publishes (BrainInputs feet_lift_gain).  Read by
+# MotorEPMv2's kinematics-aware press (press_kin).  Off = not published.
+var publish_feet_jac: bool = false
+# TOE POSITIONS (OGMA_PICRAWLER_FEET_XZ=1; 2026-10-26): each toe's horizontal position in the chassis rest frame at the
+# commanded (slew-limited) pose, [x, z] x 4 on reality.proprio.feet_xz — egocentric (the robot knows its commands and its
+# geometry).  Read by LoadPhaseGait's support-gated lift-off.  Off = not published.
+var publish_feet_xz: bool = false
+# The toe TIP's height along the fused gravity, body origin 0, commanded pose, [4] on reality.proprio.toe_y -- the touch
+# modules' height (TouchMemory, EncounterFeatures).  Distinct from feet_y_gravity_cmd_imu, the sim-parity "foot" (shank
+# centre minus half a shank) the gait reads, which sits below the toe by up to L3/2 depending on the pose.  ogma_host
+# --toe-y publishes the same, with the robot's per-leg floor calibration applied; the sim needs none.
+var publish_toe_y: bool = false
+# THE LEG MODEL (2026-11-08, the pose sequencer's input): the construction-time anchors the shared forward kinematics
+# needs (hip1 / hip2 / knee, the three rest origins, the two axes, the toe offset, per leg, in the chassis REST frame) and
+# the action-to-angle mapping, 116 floats on reality.proprio.leg_model every tick (OGMA_PICRAWLER_LEG_MODEL=1).  The body's
+# own geometry is a fact the robot knows about itself; nothing about the world is in it.
+var publish_leg_model: bool = false
+# THE PAD AS THE ROBOT HAS IT (2026-11-22; the first stepper run on the robot, ledger of that date): the robot's toe pads
+# read a force along the leg and little of one across it, and nothing under some tens of grams, while this body's contact
+# is any physics touch.  Two switches make a sim pad miss touches the way the robot's does, to test what the brain does
+# without them: OGMA_PICRAWLER_PAD_BLIND_LEGS "0,1" (sim leg indices: those pads never read -- contact 0, load 0) and
+# OGMA_PICRAWLER_PAD_MIN_LOAD x (a pad reads only once its foot carries x of the body's weight).  Both off = the body as
+# it was (the published arrays are the same values).  The touch cloud and the true swing fraction keep the physics flag.
+var pad_blind: Array = [false, false, false, false]
+var pad_min_load: float = 0.0
+# OGMA_PICRAWLER_PAD_FLICKER_LEGS "0,1" (2026-11-22): those pads read for the first OGMA_PICRAWLER_PAD_FLICKER_TICKS (60) ticks
+# of each contact and then nothing, as the robot's front pads do under a planted toe (22 % and 37 % of planted time at 20 counts).
+var pad_flicker: Array = [false, false, false, false]
+var pad_flicker_ticks: int = 60
+var _pad_on_ticks: Array = [0, 0, 0, 0]
+var _pad_reads: Array = [true, true, true, true]
+# THE FORWARD 8x8 TIME-OF-FLIGHT FIELD (OGMA_PICRAWLER_TOF8=1; 2026-11-04, scripts/tof8.gd): 64 slant ranges on
+# sense.tof8 at 15 Hz from a mount on the front face whose height (OGMA_PICRAWLER_TOF8_HEIGHT_MM above the chassis
+# bottom) and downward pitch (OGMA_PICRAWLER_TOF8_PITCH_DEG) are live: [7]/[8] pitch -/+ 5 deg, [9]/[0] height -/+ 10 mm,
+# [Y] the rays on/off (the model itself toggles with [Y] when it was off).  OGMA_PICRAWLER_TOF8_SELF=0 stops casting the
+# body's own legs.  The rays: green = floor, orange = a thing, magenta = a leg, red = too close, faint = nothing.
+var tof8_model: bool = false
+var _tof8 = null
+var _tof8_view = null
+var _tof8_show: bool = false                    # the field's rays start hidden (operator, 2026-11-08); [Y] shows them
+var _tof8_last_slot: int = -1
+var _tof8_pitch_env: float = 16.0               # the robot's mount since 2026-12-05 (scripts/tof8.gd); the configs from before pin 30 / 70
+var _tof8_height_env: float = 0.062
+var _tof8_fwd_env: float = 0.0
+var _tof8_lat_env: float = 0.0
+# The field's own cloud (operator, 2026-11-04): every return within TOF_CLOUD_MAX_M becomes a voxel in the same
+# odom-carried, body-locked store the touches use, GREEN where the body read floor and YELLOW where it read a thing;
+# 30 s lifetime like the touches (the odometry's drift makes an older claim unlocatable).  Instrument only.
+var tof_cloud_max_m: float = 4.0            # OGMA_PICRAWLER_TOF8_CLOUD_M; the sensor's own reach by default (2026-11-04: the
+                                             # operator wants the terrain ahead in the model before the feet reach it)
+const TOF_CLOUD_VOXEL_M: float = 0.03
+const TOF_COLOR_FLOOR := Color(0.30, 0.90, 0.45, 1.0)
+const TOF_COLOR_THING := Color(0.98, 0.88, 0.20, 1.0)
+var _tof_cloud = null
+var _tof_view = null
+var _tof_casts_drawn: int = 0
+var _tof8_self_env: bool = true
+const _US_AZ_DEG: Array = [-7.5, -3.75, 0.0, 3.75, 7.5]   # the ~15 deg lobe, 5 x 3 rays
+const _US_EL_DEG: Array = [-5.0, 0.0, 5.0]
+var _us_range: float = 1.5
+var _us_valid: float = 0.0
+var _us_true: float = -1.0          # INSTRUMENT (god's-eye): nearest world surface along the body axis at ANY incidence; -1 = none within 5 m
+var _us_last_slot: int = -1
+var _us_pings: int = 0
+var _us_hud: Label = null
+var _reflex_hud: Label = null                  # S3: avoid / intent / stuck / escape, live
+# ---- THE ROOM (gym "room"): a flat floor inside vertical walls, with boxes ----------
+@export var room_size: float = 3.0              # OGMA_PICRAWLER_ROOM_SIZE, metres inside the walls
+# THE STAIRCASE (gym "stairs", 2026-11-07; the careful stepper's bench).  A flat approach, a flight of risers one tread
+# apart along +Z, a landing, and a mirrored down flight, between low side walls.  OGMA_PICRAWLER_STAIRS_H_MM = "graded"
+# (12, 19, 25, 38, 50, 64, 89: the lumber sizes the terrain arena uses, one riser each, taller as it goes), a single
+# number (a fixed flight of OGMA_PICRAWLER_STAIRS_N risers of that height), or a comma list.  _TREAD_M (0.30, longer
+# than the leg span, so the front pair is on the new tread while the rear pair is still below), _START_M (0.5 ahead of
+# the spawn), _WIDTH_M (1.0), _WALLS (1), _DOWN (1).  The surface height under any (x, z) is known to the body for the
+# log only (stairs_truth), never published to the brain.
+var stairs_h_spec: String = "graded"
+var stairs_n: int = 7
+var stairs_tread_m: float = 0.30
+var stairs_start_m: float = 0.50
+var stairs_width_m: float = 1.0
+var stairs_walls: bool = true
+var stairs_down: bool = true
+var _stairs_steps: Array = []        # [z_from, z_to, top_y] per tread, in order along +Z
+var _room_bodies: Array = []                    # the walls and boxes (StaticBody3D), for the contact instrument
+var _room_contact_ticks: int = 0                # INSTRUMENT: ticks with the chassis or a lower leg against a wall/box
+var _room_contact_episodes: int = 0             # INSTRUMENT: rising edges of the above
+var _room_contact_prev: bool = false
+var _room_cells: Dictionary = {}                # INSTRUMENT: visited 0.25 m floor cells (coverage)
+# ---- THE ROBOT'S CAMERA FORMAT (S1): 32x32 luma on sense.camera ----------------------
+# pi_host centre-crops the OV5647's 4:3 frame to a square and area-averages it to 32x32
+# luma (CameraCapture.hpp): the brain's plane is 32x32x1 and its field of view is the
+# sensor's VERTICAL 41.4 deg both ways.  camera_robot renders the sim's raycast camera in
+# exactly that shape and publishes it on the robot's topic, so picrawler_senses.json's
+# epm_vision runs unchanged on both.  It forces vision_res to 32x32; the RGB
+# host.video.color path (publish_vision) is otherwise untouched.
+# MOUNT (measured on the robot 2026-10-25): the lens is on the chassis FRONT face, 40 mm
+# above the chassis bottom, fixed to the body (it pitches and rolls with it).  Before that
+# the sim used the "loom eye" (chassis origin + 0.08 m world-up) — ~70 mm too high and at the
+# body centre.  Pitch assumed level; FOV is the OV5647 datasheet's (not yet measured).
+@export var camera_robot: bool = false          # OGMA_PICRAWLER_CAMERA_ROBOT=1
+const CAMERA_MOUNT_ABOVE_BOTTOM: float = 0.040  # lens centre above the chassis bottom (m)
+const CAMERA_MOUNT_PROUD: float = 0.003         # lens ahead of the front face (m): rays start outside the chassis
+const CAMERA_ROBOT_RES: int = 32
+var _cam_luma: PackedByteArray = PackedByteArray()
+var _cam_mean: float = 0.0                      # INSTRUMENT: mean luma of the last frame
+# ---- DEAD-RECKONED ODOMETRY (S1): odom [x, y, yaw] and place_in [x/L, y/L, cos, sin] --
+# ogma::body::DeadReckon (shared with the robot host) integrates stride_v under
+# ego_heading.  The odom frame is the body frame at the last reset: x_o = the body's
+# forward then, y_o = its +X then.  Egocentric; it drifts, and the drift is measured
+# against the truth as an INSTRUMENT (odom_err), never fed back.  place_in is the duck's
+# place-map input: x, y over a scale and the heading as cos/sin.
+@export var publish_odom: bool = false          # OGMA_PICRAWLER_ODOM=1
+@export var odom_scale_m: float = 2.0           # OGMA_PICRAWLER_ODOM_SCALE: place_in's x/y normaliser (room half + margin)
+var _odom = null                                # DeadReckonNode
+# THE CLOUD OF TOUCHES (2026-11-01, scripts/touch_cloud.gd).  Every rising foot-contact edge
+# stores the toe's commanded-FK position, carried by the body's own odometry and drawn
+# body-locked in PURPLE (the lower legs' contact colour), always, so the odometry's drift is
+# seen as the footprints sliding.  When the config carries a TouchMemory module, its voxels
+# are drawn too, in LAVENDER: two implementations of one idea on one body, so they can
+# disagree visibly.  [X] hides both.  An instrument: nothing in the brain reads this.
+const TouchCloudScript = preload("res://scripts/touch_cloud.gd")
+const Tof8Script = preload("res://scripts/tof8.gd")   # the forward 8x8 time-of-flight field (2026-11-04)
+const TOUCH_LOCAL_COLOR := Color(0.62, 0.25, 0.95)     # = FOOT_SHOW_PURPLE
+const TOUCH_BRAIN_COLOR := Color(0.80, 0.62, 1.00)
+const TOUCH_DRAW_EVERY: int = 5
+var _touch_cloud = null                         # touch_cloud.gd
+# THE SEQUENCER'S TOE TARGETS (2026-11-08): four small spheres, children of the chassis, at PoseSequencer's toe targets
+# (its diag "toe_tgt", in the chassis rest frame): the stepping leg's in orange, the planted ones in cyan.  Shown only
+# while the sequencer is engaged, so the IK's intent can be checked by eye against where the feet are.
+var _seq_markers: Array = []
+var _touch_view_local = null                    # TouchCloud.View
+var _touch_view_brain = null
+var _touch_show: bool = false                   # the clouds start hidden (operator, 2026-11-08); [X] shows them
+var _touch_tick: int = 0
+var _touch_feet_xz: PackedFloat64Array = PackedFloat64Array()
+var _touch_feet_y: PackedFloat64Array = PackedFloat64Array()
+var _touch_brain_n: int = -1                    # -1 = no TouchMemory module seen in the metrics
+var _enc_last_tick: float = -1.0   # the last encounter event row written to the JSONL (enc_events)
+var _tm_last_tick: float = -1.0    # the last terrain-memory prediction-error row written (tm_events)
+var _odom_need_anchor: bool = true
+var _odom_yaw0: float = 0.0
+var _odom_origin_world: Vector3 = Vector3.ZERO
+var _odom_fwd_world: Vector3 = Vector3(0, 0, 1)
+var _odom_right_world: Vector3 = Vector3(1, 0, 0)
+var _odom_err_m: float = 0.0                    # INSTRUMENT: |odom - truth| in the odom frame
+# ---- HONEST vel_ego (S1): stride_v in place of the world-velocity soft oracle ----------
+# The ledger named vel_ego as the one topic to swap to make PlayLoop / PlaceNav legal.
+@export var honest_vel_ego: bool = false        # OGMA_PICRAWLER_HONEST_VEL_EGO=1
+# ---- S2 SCAFFOLDS: a constant speed command and a constant body-relative goal bearing ----
+# Both are SCAFFOLDS, named as such: they stand in for the level-2 loops so the two sockets of
+# the level-1 intent boundary (speed_topic, goal_bearing_topic) can be measured before the
+# thing that will drive them exists.  A constant body-relative bearing of +45 deg means "keep
+# turning": the steady yaw rate it produces is the turn table's entry for that error.  Off
+# unless the env is set; the config must name the topics for either to reach the gait.
+@export var speed_cmd_scaffold: float = NAN      # OGMA_PICRAWLER_SPEED_CMD=<-1..1>
+# ---- the servo current as a SENSE (S3 lever 2's second stuck channel, later): the power
+# model's battery-side current on the robot's topic sense.servo_current [A], instrument-only.
+# Needs the power model on. Off by default (byte-identical).
+@export var publish_current: bool = false        # OGMA_PICRAWLER_PUBLISH_CURRENT=1
+# ---- THE BROWNOUT (2026-11-20, operator): the supply's outage as an event the brain can sense, from the power model's rail
+# (servo_power_model.gd, "THE BROWNOUT AS AN EVENT").  0 = off (byte-identical).  1 = SENSE: resets are counted and published
+# on the robot's topics, sense.hat_reset [count, outages in the last 60 s] and sense.hat_rail [V, the minimum over the last
+# tick]; the body is untouched.  2 = also the CONSEQUENCE: every servo holds still for the outage (the robot's servos are
+# disarmed and their gears hold the pose; its brain is paused, here it keeps ticking against a body that does not answer).
+#   OGMA_PICRAWLER_BROWNOUT=0|1|2   _BROWNOUT_V (2.58)   _BROWNOUT_S (0.008)   _BROWNOUT_OUTAGE_S (2.5)
+# LIVE (2026-11-21, operator): brownout_mode is read every physics step, so the [M] panel's SUPPLY row sets it during a run.
+# It needs the power model, which a windowed run has on by default and a headless run only by env.
+#   OGMA_PICRAWLER_POWER_SEG_CONTACTS=0  the power model without contact reporting on the coxa and upper segments
+@export var brownout_mode: int = 0
+var _bo_freeze: bool = false
+var _bo_rail_ring := PackedFloat32Array()
+var _bo_rail_i: int = 0
+var _bo_frozen_steps: int = 0
+@export var goal_bearing_scaffold_deg: float = NAN   # OGMA_PICRAWLER_GOAL_BEARING_DEG=<deg, + = to body +X>
 var _dbg_contact_swing: float = 0.0   # TRUE swing fraction from the foot-contact sensor
+var _last_foot_contact: PackedFloat64Array = PackedFloat64Array()   # per-leg physics contact, for the log
 var _dbg_fk_cmd_err: float = 0.0      # mean |commanded-FK − achieved-FK| foot height (m)
 var _dbg_fk_valid_err: float = 0.0    # mean |measured-FK − achieved-pose| = FK wiring check
 var _dbg_att_err_acc: float = 0.0     # accel-only attitude error vs exact (deg)
@@ -1629,6 +1922,7 @@ var _gyro_body_last: Vector3 = Vector3.ZERO   # last modelled gyro reading
 #   tc    — cmdlp-angle FK, stance = TRUE physics contact → isolates stance-gate error
 #           (if tc correlates and cmdlp does not, the fix is the load threshold, not FK).
 var _toe_off_c: Array = []                    # construction-frame toe offset per leg (lower_dir·L3/2)
+var _leg_build_custom: bool = false           # diagnostic LEG_BUILD_ORDER in progress
 var _strido_prev_valid: bool = false          # false ⇒ no displacement this tick (reset/suspend)
 var _strido_prev_cmd: Array = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
 var _strido_prev_cmdlp: Array = [Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO]
@@ -2547,6 +2841,18 @@ var _pw_rail_win := PackedFloat32Array()
 var _pw_prev_ang := PackedFloat32Array()
 var _pw_sat_any: bool = false
 const PW_INA_WINDOW_S: float = 0.068
+# The power model in the BODY LOG (2026-11-20, the energy map): sums over the physics steps since the last log line, and two
+# running totals.  Only with the power model on; the keys are pw_* in _emit_jsonl.
+var _pwl_n: int = 0
+var _pwl_i: float = 0.0
+var _pwl_w: float = 0.0
+var _pwl_imax: float = 0.0
+var _pwl_i5max: float = 0.0
+var _pwl_vrmin: float = 3.3
+var _pwl_stall: int = 0
+var _pwl_is := PackedFloat32Array()
+var _pwl_j: float = 0.0                   # battery-side energy since the body was built, J
+var _pwl_q: float = 0.0                   # battery-side charge, A s
 const PW_SAMPLE_S: float = 0.1
 @export var honest_upright: bool = false   # upright/tilt from the fused attitude estimate
 @export var honest_joints:  bool = false   # joints from the servo forward model
@@ -2585,6 +2891,10 @@ var _pending_chassis_freeze: int = 0
 # u values are in brain-command space [-1, +1] which the PD maps to
 # the joint's target_range.
 var _calibrate_mode: bool = false
+# CALIBRATION TILT (2026-11-01, the bench): a rotation about the suspended chassis origin applied
+# to the whole FK-written body — the dashboard sets it from the robot's fused up vector so the
+# twin leans as the robot leans.  Identity (the default) changes nothing: the write is the same.
+var calib_tilt: Basis = Basis.IDENTITY
 # Phase 7.x — when both _calibrate_mode AND _cpg_drive_calibrate are
 # true, the C-mode FK chain reads servo targets from the brain's
 # action channels (action.<joint> = Premotor + CPG blended) every
@@ -2644,9 +2954,6 @@ var hud_hidden:     bool = false
 # (3D lines coloured by what each ray hits — RED = self-occlusion, the
 # camera-inside-chassis tell); M = toggle the camera+LiDAR pixel panels.  For V1
 # vision recon: verify the ray origin clears the chassis + see what the EPM sees.
-var _ray_overlay_on:  bool = false
-var _ray_overlay_mi:  MeshInstance3D = null
-var _ray_overlay_mat: StandardMaterial3D = null
 var _vision_panel_on: bool = false
 const RAY_OVERLAY_SELF_OCCLUSION_M: float = 0.12   # hit nearer than this → RED (origin inside body)
 # 2026-06-13 — vision "brain view": a forward-facing perspective raycast → RGB
@@ -2669,6 +2976,13 @@ const RAY_OVERLAY_SELF_OCCLUSION_M: float = 0.12   # hit nearer than this → RE
 # range figure in the plan shifts -- change it here and re-run the Stage-0 characterisation.
 const VISION_FOV_H_RAD: float = 0.9337511          # 53.5 deg horizontal (OV5647)
 const VISION_FOV_V_RAD: float = 0.7225663          # 41.4 deg vertical   (OV5647, 4:3)
+# MEASURED on the robot (operator, 2026-10-25), camera level, belly on the floor so the lens
+# is 40 mm up: the bottom image row meets the floor 104 mm out -> vertical 2*atan(40/104) =
+# 42.1 deg; two objects at that range just entering at the sides are 111 mm apart ->
+# horizontal 2*atan(55.5/104) = 56.2 deg (ratio 1.39, ~4:3).  The robot's plane is the
+# centre-cropped square, so the robot-format camera uses 42.1 deg both ways.  The legacy
+# RGB path (publish_vision) keeps the datasheet values above.
+const CAMERA_ROBOT_FOV_RAD: float = 0.7343477      # 42.08 deg = 2*atan(40/104)
 # RESOLUTION IS THE OPTIC NERVE, NOT THE PHOTORECEPTOR ARRAY -- and it is named as such.
 # A GPU render is unavailable (Godot --headless disables the rendering server entirely, so a
 # SubViewport readback returns null pixels; the Cell hit this and documented it at
@@ -2757,6 +3071,7 @@ const DISTRESS_RISE: float = 0.006            # accumulate rate × stuck_score
 const DISTRESS_DECAY: float = 0.004           # decay rate × (1 − stuck_score)
 var _distress_pos_history: Array = []         # ring of chassis XZ (Vector2)
 var _distress_node: RefCounted = null         # honest_distress: ogma::body::DistressAccumulator
+var _dbg_sv_ns_planted: int = -1             # feet planted by the stride FSR rule; -1 = not yet known (old distress form)
 var _stuck_deficit: float = 0.0               # fast 2 s net-displacement deficit (stall, 0..1)
 var _tilt_ema: float = 0.0                    # smoothed |tilt| (perch evidence)
 var _distress: float = 0.0                    # slow PERCH×STALL accumulator (the panic signal)
@@ -2828,6 +3143,21 @@ func _ready() -> void:
 	# Apply physics oversampling.
 	Engine.physics_ticks_per_second = physics_hz
 	ProjectSettings.set_setting("physics/3d/solver/solver_iterations", solver_iterations)
+	# CONTACT PENETRATION ALLOWANCE (2026-10-18; Tegotae plan 7.9, ledger 2026-10-18 night).  Godot
+	# Physics 3D lets a contact sink up to 10 mm by default and solves in creation order, so the
+	# LAST-BUILT leg (leg 3, `rr`) settled ~6 mm deeper than the others: the record's "right rear
+	# lowest" corner and a dragging rear foot.  2 mm evens the four feet (within 0.4 mm) and is close
+	# to the real FSR toe's travel.  DEFAULT CHANGED 2026-10-18 (operator) — every sim result before
+	# this date ran at 10 mm; OGMA_PICRAWLER_CONTACT_PENETRATION=0.01 reproduces them.
+	var _pen_env: String = OS.get_environment("OGMA_PICRAWLER_CONTACT_PENETRATION")
+	if _pen_env != "":
+		contact_max_penetration = max(0.0, _pen_env.to_float())
+	var _sp: RID = get_world_3d().space
+	PhysicsServer3D.space_set_param(_sp, PhysicsServer3D.SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION, contact_max_penetration)
+	print("PicrawlerBody: contact max allowed penetration = %.4f m%s, solver iterations = %d" % [
+		PhysicsServer3D.space_get_param(_sp, PhysicsServer3D.SPACE_PARAM_CONTACT_MAX_ALLOWED_PENETRATION),
+		" (env override)" if _pen_env != "" else "",
+		int(PhysicsServer3D.space_get_param(_sp, PhysicsServer3D.SPACE_PARAM_SOLVER_ITERATIONS))])
 
 	# Turbo mode (OGMA_TURBO=1) — wall-decoupled execution.  Combined with
 	# `--fixed-fps <N> --disable-render-loop --headless`, the engine
@@ -2887,6 +3217,10 @@ func _ready() -> void:
 					"key": parts[2], "val": parts[3].to_float(), "done": false})
 			else:
 				push_warning("SETPARAM_AT entry malformed (want tick:module:key:value): " + ent)
+	var hov: String = OS.get_environment("OGMA_PICRAWLER_HANDOVER_EVERY_S")
+	if hov != "":
+		handover_every_s = maxf(0.0, hov.to_float())
+		print("PicrawlerBody: \u26a0 OGMA_PICRAWLER_HANDOVER_EVERY_S=%.1f \u2014 the legs change hands on a timer" % handover_every_s)
 	_abl_init()
 	_abl_parse_env()
 	var ccl: String = OS.get_environment("OGMA_PICRAWLER_CHASSIS_COLLIDE")
@@ -2985,6 +3319,16 @@ func _ready() -> void:
 		servo_signs[k]   = 1.0
 		servo_origins[k] = 0.0
 	_resolve_env()
+	# ⚠ ORDER (found 2026-10-18): the physics setup at the top of _ready() runs BEFORE this call, so
+	# OGMA_SOLVER_ITERATIONS and OGMA_PHYSICS_HZ never reached the engine (the space stayed at 64
+	# iterations; OGMA_PHYSICS_HZ changed this script's normalisations but not the engine rate).
+	# Solver iterations are applied to the space here (the env knob was dead before 2026-10-18).  At 64
+	# the leg joint chain does not converge under load, so the loaded (rear) legs gave way instead of
+	# lifting -- the dragging rear feet, order-dependent, absent on the real robot.  DEFAULT 256 FROM
+	# 2026-10-19 (operator: the slower sim speed matches the robot).  Every sim result before that date
+	# ran at 64; OGMA_SOLVER_ITERATIONS=64 reproduces it (Tegotae plan 7.13).
+	PhysicsServer3D.space_set_param(get_world_3d().space, PhysicsServer3D.SPACE_PARAM_SOLVER_ITERATIONS, solver_iterations)
+	print("PicrawlerBody: solver iterations -> %d" % int(PhysicsServer3D.space_get_param(get_world_3d().space, PhysicsServer3D.SPACE_PARAM_SOLVER_ITERATIONS)))
 	# The power instrument is byte-identical (trace cmp, 2026-10-05), so a WINDOWED run turns it on
 	# for the HUD's power panel; OGMA_PICRAWLER_POWER_MODEL=0 keeps it off.  Headless runs are
 	# unchanged: they opt in through the env, as before.
@@ -3119,6 +3463,20 @@ func _ready() -> void:
 	brain.register_source("FeetYGravityCmdImu", "reality.proprio.feet_y_gravity_cmd_imu",
 		"float32[4]: commanded-FK foot height on a GYRO-FUSED gravity estimate (complementary " +
 		"filter) — fully hardware-realizable, no exact attitude anywhere.", true)
+	if publish_leg_model:
+		brain.register_source("LegModel", "reality.proprio.leg_model",
+			"float32[116]: per leg [hip1, hip2, knee anchors, coxa / upper / lower rest origins, hip2 axis, knee axis, toe offset] (27, chassis rest frame) x 4, then [hip1_rest, hip1_range, hip2_rest, hip2_range, knee_rest, knee_fold, knee_hyperext, knee_widening] — the shared FK's inputs and the action-to-angle map (PoseSequencer, 2026-11-08).", true)
+	if publish_feet_xz:
+		brain.register_source("FeetXz", "reality.proprio.feet_xz",
+			"float32[8]: per leg [x, z] (m) of the toe in the chassis rest frame at the commanded pose — the support polygon LoadPhaseGait's lift-off gate reads.", true)
+	if publish_toe_y:
+		brain.register_source("UpBody", "reality.proprio.up_body",
+			"float32[3]: the body's own gravity-up vector in the body frame (the fused estimate), for levelling body-frame points (TerrainMemory). Published with toe_y.", true)
+		brain.register_source("ToeY", "reality.proprio.toe_y",
+			"float32[4]: per leg height (m) of the toe TIP along the fused gravity, body origin 0, commanded pose — the touch modules' height (ogma_host --toe-y publishes the same, calibrated).", true)
+	if publish_feet_jac:
+		brain.register_source("FeetJac", "reality.proprio.feet_jac",
+			"float32[8]: per leg [d depth/d hip2, d depth/d knee] (m per rad) at the commanded pose along the fused gravity — the lift gains the kinematics-aware press reads (ogma_host --feet-jac publishes the same).", true)
 	brain.register_source("FeetYGravityCmd", "reality.proprio.feet_y_gravity_cmd",
 		"float32[4]: feet_y_gravity computed from COMMANDED servo angles instead of achieved " +
 		"pose — what a hobby-servo robot can actually compute (no position feedback).", true)
@@ -3167,6 +3525,36 @@ func _ready() -> void:
 		"float32[1]: fraction of the frame that is beacon-coloured (looming/LGMD analogue)", true)
 	brain.register_source("GroundClearance", "reality.proprio.ground_clearance",
 		"float32[1]: downward belly ToF/ultrasonic — normalized [0,1] distance from the belly to the ground beneath (0 = belly ON a surface / high-centered; higher = held up). Egocentric replacement for absolute chassis world-Y.", true)
+	if ultrasonic_model:
+		# The FORWARD ultrasonic, on the robot's own topic and in its exact format.  Never
+		# the belly channel (port doc §7.7): forward is obstacle avoidance, down is clearance.
+		brain.register_source("Range", "sense.range",
+			"float32[2]: FORWARD ultrasonic [distance_m, valid] — the robot's HC-SR04-class module on the front face, level, 20 Hz, max 1.5 m. valid=0 means no echo (beyond range OR a glancing surface), and distance then reads max range, never 0. Egocentric. Instrument-only until S1's separation study admits a consumer.", true)
+		print("PicrawlerBody: ULTRASONIC model ON — sense.range [m, valid], %.0f Hz, max %.2f m, lobe +/-7.5 deg, glancing limit %.0f deg, mount %.0f mm above the chassis bottom, no pitch" % [
+			ULTRASONIC_HZ, ULTRASONIC_MAX_RANGE_M, ULTRASONIC_GLANCE_DEG, ULTRASONIC_MOUNT_ABOVE_BOTTOM * 1000.0])
+	if tof8_model:
+		brain.register_source("Tof8", "sense.tof8",
+			"float32[64]: the FORWARD 8x8 time-of-flight field (VL53L5CX class), slant range per zone (m), row-major, row 0 = top, column 0 = left; -1 = no return (beyond 4 m); 15 Hz; a leg in the beam is a return at the leg. The robot publishes the same.", true)
+		print("PicrawlerBody: TOF8 model ON — sense.tof8 [64 m], 15 Hz, 45 deg field, max 4 m, mount %.0f mm above the chassis bottom, pitch %.0f deg down, self-occlusion %s" % [
+			_tof8_height_env * 1000.0, _tof8_pitch_env, "on" if _tof8_self_env else "off"])
+	if camera_robot:
+		vision_res_w = CAMERA_ROBOT_RES
+		vision_res_h = CAMERA_ROBOT_RES
+		brain.register_source("CameraRobot", "sense.camera",
+			"uint8[32×32×1]: the robot's camera plane — luma, the 4:3 frame centre-cropped square (FOV 41.4° both ways), the retinal JL encoder's spec. Egocentric. Instrument-only until admitted.", true)
+		print("PicrawlerBody: CAMERA (robot format) ON — sense.camera 32x32x1 luma, FOV %.1f deg square (measured), capture every %d ticks" % [rad_to_deg(CAMERA_ROBOT_FOV_RAD), VISION_CAPTURE_EVERY])
+	if publish_odom:
+		brain.register_source("Odom", "reality.proprio.odom",
+			"float32[3]: dead-reckoned pose [x m, y m, unwrapped yaw rad] in the body frame at the last reset (x = forward then, y = body +X then), from stride_v under ego_heading (ogma::body::DeadReckon, shared with the robot). Egocentric; drifts.", true)
+		brain.register_source("PlaceIn", "reality.proprio.place_in",
+			"float32[4]: the place map's input — [x/L, y/L, cos yaw, sin yaw] from odom, L = odom_scale_m. Egocentric.", true)
+		print("PicrawlerBody: ODOM ON — reality.proprio.odom [x, y, yaw] + place_in [x/%.1f, y/%.1f, cos, sin] from stride_v and ego_heading" % [odom_scale_m, odom_scale_m])
+	if honest_vel_ego:
+		print("PicrawlerBody: HONEST vel_ego ON — [stride_v.x, stride_v.y] replaces the world-velocity soft oracle")
+	if not is_nan(speed_cmd_scaffold):
+		print("PicrawlerBody: S2 SCAFFOLD — constant speed command %.2f on reality.proprio.speed_cmd" % speed_cmd_scaffold)
+	if not is_nan(goal_bearing_scaffold_deg):
+		print("PicrawlerBody: S2 SCAFFOLD — constant body-relative goal bearing %.1f deg on reality.proprio.goal_bearing" % goal_bearing_scaffold_deg)
 	brain.register_source("Upright", "reality.proprio.upright",
 		"float32[1]: chassis up-vector alignment with gravity (1 = upright, 0 = on its side, -1 = inverted) from the IMU. Gates keyframe baking on posture validity (don't learn from a flipped body).", true)
 	# 2026-06-01 Stage 3.A — per-servo torque proprio. Normalized to [-1, 1]
@@ -3455,6 +3843,7 @@ func _resolve_env() -> void:
 			  "OGMA_PICRAWLER_DIAG_INTERVAL", "OGMA_PICRAWLER_MC_PERIOD",
 			  "OGMA_LEG_STRENGTH", "OGMA_RESET_MODE", "OGMA_PICRAWLER_CONFIG",
 			  "OGMA_PICRAWLER_SERVO_KI",
+			  "OGMA_PICRAWLER_SERVO_COMPLY",
 			  "OGMA_PICRAWLER_STAB_Y_NORM", "OGMA_PICRAWLER_STAB_SPEED",
 			  "OGMA_PICRAWLER_STAB_GAIN",
 			  "OGMA_PICRAWLER_ANTIROT_THRESHOLD", "OGMA_PICRAWLER_ANTIROT_SCALE",
@@ -3518,7 +3907,12 @@ func _resolve_env() -> void:
 			  "OGMA_PICRAWLER_HONEST_JOINTS",
 			  "OGMA_PICRAWLER_HONEST_IMU",
 			  "OGMA_PICRAWLER_POWER_MODEL", "OGMA_PICRAWLER_POWER_LOG",
-			  "OGMA_PICRAWLER_HONEST_TORQUE_CAP", "OGMA_PICRAWLER_HONEST_HOLD_CAP"]:
+			  "OGMA_PICRAWLER_HONEST_TORQUE_CAP", "OGMA_PICRAWLER_HONEST_HOLD_CAP",
+			  "OGMA_PICRAWLER_ULTRASONIC", "OGMA_PICRAWLER_US_DEADZONE", "OGMA_PICRAWLER_FEET_JAC", "OGMA_PICRAWLER_FEET_XZ", "OGMA_PICRAWLER_TOE_Y", "OGMA_PICRAWLER_LEG_MODEL", "OGMA_PICRAWLER_PAD_BLIND_LEGS", "OGMA_PICRAWLER_PAD_MIN_LOAD", "OGMA_PICRAWLER_PAD_FLICKER_LEGS", "OGMA_PICRAWLER_PAD_FLICKER_TICKS", "OGMA_PICRAWLER_STAIRS_H_MM", "OGMA_PICRAWLER_STAIRS_N", "OGMA_PICRAWLER_STAIRS_TREAD_M", "OGMA_PICRAWLER_STAIRS_START_M", "OGMA_PICRAWLER_STAIRS_WIDTH_M", "OGMA_PICRAWLER_STAIRS_WALLS", "OGMA_PICRAWLER_STAIRS_DOWN", "OGMA_PICRAWLER_TOF8", "OGMA_PICRAWLER_TOF8_PITCH_DEG", "OGMA_PICRAWLER_TOF8_HEIGHT_MM", "OGMA_PICRAWLER_TOF8_FWD_MM", "OGMA_PICRAWLER_TOF8_LAT_MM", "OGMA_PICRAWLER_TOF8_SELF", "OGMA_PICRAWLER_TOF8_CLOUD_M", "OGMA_PICRAWLER_ROOM_SIZE",
+			  "OGMA_PICRAWLER_CAMERA_ROBOT", "OGMA_PICRAWLER_ODOM", "OGMA_PICRAWLER_ODOM_SCALE",
+			  "OGMA_PICRAWLER_HONEST_VEL_EGO", "OGMA_PICRAWLER_SPEED_CMD", "OGMA_PICRAWLER_GOAL_BEARING_DEG",
+			  "OGMA_PICRAWLER_PUBLISH_CURRENT", "OGMA_PICRAWLER_BROWNOUT",
+			  "OGMA_PICRAWLER_LOAD_LOG", "OGMA_PICRAWLER_COM_SHIFT"]:
 		var v: String = OS.get_environment(k)
 		if v == "": continue
 		match k:
@@ -3530,6 +3924,7 @@ func _resolve_env() -> void:
 			"OGMA_PICRAWLER_MC_PERIOD":      mc_episode_period = max(0, v.to_int())
 			"OGMA_LEG_STRENGTH":             leg_strength = max(0.0, v.to_float())
 			"OGMA_PICRAWLER_SERVO_KI":       servo_ki = max(0.0, v.to_float())
+			"OGMA_PICRAWLER_SERVO_COMPLY":   servo_comply_rad = max(0.0, v.to_float())
 			"OGMA_RESET_MODE":               if v in _RESET_MODE_CHOICES: reset_mode = v
 			"OGMA_PICRAWLER_CONFIG":         config_path = v
 			"OGMA_PICRAWLER_STAB_Y_NORM":    stability_y_norm = clamp(v.to_float(), 0.0, 1.0)
@@ -3550,9 +3945,59 @@ func _resolve_env() -> void:
 			"OGMA_PICRAWLER_HONEST_JOINTS":     honest_joints     = (v != "0" and v != "")
 			"OGMA_PICRAWLER_HONEST_IMU":        honest_imu        = (v != "0" and v != "")
 			"OGMA_PICRAWLER_POWER_MODEL":       power_model       = (v != "0" and v != "")
+			"OGMA_PICRAWLER_LOAD_LOG":          load_log          = (v != "0" and v != "")
+			"OGMA_PICRAWLER_COM_SHIFT":
+				var _cs: PackedStringArray = v.split(",")
+				if _cs.size() == 3:
+					com_shift = Vector3(_cs[0].to_float(), _cs[1].to_float(), _cs[2].to_float())
+					_com_shift_set = true
+					print("PicrawlerBody: \u26a0 COM_SHIFT %s m (chassis frame) \u2014 weight-distribution fixture" % [com_shift])
 			"OGMA_PICRAWLER_POWER_LOG":         _power_log_path = v; power_model = true
 			"OGMA_PICRAWLER_HONEST_TORQUE_CAP": honest_torque_cap = maxf(0.0, v.to_float())
 			"OGMA_PICRAWLER_HONEST_HOLD_CAP":   honest_hold_cap   = maxf(0.0, v.to_float())
+			"OGMA_PICRAWLER_ULTRASONIC":        ultrasonic_model  = (v != "0" and v != "")
+			"OGMA_PICRAWLER_US_DEADZONE":       ultrasonic_deadzone_m = maxf(0.0, v.to_float())
+			"OGMA_PICRAWLER_FEET_JAC":          publish_feet_jac  = (v != "0" and v != "")
+			"OGMA_PICRAWLER_FEET_XZ":           publish_feet_xz   = (v != "0" and v != "")
+			"OGMA_PICRAWLER_TOE_Y":             publish_toe_y     = (v != "0" and v != "")
+			"OGMA_PICRAWLER_LEG_MODEL":         publish_leg_model = (v != "0" and v != "")
+			"OGMA_PICRAWLER_PAD_BLIND_LEGS":
+				for tok in v.split(",", false):
+					if tok.strip_edges().is_valid_int() and int(tok) >= 0 and int(tok) < 4: pad_blind[int(tok)] = true
+				print("picrawler_body: pads blind on sim legs ", pad_blind)
+			"OGMA_PICRAWLER_PAD_FLICKER_LEGS":
+				for tok in v.split(",", false):
+					if tok.strip_edges().is_valid_int() and int(tok) >= 0 and int(tok) < 4: pad_flicker[int(tok)] = true
+				print("picrawler_body: pads that go silent after a contact's first ticks on sim legs ", pad_flicker)
+			"OGMA_PICRAWLER_PAD_FLICKER_TICKS":
+				pad_flicker_ticks = maxi(1, v.to_int())
+				print("picrawler_body: a flickering pad reads for ", pad_flicker_ticks, " ticks of each contact")
+			"OGMA_PICRAWLER_PAD_MIN_LOAD":
+				pad_min_load = maxf(0.0, v.to_float())
+				print("picrawler_body: a pad reads from ", pad_min_load, " of the body's weight")
+			"OGMA_PICRAWLER_TOF8":              tof8_model        = (v != "0" and v != "")
+			"OGMA_PICRAWLER_TOF8_PITCH_DEG":    _tof8_pitch_env   = v.to_float()
+			"OGMA_PICRAWLER_TOF8_HEIGHT_MM":    _tof8_height_env  = v.to_float() / 1000.0
+			"OGMA_PICRAWLER_TOF8_FWD_MM":       _tof8_fwd_env     = v.to_float() / 1000.0
+			"OGMA_PICRAWLER_TOF8_LAT_MM":       _tof8_lat_env     = v.to_float() / 1000.0
+			"OGMA_PICRAWLER_TOF8_CLOUD_M":      tof_cloud_max_m   = maxf(0.1, v.to_float())
+			"OGMA_PICRAWLER_TOF8_SELF":         _tof8_self_env    = (v != "0" and v != "")
+			"OGMA_PICRAWLER_ROOM_SIZE":         room_size         = clampf(v.to_float(), 1.0, 18.0)
+			"OGMA_PICRAWLER_STAIRS_H_MM":       stairs_h_spec     = v
+			"OGMA_PICRAWLER_STAIRS_N":          stairs_n          = clampi(v.to_int(), 1, 30)
+			"OGMA_PICRAWLER_STAIRS_TREAD_M":    stairs_tread_m    = clampf(v.to_float(), 0.08, 2.0)
+			"OGMA_PICRAWLER_STAIRS_START_M":    stairs_start_m    = clampf(v.to_float(), 0.2, 5.0)
+			"OGMA_PICRAWLER_STAIRS_WIDTH_M":    stairs_width_m    = clampf(v.to_float(), 0.4, 6.0)
+			"OGMA_PICRAWLER_STAIRS_WALLS":      stairs_walls      = (v != "0" and v != "")
+			"OGMA_PICRAWLER_STAIRS_DOWN":       stairs_down       = (v != "0" and v != "")
+			"OGMA_PICRAWLER_CAMERA_ROBOT":      camera_robot      = (v != "0" and v != "")
+			"OGMA_PICRAWLER_ODOM":              publish_odom      = (v != "0" and v != "")
+			"OGMA_PICRAWLER_ODOM_SCALE":        odom_scale_m      = maxf(0.1, v.to_float())
+			"OGMA_PICRAWLER_HONEST_VEL_EGO":    honest_vel_ego    = (v != "0" and v != "")
+			"OGMA_PICRAWLER_SPEED_CMD":         speed_cmd_scaffold = clampf(v.to_float(), -1.0, 1.0)
+			"OGMA_PICRAWLER_GOAL_BEARING_DEG":  goal_bearing_scaffold_deg = v.to_float()
+			"OGMA_PICRAWLER_PUBLISH_CURRENT":   publish_current   = (v != "0" and v != ""); if publish_current: power_model = true
+			"OGMA_PICRAWLER_BROWNOUT":          brownout_mode     = clampi(v.to_int(), 0, 2); if brownout_mode > 0: power_model = true
 			"OGMA_PICRAWLER_PUBLISH_VISION":    publish_vision    = (v != "0" and v != "")
 			"OGMA_PICRAWLER_VISION_STABILIZED": vision_stabilized = (v != "0" and v != "")
 			"OGMA_PICRAWLER_VISION_STEER":      vision_steer      = (v != "0" and v != "")
@@ -3781,12 +4226,16 @@ func _resolve_env() -> void:
 # World — minimal flat floor
 # ---------------------------------------------------------------------------
 # World geometry lives under a WorldRoot container so the gym can be swapped
-# live (KEY_1 = arena / KEY_2 = corridor) — freeing WorldRoot and rebuilding
+# live (KEY_1 = arena / KEY_2 = corridor / KEY_5 = room) — freeing WorldRoot and rebuilding
 # drops the SAME robot + brain (an experienced agent) into a new scenario
 # WITHOUT a scene reload (the brain stays in memory, fully continuous).
 var _world_root: Node3D = null
 var _gym_mode_active: String = ""
 var _gym_mode_override: String = ""   # set by the KEY_1/KEY_2 hotkeys; wins over config/env
+# THE TERRAIN ARENA (gym "terrain", KEY_6) — see scripts/terrain_gym.gd.  Holds the seeded
+# layout, so the per-tick log can label the ground under the chassis from the same spec.
+const _TerrainGym = preload("res://scripts/terrain_gym.gd")
+var _terrain_gym = null
 
 func _build_world() -> void:
 	_world_root = Node3D.new()
@@ -3795,7 +4244,15 @@ func _build_world() -> void:
 	_rebuild_world_contents()
 
 func _rebuild_world_contents() -> void:
+	# The terrain arena builds its own floor (a heightmap); every other gym keeps the box below.
+	var mode0: String = _gym_mode_override if _gym_mode_override != "" \
+		else ExperimentConfig.resolve_picrawler_gym_mode("").to_lower()
+	if mode0 == "terrain":
+		_gym_mode_active = mode0
+		_build_terrain_gym()
+		return
 	var floor_body := StaticBody3D.new()
+	floor_body.set_meta("ogma_floor", true)       # instrument tag (load_log `fcol`); no physics effect
 	floor_body.collision_layer = _LAYER_WORLD
 	floor_body.collision_mask  = _world_collision_mask()
 	floor_body.physics_material_override = _make_contact_mat()
@@ -3827,6 +4284,12 @@ func _rebuild_world_contents() -> void:
 	if mode == "corridor":
 		_build_corridor()
 		return
+	if mode == "room":
+		_build_room()
+		return
+	if mode == "stairs":
+		_build_stairs()
+		return
 
 	# Concentric reference rings on the floor.  Visual-only (no collision)
 	# to make body motion legible — distance from origin at a glance.
@@ -3842,6 +4305,89 @@ func _rebuild_world_contents() -> void:
 	# terrain seed (0) so all body seeds see the SAME layout — preserves
 	# paired-seed A/B comparability.
 	_build_terrain()
+
+func _build_terrain_gym() -> void:
+	_pyramid_xz_positions.clear()
+	_pyramid_xz_radii.clear()
+	_pyramid_engagement_counts.clear()
+	_pyramid_meshes.clear()
+	_pyramid_default_mats.clear()
+	var sv: String = OS.get_environment("OGMA_PICRAWLER_TERRAIN_SEED")
+	var seed_v: int = 0
+	if sv == "seed":
+		seed_v = OS.get_environment("OGMA_SEED").to_int()
+	elif sv != "":
+		seed_v = sv.to_int()
+	_terrain_gym = _TerrainGym.new(seed_v)
+	_terrain_gym.build(_world_root, _make_contact_mat(), _make_wedge_mat(), _LAYER_WORLD,
+		_world_collision_mask(), DisplayServer.get_name() != "headless")
+	_build_floor_rings()
+
+# Highest world surface under a square of half-width `half` around (x, z), world layer only
+# (the robot is never hit).  Used to drop an in-place reset ONTO raised terrain.
+func _world_surface_max(x: float, z: float, half: float) -> float:
+	var ss := get_world_3d().direct_space_state
+	if ss == null:
+		return 0.0
+	var best: float = 0.0
+	# Rays exactly on a heightmap grid vertex can pass through it (Godot Physics: 273 / 4000 on-vertex
+	# vs 0 / 4000 off-grid, measured 2026-10-25), so every ray is nudged off the 4 cm grid.
+	for o in [Vector2.ZERO, Vector2(half, half), Vector2(-half, half), Vector2(half, -half), Vector2(-half, -half)]:
+		var px: float = x + o.x + 0.0137
+		var pz: float = z + o.y + 0.0091
+		var q := PhysicsRayQueryParameters3D.create(Vector3(px, 10.0, pz), Vector3(px, -1.0, pz))
+		q.collision_mask = _LAYER_WORLD
+		var h := ss.intersect_ray(q)
+		if not h.is_empty():
+			best = maxf(best, float(h.position.y))
+	return best
+
+# TERRAIN TEST AIDS (instruments, off unless set).  OGMA_PICRAWLER_TERRAIN_SPAWN="x,z[,yaw_deg]": at tick 60 the body is
+# reset to that point, set down on the surface (the in-place reset path).  OGMA_PICRAWLER_PENETRATION=N: every N ticks
+# print {"event":"PEN", ...}: each lower leg's capsule tip against the ground straight under it (an off-grid ray — rays
+# exactly on a heightmap vertex can pass through, 2026-10-25), negative = the tip is below the surface.
+var _ter_spawn_done: bool = false
+func _terrain_test_aids() -> void:
+	if not _ter_spawn_done and tick_counter == 60:
+		_ter_spawn_done = true
+		var sp: String = OS.get_environment("OGMA_PICRAWLER_TERRAIN_SPAWN")
+		if sp != "":
+			var parts := sp.split(",")
+			if parts.size() >= 2:
+				var sx: float = parts[0].to_float()
+				var sz: float = parts[1].to_float()
+				_pending_reset_offset = Vector3(sx, _world_surface_max(sx, sz, 0.18), sz) \
+					- Vector3(_chassis_rest_xform.origin.x, 0.0, _chassis_rest_xform.origin.z)
+				_pending_manual_reset = true
+				print("PicrawlerBody: [terrain] test spawn at (%.2f, %.2f)" % [sx, sz])
+	var pen_every: int = OS.get_environment("OGMA_PICRAWLER_PENETRATION").to_int()
+	if pen_every <= 0 or tick_counter % pen_every != 0:
+		return
+	var ss := get_world_3d().direct_space_state
+	if ss == null:
+		return
+	var tips: Array = []
+	var worst: float = 1.0
+	for i in range(_lowers.size()):
+		var tip: Vector3 = _lowers[i].global_transform.origin
+		for c in _lowers[i].get_children():
+			if c is CollisionShape3D and (c as CollisionShape3D).shape is CapsuleShape3D:
+				var gt: Transform3D = (c as CollisionShape3D).global_transform
+				var half: float = ((c as CollisionShape3D).shape as CapsuleShape3D).height * 0.5
+				var a: Vector3 = gt.origin + gt.basis.y * half
+				var b: Vector3 = gt.origin - gt.basis.y * half
+				tip = a if a.y < b.y else b
+				break
+		var q := PhysicsRayQueryParameters3D.create(Vector3(tip.x + 0.0137, 5.0, tip.z + 0.0091), Vector3(tip.x + 0.0137, -1.0, tip.z + 0.0091))
+		q.collision_mask = _LAYER_WORLD
+		var h := ss.intersect_ray(q)
+		var ground: float = float(h.position.y) if not h.is_empty() else -1.0
+		var gap: float = tip.y - ground
+		worst = minf(worst, gap)
+		tips.append([snappedf(tip.x, 0.001), snappedf(tip.z, 0.001), snappedf(gap, 0.0001)])
+	var cp: Vector3 = _chassis.global_transform.origin
+	print(JSON.stringify({"event": "PEN", "t": tick_counter, "r": snappedf(Vector2(cp.x, cp.z).length(), 0.01),
+		"worst": snappedf(worst, 0.0001), "tips": tips}))
 
 func _build_floor_rings() -> void:
 	var ring_radii: PackedFloat32Array = PackedFloat32Array(
@@ -4086,6 +4632,150 @@ func _build_terrain() -> void:
 # use _make_wedge_mat() (mu=3.0, as the arena's containment ramps) so a grazing
 # body follows the slope instead of tumbling.
 # ---------------------------------------------------------------------------
+# THE ROOM — gym "room" (S1 of the MicroDuck port plan, 2026-10-10).  A room_size x
+# room_size flat floor inside four VERTICAL walls, with three boxes.  Flat on purpose:
+# terrain is not a confound here; the question this gym asks is whether the body sees
+# a wall before it hits it and learns to leave it.  The arena and the corridor have no
+# vertical surface at all (45 deg ramps, a 30 deg self-centring trench), which is why
+# the forward ultrasonic never had a scenario.  Fixed layout, no seed, so paired-seed
+# A/Bs see the same room; the (d) test moves the boxes mid-run.  Spawn is the origin,
+# facing +Z, so the first thing the beam sees is the far wall at half the room.
+func _build_room() -> void:
+	_pyramid_xz_positions.clear()
+	_pyramid_xz_radii.clear()
+	_pyramid_engagement_counts.clear()
+	_pyramid_meshes.clear()
+	_pyramid_default_mats.clear()
+	_room_bodies.clear()
+	_room_cells.clear()
+	_room_contact_ticks = 0
+	_room_contact_episodes = 0
+	_room_contact_prev = false
+	_build_floor_rings()
+	var half: float = room_size * 0.5
+	var wall_h: float = 0.30          # the ultrasonic sits ~0.09 m up; the walls are well above it
+	var wall_t: float = 0.10
+	var wall_mat := StandardMaterial3D.new()
+	wall_mat.albedo_color = Color(0.55, 0.50, 0.42, 1.0)
+	wall_mat.roughness = 0.9
+	for spec in [
+		[Vector3(0.0, wall_h * 0.5,  half + wall_t * 0.5), Vector3(room_size + 2.0 * wall_t, wall_h, wall_t)],
+		[Vector3(0.0, wall_h * 0.5, -half - wall_t * 0.5), Vector3(room_size + 2.0 * wall_t, wall_h, wall_t)],
+		[Vector3( half + wall_t * 0.5, wall_h * 0.5, 0.0), Vector3(wall_t, wall_h, room_size)],
+		[Vector3(-half - wall_t * 0.5, wall_h * 0.5, 0.0), Vector3(wall_t, wall_h, room_size)],
+	]:
+		_room_add_box(spec[0], spec[1], wall_mat)
+	# Three boxes at body scale (the chassis is ~0.1 m across, the standing body ~0.25 m).
+	var box_mat := StandardMaterial3D.new()
+	box_mat.albedo_color = Color(0.70, 0.35, 0.25, 1.0)
+	box_mat.roughness = 0.9
+	for spec in [
+		[Vector3( 0.8, 0.15,  0.9), Vector3(0.30, 0.30, 0.30)],
+		[Vector3(-1.0, 0.15, -0.6), Vector3(0.30, 0.30, 0.30)],
+		[Vector3(-0.6, 0.10,  0.9), Vector3(0.20, 0.20, 0.50)],
+	]:
+		_room_add_box(spec[0], spec[1], box_mat)
+	print("PicrawlerBody: [gym] ROOM %.1f x %.1f m, walls %.2f m high, 3 boxes; spawn at the origin facing +Z" % [room_size, room_size, wall_h])
+
+# THE STAIRCASE (gym "stairs").  Treads are solid boxes from -0.1 m up to their top; the first riser stands
+# stairs_start_m ahead of the spawn.  Heights from stairs_h_spec; the landing is two treads long; the down flight
+# mirrors the up flight; low walls either side keep the wanderer on the stairs.
+func _stairs_heights() -> Array:
+	var spec: String = stairs_h_spec.strip_edges().to_lower()
+	if spec == "" or spec == "graded":
+		return [0.012, 0.019, 0.025, 0.038, 0.050, 0.064, 0.089]
+	if spec.find(",") >= 0:
+		var out: Array = []
+		for tok in spec.split(","):
+			if tok.strip_edges() != "": out.append(maxf(0.0, tok.to_float() / 1000.0))
+		return out
+	var h: float = maxf(0.0, spec.to_float() / 1000.0)
+	var fixed: Array = []
+	for i in range(stairs_n): fixed.append(h)
+	return fixed
+
+func _build_stairs() -> void:
+	_pyramid_xz_positions.clear()
+	_pyramid_xz_radii.clear()
+	_pyramid_engagement_counts.clear()
+	_pyramid_meshes.clear()
+	_pyramid_default_mats.clear()
+	_room_bodies.clear()
+	_stairs_steps.clear()
+	_build_floor_rings()
+	var rises: Array = _stairs_heights()
+	var tread_mat := StandardMaterial3D.new()
+	tread_mat.albedo_color = Color(0.62, 0.48, 0.30, 1.0)   # plywood
+	tread_mat.roughness = 0.9
+	var wall_mat := StandardMaterial3D.new()
+	wall_mat.albedo_color = Color(0.55, 0.50, 0.42, 1.0)
+	wall_mat.roughness = 0.9
+	var bottom: float = -0.10
+	var z: float = stairs_start_m
+	var top: float = 0.0
+	var landing: float = 2.0 * stairs_tread_m
+	# the up flight
+	for h in rises:
+		top += float(h)
+		var length: float = stairs_tread_m if h != rises[rises.size() - 1] else landing
+		_stairs_steps.append([z, z + length, top])
+		_room_add_box(Vector3(0.0, (bottom + top) * 0.5, z + length * 0.5), Vector3(stairs_width_m, top - bottom, length), tread_mat)
+		z += length
+	# the down flight: the same risers in reverse
+	if stairs_down:
+		for i in range(rises.size() - 1, -1, -1):
+			top -= float(rises[i])
+			if top <= 1e-6: break
+			_stairs_steps.append([z, z + stairs_tread_m, top])
+			_room_add_box(Vector3(0.0, (bottom + top) * 0.5, z + stairs_tread_m * 0.5), Vector3(stairs_width_m, top - bottom, stairs_tread_m), tread_mat)
+			z += stairs_tread_m
+	var z_end: float = z + 1.0
+	if stairs_walls:
+		var wall_h: float = 0.30
+		var wall_t: float = 0.05
+		var z_from: float = -0.5
+		var length: float = z_end - z_from
+		for sx in [-1.0, 1.0]:
+			_room_add_box(Vector3(sx * (stairs_width_m * 0.5 + wall_t * 0.5), wall_h * 0.5, z_from + length * 0.5), Vector3(wall_t, wall_h, length), wall_mat)
+	var hs: Array = []
+	for h in rises: hs.append(int(round(float(h) * 1000.0)))
+	print("PicrawlerBody: [gym] STAIRS risers %s mm, tread %.2f m, first riser %.2f m ahead, width %.1f m, walls %s, down flight %s; %d treads to z = %.2f m" % [
+		str(hs), stairs_tread_m, stairs_start_m, stairs_width_m, str(stairs_walls), str(stairs_down), _stairs_steps.size(), z])
+
+# The toe tip's world position from the physics body (the lower leg's transform through the construction toe offset).
+func _toe_world(i: int) -> Vector3:
+	if i < 0 or i >= _lowers.size() or _lowers[i] == null: return Vector3.ZERO
+	var off = _toe_off_c[i] if i < _toe_off_c.size() else Vector3.ZERO
+	if off is Transform3D: return (_lowers[i].global_transform * (off as Transform3D)).origin
+	return _lowers[i].global_transform * (off as Vector3)
+
+# The surface height at a world (x, z) on the staircase: the tread's top, else the floor (0).  God's-eye, for the log.
+func stairs_truth_y(x: float, z: float) -> float:
+	if absf(x) > stairs_width_m * 0.5: return 0.0
+	for st in _stairs_steps:
+		if z >= float(st[0]) and z < float(st[1]): return float(st[2])
+	return 0.0
+
+func _room_add_box(center: Vector3, size: Vector3, mat: StandardMaterial3D) -> void:
+	var body := StaticBody3D.new()
+	body.collision_layer = _LAYER_WORLD
+	body.collision_mask  = _world_collision_mask()
+	body.physics_material_override = _make_wedge_mat()
+	var cs := CollisionShape3D.new()
+	var bs := BoxShape3D.new()
+	bs.size = size
+	cs.shape = bs
+	body.add_child(cs)
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = size
+	mi.mesh = bm
+	mi.set_surface_override_material(0, mat)
+	body.add_child(mi)
+	body.position = center
+	_world_root.add_child(body)
+	_room_bodies.append(body)
+
 func _build_corridor() -> void:
 	var chan_half:    float = 0.75    # half-width of the flat channel floor -> 1.5 m walkable
 	var corridor_len: float = 9.5     # +Z extent of the curriculum (fits the 20x20 floor)
@@ -4374,6 +5064,7 @@ func _switch_gym(mode: String) -> void:
 	_pyramid_meshes.clear()
 	_pyramid_default_mats.clear()
 	_nearest_pyramid_idx = -1
+	_terrain_gym = null
 	# Rebuild the world in the new mode.
 	_world_root = Node3D.new()
 	_world_root.name = "WorldRoot"
@@ -4403,8 +5094,10 @@ func _surface_y_at(x: float, z: float) -> float:
 	return float(h.position.y) if not h.is_empty() else 0.0
 
 func _teleport_to_ramp() -> void:
-	if _gym_mode_active != "corridor":
-		_ui_notify("[teleport] the ramp only exists in the corridor gym (press 2)")
+	# The corridor's ramp by default; on the stairs and the terrain the same drop lands wherever TELEPORT_XZ says, on
+	# the surface there (2026-11-07: the way to put the body belly-up on a tread and watch the reset fire).
+	if _gym_mode_active not in ["corridor", "stairs", "terrain"]:
+		_ui_notify("[teleport] the drop exists in the corridor, stairs and terrain gyms (press 2 / 6)")
 		return
 	var tx: float = 0.0
 	var tz: float = 3.0   # hump peak by default
@@ -4424,6 +5117,37 @@ func _teleport_to_ramp() -> void:
 			surf_y = h.position.y
 	_pending_teleport = Vector3(tx, surf_y, tz)   # applied next physics frame
 
+# The view goes with the robot when the HARNESS moves it (a teleport, a reset): the orbit camera is carried by the same
+# horizontal jump, with no slide across the world, and its floor reference by the change of ground height between the two
+# places, so a drop onto high ground does not leave the camera under the terrain (operator, 2026-11-18).  Windowed only;
+# it reads the world and touches no physics.  Call from the physics step (the ground is found by a ray).
+func _camera_carry(from: Vector3, to: Vector3) -> void:
+	var selftest: bool = OS.get_environment("OGMA_CAMERA_SELFTEST") == "1"   # run it headless and print the view before and after
+	if DisplayServer.get_name() == "headless" and not selftest:
+		return
+	var cam: Node = get_tree().get_root().find_child("Camera3D", true, false)
+	if cam == null or not cam.has_method("carry_with_target"):
+		return
+	var ss := get_world_3d().direct_space_state
+	var gy: Array = [0.0, 0.0]   # the WORLD's surface under each place (the body's own parts are not ground)
+	if ss != null:
+		var k: int = 0
+		for at in [from, to]:
+			var q := PhysicsRayQueryParameters3D.create(Vector3(at.x, 5.0, at.z), Vector3(at.x, -1.0, at.z))
+			q.collision_mask = _LAYER_WORLD
+			var h := ss.intersect_ray(q)
+			if not h.is_empty():
+				gy[k] = float(h.position.y)
+			k += 1
+	var before: Vector3 = (cam as Node3D).global_position - Vector3(from.x, float(gy[0]), from.z)
+	cam.call("carry_with_target", Vector3(to.x - from.x, float(gy[1]) - float(gy[0]), to.z - from.z))
+	if selftest:
+		await get_tree().create_timer(2.0, false, true).timeout   # the robot has landed and the camera has run its frames
+		var c: Vector3 = _chassis.global_transform.origin
+		var after: Vector3 = (cam as Node3D).global_position - Vector3(c.x, float(gy[1]), c.z)
+		print("PicrawlerBody: [camera selftest] moved (%.2f, %.2f) m, ground %+.3f m: the camera from the robot's ground point before (%.3f, %.3f, %.3f), after (%.3f, %.3f, %.3f)" % [
+			to.x - from.x, to.z - from.z, float(gy[1]) - float(gy[0]), before.x, before.y, before.z, after.x, after.y, after.z])
+
 # Drop the EXPERIENCED robot (brain + current pose preserved) onto a ground point.
 # Rigid-translates every part so the chassis lands ~0.30 m ABOVE `ground` (the
 # surface height under it, so it clears tall obstacles) and falls onto it; zeroes
@@ -4439,6 +5163,18 @@ func _teleport_to(ground: Vector3) -> void:
 	var drop: Vector3 = Vector3(ground.x, ground.y + (0.35 if flip else 0.30), ground.z)
 	var pivot: Vector3 = _chassis.global_transform.origin
 	var rot: Basis = Basis(Vector3(1, 0, 0), PI) if flip else Basis.IDENTITY
+	# Optional HEADING (env OGMA_PICRAWLER_TELEPORT_YAW_DEG, 2026-10-20): the absolute heading to drop
+	# the robot with, 0 = down the corridor (+Z), +90 = facing +X.  For the wall-transition test (face a
+	# side wall from the channel floor).  Unset = the heading it had, unchanged.
+	var yaw_env: String = OS.get_environment("OGMA_PICRAWLER_TELEPORT_YAW_DEG")
+	if yaw_env != "":
+		var fwd: Vector3 = _chassis.global_transform.basis.z
+		var cur: float = atan2(fwd.x, fwd.z)
+		rot = Basis(Vector3.UP, deg_to_rad(yaw_env.to_float()) - cur) * rot
+	# The view goes with the robot (operator, 2026-11-18): the orbit camera is carried by the same horizontal jump with no
+	# slide, and its floor reference by the change of ground height, so a drop onto high ground does not leave the
+	# camera under the terrain.  Windowed only; nothing here touches physics.
+	_camera_carry(pivot, drop)
 	var parts: Array = [_chassis] + (_coxas as Array) + (_uppers as Array) + (_lowers as Array)
 	for b in parts:
 		b.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
@@ -4771,6 +5507,7 @@ func _rebuild_body(geometry_path: String = "") -> void:
 	_coxa_rest_xform.clear(); _upper_rest_xform.clear(); _lower_rest_xform.clear()
 	_hip1_world_c.clear();    _hip2_world_c.clear();     _knee_world_c.clear()
 	_foot_load_ema        = [0.0, 0.0, 0.0, 0.0]
+	_chassis_load_ema     = 0.0
 	_foot_was_in_contact  = [false, false, false, false]
 
 	# 3 — New dimensions, then rebuild AT THE REMEMBERED POSE.  _build_leg()
@@ -4793,6 +5530,39 @@ func _rebuild_body(geometry_path: String = "") -> void:
 	print("PicrawlerBody: BODY SWAPPED → '%s'  (brain untouched — TLE trace is the evidence)"
 		% _geometry_name)
 	_ui_notify("[body] swapped → %s" % _geometry_name)
+
+# THE POWERED BODY NEVER SLEEPS (2026-11-17).  Godot's rigid bodies fall asleep after half a second below its speed thresholds
+# (0.1 m/s, 8 deg/s), and a sleeping body ignores its joints' motor targets: the comments at the ragdoll and motor-test toggles
+# already say so, and both wake the body by hand -- the normal powered path never did.  A gait that always moves never sleeps.
+# The careful stepper stands still while it decides (a planned shift of zero that its own lift check refuses, re-planned every
+# 20 ticks), the body sleeps, and from then on no command moves it: the stepper goes on counting "steps" (one leg 79 times in
+# 40 s) over joints that are exactly constant.  Measured: 3 of 6 terrain-arena runs with the knee guard, and 3 of 72 of the
+# graded-flight runs of 2026-11-16 (still to the log's end, commands swinging 3.5 rad).  A servo robot has no such state, so
+# the body's segments are kept awake.  OGMA_PICRAWLER_ALLOW_SLEEP=1 restores the engine's default (to reproduce an older log).
+# The env is read HERE, at the build, and the engine's own flags are printed back (an env parsed after the build never lands).
+func _apply_sleep_policy() -> void:
+	var ev: String = OS.get_environment("OGMA_PICRAWLER_ALLOW_SLEEP")
+	var allow: bool = (ev != "" and ev != "0")
+	var n_can: int = 0
+	var n_all: int = 0
+	for b in [_chassis] + (_coxas as Array) + (_uppers as Array) + (_lowers as Array):
+		if b == null:
+			continue
+		b.can_sleep = allow or _ragdoll_mode
+		if not b.can_sleep:
+			b.sleeping = false
+		n_all += 1
+		if b.can_sleep:
+			n_can += 1
+	print("PicrawlerBody: sleep policy — %d of %d body segments may sleep (OGMA_PICRAWLER_ALLOW_SLEEP=%s)" % [n_can, n_all, "1" if allow else "0"])
+
+# how many of the body's segments the engine has asleep now (an instrument: the body log's `slp`)
+func _sleeping_segments() -> int:
+	var n: int = 0
+	for b in [_chassis] + (_coxas as Array) + (_uppers as Array) + (_lowers as Array):
+		if b != null and b.sleeping:
+			n += 1
+	return n
 
 func _build_body() -> void:
 	# Chassis
@@ -4859,16 +5629,26 @@ func _build_body() -> void:
 	if _chassis_com_valid:
 		_chassis.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
 		_chassis.center_of_mass = _chassis_com
+	if _com_shift_set:
+		_chassis.center_of_mass_mode = RigidBody3D.CENTER_OF_MASS_MODE_CUSTOM
+		_chassis.center_of_mass = (_chassis_com if _chassis_com_valid else Vector3.ZERO) + com_shift
+	if load_log and not _chassis.contact_monitor:
+		_chassis.contact_monitor = true      # reporting only; the room enables it the same way
+		_chassis.max_contacts_reported = 8
 
-	# Visual "eyes" on the +Z chassis face (front).  Two black half-embedded
-	# spheres (visible hemisphere from outside).  Visual-only — no
-	# collision, no physics.  Marks the body's front so the operator can
-	# read heading at a glance, in advance of the compass EPM and
-	# biomimetic-front work.
-	var eye_radius: float    = 0.010
-	var eye_x_offset: float  = 0.020                  # ±X from chassis centerline
-	var eye_y_offset: float  = 0.006                  # slightly above center
-	var eye_z: float         = CHASSIS_Z * 0.5        # at +Z face, half-protruding
+	# Visual "eyes" on the +Z chassis face (front): the two transducers of the
+	# robot's forward ultrasonic module, as black half-embedded spheres (visible
+	# hemisphere from outside).  Visual-only — no collision, no physics.  Marks
+	# the body's front so the operator can read heading at a glance, and sits
+	# where the real sensor sits so a forward range ray cast from here is cast
+	# from the right place.  Operator's measurement, 2026-10-10: transducer
+	# centres 11 mm above the bottom of the chassis, 25 mm apart; a 16 mm can.
+	# Placed off the belly plane (_chassis_bottom_local), not the box centre, so
+	# the cad and measured bodies both put them 11 mm up from their own bottom.
+	var eye_radius: float    = 0.008                                 # 16 mm transducer can
+	var eye_x_offset: float  = 0.0125                                # ±X: 25 mm centre to centre
+	var eye_y_offset: float  = _chassis_bottom_local + 0.011         # 11 mm above the chassis bottom
+	var eye_z: float         = CHASSIS_Z * 0.5                       # at +Z face, half-protruding
 	var eye_mat := StandardMaterial3D.new()
 	eye_mat.albedo_color = Color(0.05, 0.05, 0.05, 1.0)
 	for side in [-1.0, 1.0]:
@@ -4884,8 +5664,32 @@ func _build_body() -> void:
 	add_child(_chassis)
 	_chassis_rest_xform = _chassis.global_transform
 
-	for i in range(4):
-		_build_leg(i)
+	# DIAGNOSTIC (2026-10-18, the leg-3 asymmetry): OGMA_PICRAWLER_LEG_BUILD_ORDER="3,2,1,0" builds the
+	# legs (and so creates their bodies and joints) in that order, then restores index order in every
+	# per-leg array, so leg k is the same leg whatever the order.  If an asymmetry follows the BUILD
+	# POSITION rather than the leg, it is the sequential solver's ordering.  Unset = 0,1,2,3 (unchanged).
+	var _ord_env: String = OS.get_environment("OGMA_PICRAWLER_LEG_BUILD_ORDER")
+	var _ord: Array = [0, 1, 2, 3]
+	if _ord_env != "":
+		var _parts: PackedStringArray = _ord_env.split(",")
+		if _parts.size() == 4:
+			_ord = [_parts[0].to_int(), _parts[1].to_int(), _parts[2].to_int(), _parts[3].to_int()]
+			print("PicrawlerBody: \u26a0 LEG_BUILD_ORDER %s (diagnostic)" % [_ord])
+	if _ord == [0, 1, 2, 3]:
+		for i in range(4):
+			_build_leg(i)
+	else:
+		_toe_off_c.clear()
+		_leg_build_custom = true
+		for i in _ord:
+			_build_leg(i)
+		_leg_build_custom = false
+		for arr in [_coxas, _hip1_joints, _uppers, _hip2_joints, _hip2_axes, _toe_off_c, _lowers,
+					_knee_joints, _knee_axes, _coxa_rest_xform, _upper_rest_xform, _lower_rest_xform,
+					_hip1_world_c, _hip2_world_c, _knee_world_c]:
+			var _old: Array = (arr as Array).duplicate()
+			for _p in range(4):
+				arr[_ord[_p]] = _old[_p]
 	if honest_torque_cap > 0.0:
 		var iters: float = PhysicsServer3D.space_get_param(get_world_3d().space, PhysicsServer3D.SPACE_PARAM_SOLVER_ITERATIONS)
 		_motor_impulse_scale = (honest_torque_cap / MAX_SERVO_TORQUE) / maxf(1.0, iters)
@@ -4938,7 +5742,9 @@ func _build_body() -> void:
 	# on the previous geometry — a stale cache would not fail loudly, it would publish
 	# confident poses for a body that no longer exists, into feet_y_gravity_cmd_imu.
 	_legkin_refresh()
+	_apply_sleep_policy()
 	_report_geometry()
+	_report_selfcol_map()
 
 # Hand the (re)built chassis to everything that tracks it by REFERENCE rather
 # than by NodePath.  The chassis is built programmatically, so it isn't
@@ -5078,6 +5884,72 @@ func _report_reach_gates(belly_rel_hip2: float) -> void:
 			% [pr[0], pr[1], d.dot(heading) * 1000.0, d.y * 1000.0, d.length() * 1000.0,
 			   d.length() / reach, q[1]])
 
+# SELF-COLLISION MAP (OGMA_PICRAWLER_SELFCOL_MAP=1; Tegotae plan 7.25).  The lower-leg capsules mask _LAYER_WORLD
+# only, so a toe folded into the chassis passes through it in the sim; on the robot it hits the shell.  This sweeps
+# the sim's own forward kinematics (_fk_leg, the same FK ogma_host uses) over hip1 x hip2 x knee and reports, per
+# hip2 COMMAND, the largest knee FOLD command whose lower capsule clears every chassis box at every hip1 within
+# +-hip1_max (command units, the brain's u).  Print-only: nothing reads it back.
+func _report_selfcol_map() -> void:
+	if OS.get_environment("OGMA_PICRAWLER_SELFCOL_MAP") != "1" or not is_instance_valid(_chassis):
+		return
+	var inv: Transform3D = _chassis.global_transform.affine_inverse()
+	var boxes: Array = _selfcol_boxes()
+	var r: float = LEG_RADIUS * 0.8
+	print("PicrawlerBody: SELFCOL MAP  lower capsule r %.1f mm  L3 %.1f mm  boxes %d  (knee u fold max per hip2 u; '-' = none clear)"
+		% [r * 1000.0, L3 * 1000.0, boxes.size()])
+	for hs in [-1.0, 1.0]:                       # which hip2 sign is DOWN: the knee's height rel the chassis
+		var kn: Vector3 = inv * _fk_leg(0, 0.0, hs * HIP_TARGET_RANGE + HIP2_REST, KNEE_REST)[1].origin
+		print("  hip2 u %+.0f -> femur centre y %+.1f mm rel chassis origin" % [hs, kn.y * 1000.0])
+	for h1max in [0.0, 0.5, 1.0]:
+		var line: String = "  |hip1 u| <= %.1f :" % h1max
+		var hu: float = -1.0
+		while hu <= 1.0001:
+			var worst: float = 1.0                   # the most restrictive knee cap over legs and hip1
+			for i in range(4):
+				var a1: float = -h1max
+				while a1 <= h1max + 1e-6:
+					var kmax: float = -2.0
+					var ku: float = 0.0
+					while ku <= 1.0001:
+						var t3: float = KNEE_REST + ku * KNEE_RANGE_FOLD
+						if _selfcol_hits(i, a1 * HIP_TARGET_RANGE, hu * HIP_TARGET_RANGE + HIP2_REST, t3, inv, boxes, r):
+							break
+						kmax = ku
+						ku += 0.04
+					worst = min(worst, kmax)
+					a1 += 0.25 if h1max > 0.0 else 1.0
+			line += " %+.1f:%s" % [hu, ("%.2f" % worst) if worst > -1.5 else "-"]
+			hu += 0.1
+		print(line)
+
+var _selfcol_probe_on: bool = OS.get_environment("OGMA_PICRAWLER_SELFCOL_PROBE") == "1"
+
+func _leg_self_collide() -> bool:
+	return OS.get_environment("OGMA_PICRAWLER_LEG_SELF_COLLIDE") == "1"
+
+func _selfcol_hits(i: int, t1: float, t2: float, t3: float, inv: Transform3D, boxes: Array, r: float) -> bool:
+	var fk: Array = _fk_leg(i, t1, t2, t3)
+	return _capsule_in_chassis(fk[2].origin, fk[2] * _toe_off_c[i], inv, boxes, r)
+
+func _selfcol_boxes() -> Array:
+	if _chassis_boxes.is_empty():
+		return [{"size": Vector3(CHASSIS_X, CHASSIS_Y, CHASSIS_Z), "offset": Vector3.ZERO}]
+	return _chassis_boxes
+
+# Does the lower capsule (centre c, toe end toe, world frame) overlap any chassis box?  inv = chassis world->local.
+func _capsule_in_chassis(c: Vector3, toe: Vector3, inv: Transform3D, boxes: Array, r: float) -> bool:
+	var half: Vector3 = toe - c
+	var inner: float = max(0.0, 1.0 - r / max(1e-6, half.length()))   # the capsule's cylinder, caps excluded
+	for s in range(11):
+		var p: Vector3 = inv * (c + half * inner * (float(s) / 5.0 - 1.0))
+		for b in boxes:
+			var q: Vector3 = (p - (b["offset"] as Vector3)).abs() - (b["size"] as Vector3) * 0.5
+			var outside: float = Vector3(max(q.x, 0.0), max(q.y, 0.0), max(q.z, 0.0)).length()
+			var inside: float = min(max(q.x, max(q.y, q.z)), 0.0)
+			if outside + inside < r:
+				return true
+	return false
+
 # Toe world position + signed knee fold for leg i at hinge angles (0, t2, t3).
 # fold = angle between femur (hip2->knee) and tibia (knee->toe): 0 = straight,
 # 180 = tibia parallel to the femur; sign from the knee axis (positive = under).
@@ -5194,7 +6066,7 @@ func _build_leg(leg_index: int) -> void:
 	# CENTER.  The FK transforms carry the center; odometry needs the TIP — the center
 	# rotates about a planted toe as the knee flexes, and at 50 Hz that spurious motion
 	# is the same order as the true ~2 mm/tick body displacement it would contaminate.
-	if leg_index == 0:
+	if leg_index == 0 and not _leg_build_custom:
 		_toe_off_c.clear()
 	_toe_off_c.append(lower_dir * (L3 * 0.5))
 	# Markov-compliant foot-contact sensor: enable true physics contact reporting
@@ -5203,6 +6075,13 @@ func _build_leg(leg_index: int) -> void:
 	# collision is genuine ground/obstacle contact.
 	lower.contact_monitor = true
 	lower.max_contacts_reported = 4
+	# HONEST SELF-COLLISION (OGMA_PICRAWLER_LEG_SELF_COLLIDE=1; Tegotae plan 7.25).  Off, a toe folded into the
+	# chassis passes through it; on the robot it hits the shell.  On, the lower leg also collides with the chassis,
+	# and the foot's touch sensor reads that contact as the robot's toe FSR would.  Off = byte-identical.
+	if _leg_self_collide():
+		lower.collision_mask |= _LAYER_CHASSIS
+		if leg_index == 0:
+			print("PicrawlerBody: LEG SELF-COLLISION on (lower legs collide with the chassis)")
 	_lowers.append(lower)
 
 	# Knee joint — same basis as hip2 (axis = leg-local lateral).
@@ -5450,6 +6329,8 @@ func _apply_g6dof_default_preset() -> void:
 # 2026-06-03 — Backend-aware per-tick motor setter.  Caller always
 # passes torque (Nm); helper does the per-backend unit conversion.
 func _set_motor_vf(j: Object, vel: float, force: float) -> void:
+	if _bo_freeze:
+		vel = 0.0                           # the outage: every servo holds where it is (brownout_mode 2)
 	if honest_hold_cap > 0.0:
 		_motor_cmd[j.get_instance_id()] = Vector2(vel, force)
 	if j is HingeJoint3D:
@@ -5583,7 +6464,7 @@ func _make_segment(mass: float, radius: float, center: Vector3, color: Color) ->
 	b.collision_mask  = _LAYER_WORLD
 	b.angular_damp = BODY_ANGULAR_DAMP * body_damp_scale
 	b.linear_damp  = BODY_LINEAR_DAMP * body_damp_scale
-	b.physics_material_override = _make_contact_mat()
+	b.physics_material_override = _make_leg_contact_mat()
 	var cs := CollisionShape3D.new()
 	var sp := SphereShape3D.new()
 	sp.radius = radius
@@ -5601,6 +6482,35 @@ func _make_segment(mass: float, radius: float, center: Vector3, color: Color) ->
 	add_child(b)
 	return b
 
+## Show one foot's sensed force on its lower-leg segment (see FOOT_SHOW_PURPLE).  `touching`
+## is the contact decision, `load_frac` the load as a fraction of body weight.
+func set_foot_force_display(i: int, touching: bool, load_frac: float) -> void:
+	if _foot_show_mats.size() != 4:
+		_foot_show_mats.clear(); _foot_show_base.clear()
+		for k in range(min(4, _lowers.size())):
+			var mat: StandardMaterial3D = null
+			for c in _lowers[k].get_children():
+				if c is MeshInstance3D:
+					mat = (c as MeshInstance3D).get_surface_override_material(0) as StandardMaterial3D
+					break
+			_foot_show_mats.append(mat)
+			_foot_show_base.append(mat.albedo_color if mat != null else Color.WHITE)
+	if i < 0 or i >= _foot_show_mats.size() or _foot_show_mats[i] == null:
+		return
+	var level: float = clampf(load_frac / FOOT_SHOW_FULL_LOAD, 0.0, 1.0) if touching else -1.0
+	if absf(level - float(_foot_show_state[i])) < 0.02:
+		return
+	_foot_show_state[i] = level
+	var m: StandardMaterial3D = _foot_show_mats[i]
+	if not touching:
+		m.albedo_color = _foot_show_base[i]
+		m.emission_enabled = false
+		return
+	m.albedo_color = FOOT_SHOW_PURPLE.darkened(0.45 * (1.0 - level))
+	m.emission_enabled = true
+	m.emission = FOOT_SHOW_PURPLE
+	m.emission_energy_multiplier = 0.15 + 1.6 * level
+
 func _make_capsule(mass: float, radius: float, height: float, center: Vector3,
 				   color: Color, long_axis_dir: Vector3 = Vector3.UP) -> RigidBody3D:
 	# The rigid body's basis stays IDENTITY (joints depend on it).  We
@@ -5614,7 +6524,7 @@ func _make_capsule(mass: float, radius: float, height: float, center: Vector3,
 	b.collision_mask  = _LAYER_WORLD
 	b.angular_damp = BODY_ANGULAR_DAMP * body_damp_scale
 	b.linear_damp  = BODY_LINEAR_DAMP * body_damp_scale
-	b.physics_material_override = _make_contact_mat()
+	b.physics_material_override = _make_leg_contact_mat()
 	var orient: Basis = Basis.IDENTITY
 	if long_axis_dir.distance_to(Vector3.UP) > 0.001:
 		orient = Basis(Quaternion(Vector3.UP, long_axis_dir.normalized()))
@@ -5768,7 +6678,7 @@ func _input(event: InputEvent) -> void:
 		# Slick feet so hip1 yaw isn't blocked by floor friction; zero
 		# body damping so motor impulse isn't bled off before it
 		# produces angular velocity.
-		var mat: PhysicsMaterial = _make_slick_mat() if _motor_test_mode else _make_contact_mat()
+		var mat: PhysicsMaterial = _make_slick_mat() if _motor_test_mode else _make_leg_contact_mat()
 		for lower in _lowers:
 			lower.physics_material_override = mat
 		var damp_value: float = 0.0 if _motor_test_mode else BODY_ANGULAR_DAMP
@@ -5784,6 +6694,8 @@ func _input(event: InputEvent) -> void:
 			b.can_sleep = not _motor_test_mode
 			if _motor_test_mode:
 				b.sleeping = false
+		if not _motor_test_mode:
+			_apply_sleep_policy()   # leaving the motor test: the powered body stays awake (2026-11-17)
 		# Sync _eff_target + torque history to the CURRENT measured joint
 		# state so the first powered tick has zero PD error.  Without
 		# this, stale brain-accumulated targets fire on entry and slam
@@ -5945,20 +6857,44 @@ func _input(event: InputEvent) -> void:
 	elif key == KEY_2:
 		# Live gym swap — drop the experienced robot (brain intact) into the CORRIDOR trench.
 		_switch_gym("corridor")
+	elif key == KEY_5:
+		# Live gym swap — drop the experienced robot (brain intact) into the walled ROOM.
+		_switch_gym("room")
+	elif key == KEY_6:
+		# Live gym swap — drop the experienced robot (brain intact) into the TERRAIN arena.
+		_switch_gym("terrain")
 	elif key == KEY_3:
 		# Controlled belly-on-ramp test — drop the experienced robot onto the corridor hump.
 		_teleport_to_ramp()
 	elif key == KEY_4:
 		# Mouse-guided teleport placement — X follows the mouse, left-click to drop.
 		_set_place_mode(not _place_mode)
-	elif key == KEY_V:
-		# 2026-06-13 — toggle the loom/vision ray overlay (camera-placement debug).
-		_ray_overlay_on = not _ray_overlay_on
-		if _ray_overlay_mi != null:
-			_ray_overlay_mi.visible = _ray_overlay_on
-		if _ray_overlay_on:
-			_update_ray_overlay()   # immediate refresh, don't wait for the loom tick
-		print("PicrawlerBody: [V] ray_overlay = %s" % _ray_overlay_on)
+	elif key == KEY_Y:
+		# 2026-11-04 — the forward 8x8 time-of-flight field: on when it was off; its rays on/off when it is on.
+		if not tof8_model:
+			tof8_model = true; _tof8_show = true
+			print("PicrawlerBody: [Y] tof8 model ON (publishing sense.tof8)")
+		else:
+			_tof8_show = not _tof8_show
+			if _tof8_view != null: _tof8_view.set_visible(_tof8_show)
+			print("PicrawlerBody: [Y] tof8 rays = %s" % _tof8_show)
+	elif key == KEY_7:
+		_tof8_adjust(-5.0, 0.0)
+	elif key == KEY_8:
+		_tof8_adjust(5.0, 0.0)
+	elif key == KEY_9:
+		_tof8_adjust(0.0, -0.010)
+	elif key == KEY_0:
+		_tof8_adjust(0.0, 0.010)
+	elif key == KEY_X:
+		# 2026-11-01 — hide / show the cloud of touches (both the body's own and the brain's).
+		_touch_show = not _touch_show
+		if _touch_view_local != null: _touch_view_local.set_visible(_touch_show)
+		if _touch_view_brain != null: _touch_view_brain.set_visible(_touch_show)
+		if _tof_view != null: _tof_view.set_visible(_touch_show)
+		print("PicrawlerBody: [X] touch_cloud = %s (local %d voxels, %d touches%s)" % [_touch_show,
+			_touch_cloud.count() if _touch_cloud != null else 0, _touch_cloud.touches if _touch_cloud != null else 0,
+			(", brain %d" % _touch_brain_n) if _touch_brain_n >= 0 else ""])
 	elif key == KEY_M:
 		# 2026-07-26 — toggle JUST the MOTOR-EPM slider panel.  It is a full-rect Control
 		# that sits over the top-right corner even when collapsed, which covered the IMU
@@ -5986,6 +6922,9 @@ func _input(event: InputEvent) -> void:
 			var pc := pp as Control
 			pc.visible = not pc.visible
 			print("PicrawlerBody: [O] plan_authority_panel = %s" % pc.visible)
+	elif key == KEY_L:
+		# 2026-11-18 -- hand the legs to the other walker now (see handover_every_s).
+		_handover_flip("[L]")
 	elif key == KEY_U:
 		# 2026-08-17 (PART IV) — toggle the GAIN EVOLVER panel: live vector +
 		# incumbent/candidate criterion scores + accept history + the mutation-σ
@@ -5996,6 +6935,35 @@ func _input(event: InputEvent) -> void:
 			var gc := gp as Control
 			gc.visible = not gc.visible
 			print("PicrawlerBody: [U] gain_evolver_panel = %s" % gc.visible)
+
+# The sequencer's `engage` as the brain holds it (-1 = no sequencer in this config).
+func _handover_read() -> float:
+	if brain == null or not brain.has_method("get_module_param_schema"):
+		return -1.0
+	var sch = brain.get_module_param_schema("pose_sequencer")
+	if typeof(sch) != TYPE_ARRAY:
+		return -1.0
+	for e in sch:
+		if typeof(e) == TYPE_DICTIONARY and str(e.get("key", "")) == "engage":
+			return float(e.get("current_value", 0.0))
+	return -1.0
+
+# Flip who owns the legs.  Reads the parameter back first, so a flip made from the panel's slider is respected.
+func _handover_flip(why: String) -> void:
+	var cur: float = _handover_read()
+	if cur < 0.0:
+		_ui_notify("[L] this config carries no stepper to hand the legs to")
+		return
+	var to: float = 0.0 if cur > 0.5 else 1.0
+	var res = brain.apply_patch({"op": "set_param", "id": "pose_sequencer", "key": "engage", "value": to})
+	var ok: bool = typeof(res) == TYPE_DICTIONARY and bool(res.get("success", false))
+	if ok:
+		handover_engage = to
+	if handover_every_s > 0.0:   # a flip by hand restarts the timer's count, so the next one is a full period away
+		_handover_next_tick = tick_counter + int(round(handover_every_s * 50.0))
+	var who: String = "the STEPPER" if to > 0.5 else "the WALKER"
+	print("PicrawlerBody: [handover] %s: the legs go to %s at tick %d -> %s" % [why, who, tick_counter, ("OK" if ok else "FAILED " + str(res))])
+	_ui_notify("legs -> %s%s" % [who, ("" if ok else "  (FAILED)")])
 
 # The "discrete" actuation backend: joint-local u (hip1 already splay-signed) → the
 # target angle the PD chases.  Shared by the physics path and export_body_calib.gd, so the
@@ -6335,6 +7303,8 @@ func _step_one() -> void:
 	tick_counter += 1
 	if _body_swap_at_tick > 0 and tick_counter == _body_swap_at_tick:
 		_swap_body_geometry()
+	if _gym_mode_active == "terrain":
+		_terrain_test_aids()
 	step_in_episode += 1
 	# Controlled belly-on-ramp test: auto-drop onto the hump at the configured tick
 	# (headless; e.g. after the gait develops).  One-shot.
@@ -6379,12 +7349,28 @@ func _step_one() -> void:
 	for _sp in _sched_patches:
 		if not _sp["done"] and tick_counter >= int(_sp["t"]) and brain != null:
 			_sp["done"] = true
-			var _res = brain.apply_patch({"op": "set_param", "id": _sp["id"],
-				"key": _sp["key"], "value": _sp["val"]})
-			var _ok: bool = typeof(_res) == TYPE_DICTIONARY and bool(_res.get("success", false))
+			var _res = null
+			var _ok: bool = false
+			if str(_sp["id"]) == "body":   # 2026-11-18: module "body" sets one of the BODY's own variables (the servo speed across a handover), read back
+				set(str(_sp["key"]), _sp["val"])
+				_res = get(str(_sp["key"]))
+				_ok = _res != null and is_equal_approx(float(_res), float(_sp["val"]))
+			else:
+				_res = brain.apply_patch({"op": "set_param", "id": _sp["id"],
+					"key": _sp["key"], "value": _sp["val"]})
+				_ok = typeof(_res) == TYPE_DICTIONARY and bool(_res.get("success", false))
 			print("PicrawlerBody: [setparam_at] %s.%s = %s at tick %d -> %s" % [
 				_sp["id"], _sp["key"], str(_sp["val"]), tick_counter,
 				("OK" if _ok else "FAILED " + str(_res))])
+	# The handover's timer and its read-back (see handover_every_s).
+	if brain != null and tick_counter >= 100 and (not _handover_probed or (handover_engage >= 0.0 and tick_counter % 25 == 0)):
+		_handover_probed = true
+		handover_engage = _handover_read()
+	if handover_every_s != _handover_seen_s:
+		_handover_seen_s = handover_every_s
+		_handover_next_tick = (tick_counter + int(round(handover_every_s * 50.0))) if handover_every_s > 0.0 else -1
+	if _handover_next_tick > 0 and tick_counter >= _handover_next_tick and brain != null:
+		_handover_flip("timer")
 	if _teleport_ramp_at > 0 and tick_counter == _teleport_ramp_at:
 		_teleport_to_ramp()
 	elif _teleport_ramp_at > 0 and _teleport_every > 0 and tick_counter > _teleport_ramp_at \
@@ -6526,7 +7512,14 @@ func _step_one() -> void:
 		# _chassis_top_local + (max_height - REF), rounds to 0.030000000000000002.
 		var inverted_ground_h: float = auto_reset_max_height \
 			+ (_chassis_top_local - _LEGACY_INVERTED_REST_H)
-		if chassis_tilt > auto_reset_tilt_threshold and chassis_y < inverted_ground_h:
+		# 2026-11-07 (operator: the body flips on the stairs and is never reset): "on the floor" is measured from the
+		# SURFACE under the chassis, not from y = 0 -- a chassis belly-up on a tread sits at the tread's height.  The
+		# surface query runs only while the body is past the tilt threshold (a few rays, not every tick).
+		var chassis_h_over_ground: float = chassis_y
+		if chassis_tilt > auto_reset_tilt_threshold and _gym_mode_active in ["stairs", "terrain"]:
+			var cpos: Vector3 = _chassis.global_transform.origin
+			chassis_h_over_ground = chassis_y - _world_surface_max(cpos.x, cpos.z, 0.08)
+		if chassis_tilt > auto_reset_tilt_threshold and chassis_h_over_ground < inverted_ground_h:
 			_auto_reset_dwell_counter += 1
 			if _auto_reset_dwell_counter >= auto_reset_dwell_ticks:
 				# If the chassis is OUTSIDE the central ring zone (i.e.
@@ -6538,7 +7531,21 @@ func _step_one() -> void:
 				var chassis_pos: Vector3 = _chassis.global_transform.origin
 				var chassis_xz: Vector2 = Vector2(chassis_pos.x, chassis_pos.z)
 				var in_place: bool = false
-				if chassis_xz.length() > RING_OUTERMOST_RADIUS:
+				if _gym_mode_active == "stairs":
+					# The staircase: reset where it fell, set down ON the tread under it, so the flight's progress and the
+					# memory's frame are kept and the count says how often the body went over (log: auto_reset_count).
+					_pending_reset_offset = Vector3(chassis_xz.x, _world_surface_max(chassis_xz.x, chassis_xz.y, 0.18), chassis_xz.y) \
+						- Vector3(_chassis_rest_xform.origin.x, 0.0, _chassis_rest_xform.origin.z)
+					in_place = true
+				elif _gym_mode_active == "terrain" and chassis_xz.length() > RING_OUTERMOST_RADIUS:
+					# Terrain arena: reset where it fell, set down ON the local surface (a
+					# plateau or pyramid under the spawn would otherwise start the legs inside it).
+					var tr: float = minf(chassis_xz.length(), _TerrainGym.FLOOR_HALF - 1.0)
+					var txz: Vector2 = chassis_xz.normalized() * tr
+					_pending_reset_offset = Vector3(txz.x, _world_surface_max(txz.x, txz.y, 0.18), txz.y) \
+						- Vector3(_chassis_rest_xform.origin.x, 0.0, _chassis_rest_xform.origin.z)
+					in_place = true
+				elif chassis_xz.length() > RING_OUTERMOST_RADIUS:
 					var safe_xz: Vector2 = _safe_reset_xz_near(chassis_xz)
 					if not is_inf(safe_xz.x):
 						_pending_reset_offset = Vector3(safe_xz.x, 0.0,
@@ -6572,9 +7579,11 @@ func _step_one() -> void:
 	if auto_reset_on_outer_wall and not _pending_manual_reset:
 		var chassis_pos: Vector3 = _chassis.global_transform.origin
 		var chassis_r: float = Vector2(chassis_pos.x, chassis_pos.z).length()
-		if chassis_r > AUTO_RESET_OUTER_WALL_RADIUS:
+		var wall_r: float = AUTO_RESET_OUTER_WALL_RADIUS if _gym_mode_active != "terrain" \
+			else _TerrainGym.FLOOR_HALF - 0.5
+		if chassis_r > wall_r:
 			print("PicrawlerBody: auto-reset (outer wall: r=%.2f m, threshold=%.2f m)" % [
-				chassis_r, AUTO_RESET_OUTER_WALL_RADIUS])
+				chassis_r, wall_r])
 			auto_reset_count += 1
 			_pending_manual_reset = true
 			_ui_notify("[OUTER WALL] auto-reset at r=%.2f m" % chassis_r)
@@ -6635,6 +7644,16 @@ func _step_one() -> void:
 		it.append(intent_fwd)
 		it.append(intent_yaw)
 		brain.publish_proprio(it, "motor_intent")
+	# ---- S2 SCAFFOLDS (see the state block): a constant speed, a constant body bearing ----
+	if not is_nan(speed_cmd_scaffold):
+		var sc := PackedFloat64Array()
+		sc.append(speed_cmd_scaffold)
+		brain.publish_proprio(sc, "speed_cmd")
+	if not is_nan(goal_bearing_scaffold_deg):
+		var gbs := PackedFloat64Array()
+		gbs.append(sin(deg_to_rad(goal_bearing_scaffold_deg)))   # vx: + = body +X
+		gbs.append(cos(deg_to_rad(goal_bearing_scaffold_deg)))   # vy: forward
+		brain.publish_proprio(gbs, "goal_bearing")
 	brain.publish_proprio(imu, "imu")
 
 	# ---- 2026-08-23 — TRUE 3-AXIS GYRO (a new sensor, not a new metric) -------------------
@@ -6674,9 +7693,14 @@ func _step_one() -> void:
 	# efference-matched stuck check (achieved vs learned capable speed), never for the
 	# gradient, so the oracle does not touch the inference — but it is named, not hidden.
 	var ve := PackedFloat64Array()
-	ve.append(Vector2(_chassis.linear_velocity.x, _chassis.linear_velocity.z)
-		.dot(Vector2(cos(yaw), -sin(yaw))))
-	ve.append(fwd_v)
+	if honest_vel_ego:
+		# The legal form: the body's own stride estimate (previous tick's), same layout.
+		ve.append(_stridev_est.x)
+		ve.append(_stridev_est.y)
+	else:
+		ve.append(Vector2(_chassis.linear_velocity.x, _chassis.linear_velocity.z)
+			.dot(Vector2(cos(yaw), -sin(yaw))))
+		ve.append(fwd_v)
 	brain.publish_proprio(ve, "vel_ego")
 
 	# Signed lateral (sideways-slip) velocity on its OWN topic — kept off the imu
@@ -6821,8 +7845,6 @@ func _step_one() -> void:
 	if _loom_recompute_counter >= LOOM_RECOMPUTE_EVERY:
 		_loom_recompute_counter = 0
 		_last_target_loom = _compute_target_loom()
-		if _ray_overlay_on:
-			_update_ray_overlay()   # refresh the debug ray lines at the loom cadence
 		_update_vision_panel()      # camera+LiDAR pixel panels (captures only in top-down view)
 	var loom_pkt := PackedFloat64Array()
 	loom_pkt.append(_last_target_loom)
@@ -6846,8 +7868,22 @@ func _step_one() -> void:
 			push_error("picrawler_body: DistressNode unavailable — honest_distress cannot run")
 		else:
 			var up_t: float = acos(clamp(_up_est_body.y, -1.0, 1.0)) if _up_est_body.length() > 0.5 else 0.0
-			_distress = _distress_node.step(_stridev_est.x, _stridev_est.y, _ego_heading, up_t,
-											TAU, tick_counter)
+			# DISTRESS_PLANTED (2026-10-22, Tegotae plan 7.21; default on): with no foot planted (the FSR stance
+			# rule's count, sv_ns_sensor) the leg odometry is not progress -- inverted it coasted to a phantom
+			# 0.76 m/s and panic never engaged.  OGMA_PICRAWLER_DISTRESS_PLANTED=0 = the earlier form.
+			if OS.get_environment("OGMA_PICRAWLER_DISTRESS_PLANTED") != "0":
+				# DISTRESS_INVERTED (2026-10-23, plan 7.26; opt-in): on its back the body cannot be making
+				# progress, whatever its feet touch.  The gravity-referenced panic push reaches the toes to the
+				# ground, the stance rule then counts them planted, the odometry reads ~0.12 m/s, distress
+				# drops and panic lets go of the push.  Past 90 deg of fused tilt: no foot counts as planted.
+				var _np: int = _dbg_sv_ns_planted
+				if up_t > PI * 0.5 and OS.get_environment("OGMA_PICRAWLER_DISTRESS_INVERTED") == "1":
+					_np = 0
+				_distress = _distress_node.step_planted(_stridev_est.x, _stridev_est.y, _ego_heading, up_t,
+												TAU, tick_counter, _np)
+			else:
+				_distress = _distress_node.step(_stridev_est.x, _stridev_est.y, _ego_heading, up_t,
+												TAU, tick_counter)
 			var dpkt := PackedFloat64Array()
 			dpkt.append(_distress)
 			brain.publish_proprio(dpkt, "distress")
@@ -6883,11 +7919,13 @@ func _step_one() -> void:
 	# Vision → brain: capture the shaded RGB at a subrate, publish the cached frame
 	# every tick (sub-rate publishes drop out of the voter trust map) so epm_color
 	# encodes a fresh token each tick.
-	if publish_vision:
+	if publish_vision or camera_robot:
 		_vision_capture_counter += 1
 		if _vision_capture_counter >= VISION_CAPTURE_EVERY:
 			_vision_capture_counter = 0
 			_capture_vision()
+			if camera_robot:
+				_reduce_camera_robot()
 			# V2 readout: epm_color latent → vision bearing (cached, applied here).
 			if vision_steer and _vsteer_loaded and brain.has_method("get_module_metrics"):
 				var lat = brain.get_module_metrics().get("epm_color", {}).get("last_latent", [])
@@ -6903,8 +7941,11 @@ func _step_one() -> void:
 		# ⚠ publish_video's signature is (pixels, HEIGHT, WIDTH, channels, modality) —
 		# height FIRST.  Square frames hid that for the whole life of this call; a 4:3
 		# frame does not.  A size mismatch push_errors and silently publishes NOTHING.
-		if _last_vision_pixels.size() == vision_res_w * vision_res_h * 3:
+		if publish_vision and _last_vision_pixels.size() == vision_res_w * vision_res_h * 3:
 			brain.publish_video(_last_vision_pixels, vision_res_h, vision_res_w, 3, "color")
+		# The robot's plane, every tick from the cached capture (as the RGB frame is).
+		if camera_robot and _cam_luma.size() == CAMERA_ROBOT_RES * CAMERA_ROBOT_RES:
+			brain.publish_image(_cam_luma, CAMERA_ROBOT_RES, CAMERA_ROBOT_RES, 1, "sense.camera")
 		if vision_steer:
 			# Publish the VISION-derived bearing every tick (MotorEPM nav steers on it).
 			var vcp := PackedFloat64Array()
@@ -7157,6 +8198,60 @@ func _step_one() -> void:
 			imu_arr.append(_stridemath.feet_y_gravity(foot_b, _up_est_body, L3))
 		brain.publish_proprio(acc_arr, "feet_y_gravity_cmd_acc")
 		brain.publish_proprio(imu_arr, "feet_y_gravity_cmd_imu")
+		# The touch cloud's inputs, at the same commanded pose: the toe heights above and the toes'
+		# [x, z] in the rest frame (what the brain's TouchMemory reads from feet_xz / feet_y_gravity_cmd_imu).
+		_touch_feet_xz.resize(8)
+		var toe_arr := PackedFloat64Array()
+		for i in range(4):
+			var tb: Vector3 = rest_inv * (_fk_leg(i, _cmd_angle(i, 0), _cmd_angle(i, 1), _cmd_angle(i, 2))[2] * _toe_off_c[i])
+			_touch_feet_xz[2 * i] = tb.x
+			_touch_feet_xz[2 * i + 1] = tb.z
+			toe_arr.append(tb.dot(_up_est_body))
+		if publish_toe_y:
+			brain.publish_proprio(toe_arr, "toe_y")
+			# the body's own gravity-up in the body frame (the complementary filter's), for levelling a point the body
+			# frame holds (TerrainMemory, 2026-11-07); the robot host publishes the same under --toe-y
+			var upb := PackedFloat64Array()
+			var ub: Vector3 = _up_est_body if _up_est_body.length() > 0.5 else Vector3.UP
+			upb.append(ub.x); upb.append(ub.y); upb.append(ub.z)
+			brain.publish_proprio(upb, "up_body")
+		# The twin's cloud reads the same height the brain's TouchMemory does: the toe tip when toe_y is published,
+		# else the parity foot.
+		_touch_feet_y = toe_arr if publish_toe_y else imu_arr
+		if publish_feet_jac:
+			# Lift gains at the slew-limited commanded pose (what the robot's driver knows), by finite difference on
+			# the shared FK — BrainInputs feet_lift_gain's numbers.
+			var jac := PackedFloat64Array()
+			var eps: float = 0.01
+			for i in range(4):
+				var e1: float = _eff_target_hip1[i]
+				var e2: float = _eff_target_hip2[i]
+				var e3: float = _eff_target_knee[i]
+				var d0: float = -_stridemath.feet_y_gravity(rest_inv * _fk_leg(i, e1, e2, e3)[2].origin, _up_est_body, L3)
+				var dh: float = -_stridemath.feet_y_gravity(rest_inv * _fk_leg(i, e1, e2 + eps, e3)[2].origin, _up_est_body, L3)
+				var dk: float = -_stridemath.feet_y_gravity(rest_inv * _fk_leg(i, e1, e2, e3 + eps)[2].origin, _up_est_body, L3)
+				jac.append((dh - d0) / eps)
+				jac.append((dk - d0) / eps)
+			brain.publish_proprio(jac, "feet_jac")
+		if publish_leg_model and _hip1_world_c.size() >= 4 and _toe_off_c.size() >= 4:
+			var lm := PackedFloat64Array()
+			for i in range(4):
+				for p in [_hip1_world_c[i], _hip2_world_c[i], _knee_world_c[i], _coxa_rest_xform[i].origin, _upper_rest_xform[i].origin, _lower_rest_xform[i].origin]:
+					var q: Vector3 = rest_inv * (p as Vector3)
+					lm.append(q.x); lm.append(q.y); lm.append(q.z)
+				for a in [_hip2_axes[i], _knee_axes[i], _toe_off_c[i]]:
+					var w: Vector3 = rest_inv.basis * (a as Vector3)
+					lm.append(w.x); lm.append(w.y); lm.append(w.z)
+			lm.append(HIP1_REST); lm.append(HIP1_TARGET_RANGE); lm.append(HIP2_REST); lm.append(HIP_TARGET_RANGE)
+			lm.append(KNEE_REST); lm.append(KNEE_RANGE_FOLD); lm.append(KNEE_RANGE_HYPEREXT); lm.append(1.0 if knee_widening_enabled else 0.0)
+			brain.publish_proprio(lm, "leg_model")
+		if publish_feet_xz:
+			var xz := PackedFloat64Array()
+			for i in range(4):
+				var toe: Vector3 = rest_inv * (_fk_leg(i, _eff_target_hip1[i], _eff_target_hip2[i], _eff_target_knee[i])[2] * _toe_off_c[i])
+				xz.append(toe.x)
+				xz.append(toe.z)
+			brain.publish_proprio(xz, "feet_xz")
 		# (attitude-error diagnostics are set in _imu_substep, at the sensor's own rate)
 
 		# ---- STRIDE-ODOMETRY INSTRUMENT (2026-08-25, PART V stage A) -----------------
@@ -7250,6 +8345,7 @@ func _step_one() -> void:
 		# sv_sensor is the SUM over planted feet; the filter takes the count and means
 		# it internally, so the stance rule stays here and the estimator stays shared.
 		_stridev.step(a_lin, sv_sensor, sv_ns_sensor, TAU)
+		_dbg_sv_ns_planted = sv_ns_sensor   # the distress gate's planted count (used next tick; 7.21)
 		_stridev_est = _stridev.est()
 		_stridev_bias = _stridev.bias()
 		_stridev_slip = _stridev.slip()
@@ -7257,6 +8353,8 @@ func _step_one() -> void:
 		sv_out.append(_stridev_est.x)
 		sv_out.append(_stridev_est.y)
 		brain.publish_proprio(sv_out, "stride_v")
+		if publish_odom:
+			_odom_step_and_publish()
 		var slip_out := PackedFloat64Array()
 		slip_out.append(_stridev_slip)
 		brain.publish_proprio(slip_out, "slip")
@@ -7279,7 +8377,18 @@ func _step_one() -> void:
 	var foot_contact_arr := PackedFloat64Array()
 	for i in range(4):
 		foot_contact_arr.append(1.0 if not _lowers[i].get_colliding_bodies().is_empty() else 0.0)
-	brain.publish_proprio(foot_contact_arr, "foot_contact")
+	if pad_min_load > 0.0 or pad_blind.has(true) or pad_flicker.has(true):   # the pad as the robot has it: the PUBLISHED flag misses touches, the physics flag is kept for the instruments
+		var pad_arr := PackedFloat64Array()
+		for i in range(4):
+			_pad_on_ticks[i] = (_pad_on_ticks[i] + 1) if foot_contact_arr[i] > 0.5 else 0
+			var reads: bool = foot_contact_arr[i] > 0.5 and not pad_blind[i] and (pad_min_load <= 0.0 or _foot_load_ema[i] / _fl_norm() >= pad_min_load) and (not pad_flicker[i] or _pad_on_ticks[i] <= pad_flicker_ticks)
+			_pad_reads[i] = reads
+			pad_arr.append(1.0 if reads else 0.0)
+		brain.publish_proprio(pad_arr, "foot_contact")
+	else:
+		brain.publish_proprio(foot_contact_arr, "foot_contact")
+	_last_foot_contact = foot_contact_arr
+	_touch_cloud_step(foot_contact_arr)
 	# Cache the TRUE swing fraction (legs touching nothing) for the diag line.  This is
 	# the ground truth for "is the foot on the ground".  It is NOT interchangeable with
 	# the two proxies that have been used as if it were: `feet_y < stance_y_threshold` is
@@ -7299,6 +8408,28 @@ func _step_one() -> void:
 	# different standing height emits a plausible wrong number into it.
 	clearance_arr.append(_stridemath.ground_clearance(_dbg_gc_raw, GROUND_CLEARANCE_STAND))
 	brain.publish_proprio(clearance_arr, "ground_clearance")
+	# (2a) belly_m (2026-10-23, Tegotae plan 7.28): the SAME raw value, in metres and unclipped, for the learned
+	# stance height.  ground_clearance clips at stand_m (60 mm) and the stance lives above it (median 72 mm at
+	# tuck 0.3), so a height target there is invisible in the normalised topic.  The robot publishes the same.
+	var belly_arr := PackedFloat64Array()
+	belly_arr.append(_dbg_gc_raw)
+	brain.publish_proprio(belly_arr, "belly_m")
+	# (2b) the FORWARD ultrasonic (S1): cast at the driver's cadence, publish the held
+	# reading every tick on the robot's topic.  Nothing happens with the model off.
+	if ultrasonic_model:
+		_ultrasonic_step()
+		var us_arr := PackedFloat64Array()
+		us_arr.append(_us_range)
+		us_arr.append(_us_valid)
+		brain.publish_token(us_arr, "sense.range", "range")
+		_update_us_hud()
+		if tick_counter % 10 == 0 and DisplayServer.get_name() != "headless":
+			_update_reflex_hud()
+	# (2c) the forward 8x8 time-of-flight field (2026-11-04): cast at 15 Hz, the held field published every tick.
+	if tof8_model:
+		_tof8_step()
+	if _gym_mode_active == "room":
+		_room_instruments_step()
 	# Beacon magnitude.  Published every tick from the cached capture (the capture itself is
 	# sub-rated for CPU), matching how ground_clearance and the vision frame are handled.
 	# ⚠ Gated on the camera actually running.  Publishing 0.0 with no camera would be an
@@ -7577,8 +8708,11 @@ func _step_one() -> void:
 	# to ~1 when all the weight is on the feet.  Egocentric and physically realisable
 	# (foot FSR / servo current), so unlike fwd_v this is a LAWFUL brain input.
 	var fload := PackedFloat64Array()
-	for i in range(4): fload.append(clamp(_foot_load_ema[i] / _fl_norm(), -2.0, 2.0))
+	for i in range(4): fload.append(0.0 if (pad_blind[i] or (pad_flicker[i] and not _pad_reads[i])) else clamp(_foot_load_ema[i] / _fl_norm(), -2.0, 2.0))
 	brain.publish_proprio(fload, "foot_load")
+	if not foot_display_external and DisplayServer.get_name() != "headless" and _last_foot_contact.size() == 4:
+		for i in range(4):
+			set_foot_force_display(i, _last_foot_contact[i] > 0.5, fload[i])
 	# 2026-08-03 — GROUND-FORCE / AUTHORITY instrument.  jtorque is already normalized to
 	# +-1 against MAX_SERVO_TORQUE, so |t| -> 1 IS saturation.  Two questions this answers:
 	#   tq_mag  — how hard are the legs actually pushing?  (the operator observed the pure-HK
@@ -8395,6 +9529,11 @@ func _step_one() -> void:
 			var s3: float = servo_targets[servo_idx(i, 2)] * servo_signs[servo_idx(i, 2)] \
 						  + servo_origins[servo_idx(i, 2)]
 			var fk: Array = _fk_leg(i, s1, s2, s3)
+			if calib_tilt != Basis.IDENTITY:
+				var pivot: Vector3 = _chassis_rest_xform.origin + Vector3(0.0, _suspend_lift_y, 0.0)
+				var tilt := Transform3D(calib_tilt, pivot - calib_tilt * pivot)     # rotate about the chassis origin
+				if i == 0: _chassis.global_transform = tilt * Transform3D(Basis.IDENTITY, pivot)
+				fk = [tilt * fk[0], tilt * fk[1], tilt * fk[2]]
 			_coxas[i].global_transform  = fk[0]
 			_uppers[i].global_transform = fk[1]
 			_lowers[i].global_transform = fk[2]
@@ -8736,6 +9875,10 @@ func _step_one() -> void:
 		var imp_h1: float = motor_max_impulse
 		var imp_h2: float = motor_max_impulse
 		var imp_kn: float = motor_max_impulse
+		if servo_comply_rad > 0.0:
+			imp_h1 *= clampf(absf(err_h1) / servo_comply_rad, 0.0, 1.0)
+			imp_h2 *= clampf(absf(err_h2) / servo_comply_rad, 0.0, 1.0)
+			imp_kn *= clampf(absf(err_kn) / servo_comply_rad, 0.0, 1.0)
 		# P7 SERVO_KI — the force-boost integral, on the REAL force path (imp_* is what
 		# _set_motor_vf hands the joint; _powered_torque is telemetry).  eh* is already
 		# the beyond-deadband error (0 inside the band → integral frozen there by
@@ -10004,6 +11147,8 @@ func abl_set_detached(leg: int, joint: int, on: bool) -> void:
 			b.visible = true
 			b.collision_layer = _LAYER_BODY     # leg segments live on _LAYER_BODY,
 			b.collision_mask  = _LAYER_WORLD    # colliding only with the world (:4223)
+			if _leg_self_collide() and _lowers.has(b):
+				b.collision_mask |= _LAYER_CHASSIS
 			b.freeze = false
 			b.linear_velocity = Vector3.ZERO
 			b.angular_velocity = Vector3.ZERO
@@ -10324,6 +11469,260 @@ func _select_random_pyramid_target() -> void:
 	print("PicrawlerBody: walk_over_there target → pyramid #%d at xz=(%.2f, %.2f)" % [
 		walk_target_idx, walk_target_pos.x, walk_target_pos.y])
 
+# The robot's camera plane from the sim's RGB capture: luma (Rec. 601 weights, integer),
+# 32x32x1, cached until the next capture.  Called on capture ticks only.
+func _reduce_camera_robot() -> void:
+	var n: int = CAMERA_ROBOT_RES * CAMERA_ROBOT_RES
+	if _last_vision_pixels.size() != n * 3:
+		return
+	if _cam_luma.size() != n:
+		_cam_luma.resize(n)
+	var acc: int = 0
+	for i in range(n):
+		var yv: int = (299 * int(_last_vision_pixels[3 * i]) + 587 * int(_last_vision_pixels[3 * i + 1])
+					   + 114 * int(_last_vision_pixels[3 * i + 2])) / 1000
+		_cam_luma[i] = yv
+		acc += yv
+	_cam_mean = float(acc) / float(n)
+
+# Dead-reckoned odometry: one integrator step per tick on the stride estimate, then the
+# two tokens.  The frame is anchored at the first step after a reset (the body frame
+# then), and ego_heading is taken relative to its value at the anchor so a reset that
+# does not re-zero the heading still starts the odom frame at yaw 0.
+func _odom_step_and_publish() -> void:
+	if _chassis == null:
+		return
+	if _odom == null:
+		_odom = ClassDB.instantiate("DeadReckonNode")
+	if _odom_need_anchor:
+		_odom.reset()
+		var xf: Transform3D = _chassis.global_transform
+		_odom_origin_world = xf.origin
+		_odom_fwd_world    = Vector3(xf.basis.z.x, 0.0, xf.basis.z.z).normalized()
+		_odom_right_world  = Vector3(xf.basis.x.x, 0.0, xf.basis.x.z).normalized()
+		_odom_yaw0 = _ego_heading
+		_odom_need_anchor = false
+	_odom.step(_stridev_est.x, _stridev_est.y, _ego_heading - _odom_yaw0, TAU)
+	var od := PackedFloat64Array()
+	od.append(_odom.x())
+	od.append(_odom.y())
+	od.append(_odom.yaw())
+	brain.publish_proprio(od, "odom")
+	var pin := PackedFloat64Array()
+	pin.append(clampf(_odom.x() / odom_scale_m, -1.1, 1.1))
+	pin.append(clampf(_odom.y() / odom_scale_m, -1.1, 1.1))
+	pin.append(cos(_odom.yaw()))
+	pin.append(sin(_odom.yaw()))
+	brain.publish_proprio(pin, "place_in")
+	# INSTRUMENT: the truth in the odom frame (god's-eye, never published).
+	var d: Vector3 = _chassis.global_transform.origin - _odom_origin_world
+	_odom_err_m = Vector2(_odom.x() - d.dot(_odom_fwd_world), _odom.y() - d.dot(_odom_right_world)).length()
+
+# The forward ultrasonic's ping (see the state block for what is and is not modelled).
+func _ultrasonic_step() -> void:
+	# 20 Hz off the 50 Hz tick: cast when the ping slot advances (3, 2, 3, 2, ... ticks).
+	var slot: int = int(floor(float(tick_counter) * ULTRASONIC_HZ * TAU))
+	if slot == _us_last_slot:
+		return
+	_us_last_slot = slot
+	var space_state: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	if space_state == null or _chassis == null:
+		return
+	_us_pings += 1
+	var xf: Transform3D = _chassis.global_transform
+	# The transducer pair's midpoint: on the front (+Z) face, 11 mm above the belly plane.
+	var origin: Vector3 = xf * Vector3(0.0, _chassis_bottom_local + ULTRASONIC_MOUNT_ABOVE_BOTTOM, CHASSIS_Z * 0.5)
+	var fwd: Vector3 = xf.basis.z
+	var up: Vector3 = xf.basis.y
+	var right: Vector3 = xf.basis.x
+	var cos_glance: float = cos(deg_to_rad(ULTRASONIC_GLANCE_DEG))
+	var best: float = INF
+	for el in _US_EL_DEG:
+		var e: float = deg_to_rad(float(el))
+		for az in _US_AZ_DEG:
+			var a: float = deg_to_rad(float(az))
+			var dir: Vector3 = (fwd * (cos(e) * cos(a)) + right * (cos(e) * sin(a)) + up * sin(e)).normalized()
+			var q := PhysicsRayQueryParameters3D.create(origin, origin + dir * (ULTRASONIC_MAX_RANGE_M + 0.05), _LAYER_WORLD)
+			var hit := space_state.intersect_ray(q)
+			if hit.is_empty():
+				continue
+			var d: float = origin.distance_to(hit.position)
+			if d > ULTRASONIC_MAX_RANGE_M:
+				continue
+			# Incidence: the surface normal faces the ray, so -dir . n = cos(incidence).
+			if -dir.dot(hit.normal) < cos_glance:
+				continue   # reflects away; no echo from this ray
+			best = minf(best, d)
+	if best < INF and ultrasonic_deadzone_m > 0.0 and best < ultrasonic_deadzone_m:
+		best = INF                         # the near deadzone: no information, as on the robot
+	if best < INF:
+		_us_range = maxf(best, ULTRASONIC_MIN_RANGE_M)
+		_us_valid = 1.0
+	else:
+		_us_range = ULTRASONIC_MAX_RANGE_M
+		_us_valid = 0.0
+	# INSTRUMENT: the nearest surface along the body axis at any incidence — what a sensor
+	# with no glancing limit would read.  The gap between this and _us_range is the confound,
+	# measured.  God's-eye only in that it ignores physics the real part cannot; never published.
+	var qt := PhysicsRayQueryParameters3D.create(origin, origin + fwd * 5.0, _LAYER_WORLD)
+	var ht := space_state.intersect_ray(qt)
+	_us_true = origin.distance_to(ht.position) if not ht.is_empty() else -1.0
+
+func _update_us_hud() -> void:
+	if _us_hud == null:
+		var hud := get_tree().get_root().find_child("HUD", true, false)
+		if hud == null:
+			return
+		_us_hud = Label.new()
+		_us_hud.name = "RangeLine"
+		_us_hud.add_theme_font_size_override("font_size", 13)
+		_us_hud.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+		_us_hud.position = Vector2(12, -46)
+		hud.add_child(_us_hud)
+	var n: int = 12
+	var filled: int = clampi(int(round((1.0 - _us_range / ULTRASONIC_MAX_RANGE_M) * float(n))), 0, n)
+	var bar: String = "█".repeat(filled) + "░".repeat(n - filled)
+	var axis: String = ("%5.3f" % _us_true) if _us_true >= 0.0 else "  -  "
+	_us_hud.text = "range [%s] %5.3f m %s   axis %s   pings %d" % [
+		bar, _us_range, "valid  " if _us_valid > 0.5 else "no echo", axis, _us_pings]
+	_us_hud.add_theme_color_override("font_color",
+		Color(0.95, 0.85, 0.45, 1.0) if _us_valid > 0.5 else Color(0.6, 0.6, 0.6, 1.0))
+
+# THE FORWARD 8x8 TIME-OF-FLIGHT FIELD (2026-11-04).  The model and the rays live in scripts/tof8.gd; this casts at the
+# sensor's rate from the chassis's front face, publishes the held 64 ranges every tick, draws the rays and keeps a
+# text grid on the HUD.  The floor rule reads the body's own belly clearance and gravity estimate, nothing god's-eye.
+func _tof8_ensure() -> void:
+	if _tof8 == null:
+		_tof8 = Tof8Script.Model.new()
+		_tof8.pitch_deg = _tof8_pitch_env; _tof8.height_above_bottom_m = _tof8_height_env
+		_tof8.fwd_m = _tof8_fwd_env; _tof8.lateral_m = _tof8_lat_env; _tof8.self_occlusion = _tof8_self_env
+	if _tof8_view == null and DisplayServer.get_name() != "headless":
+		_tof8_view = Tof8Script.View.new(self)
+		_tof8_view.set_visible(_tof8_show)
+
+func _tof8_step() -> void:
+	_tof8_ensure()
+	var slot: int = int(floor(float(tick_counter) * Tof8Script.HZ * TAU))
+	if slot != _tof8_last_slot and _chassis != null:
+		_tof8_last_slot = slot
+		var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+		if space != null:
+			var xf: Transform3D = _chassis.global_transform
+			var up_body: Vector3 = _up_est_body if _up_est_body.length() > 0.5 else Vector3.UP
+			var up_world: Vector3 = (xf.basis * up_body).normalized()
+			_tof8.cast(space, xf, _chassis_bottom_local, CHASSIS_Z, _chassis.get_rid(), _LAYER_WORLD, _LAYER_BODY, up_world, _dbg_gc_raw)
+			if _tof8_view != null and _tof8_show:
+				_tof8_view.update(_tof8)
+			_tof_cloud_add(xf)
+	var arr := PackedFloat64Array()
+	arr.resize(Tof8Script.ZONES)
+	for z in range(Tof8Script.ZONES):
+		arr[z] = _tof8.ranges[z]
+	brain.publish_token(arr, "sense.tof8", "tof8")
+
+# The field's returns into the body-locked cloud: floor and things, within TOF_CLOUD_MAX_M, legs left out.
+func _tof_cloud_add(xf: Transform3D) -> void:
+	if _tof_cloud == null:
+		_tof_cloud = TouchCloudScript.new()
+		_tof_cloud.voxel_m = TOF_CLOUD_VOXEL_M; _tof_cloud.max_voxels = 12000
+	var inv: Transform3D = TouchCloudScript.level_frame(xf).affine_inverse()
+	var odom: Array = _touch_odom()
+	for z in range(Tof8Script.ZONES):
+		var cls: int = _tof8.classes[z]
+		if cls == Tof8Script.Cls.NONE or cls == Tof8Script.Cls.SELF: continue
+		if _tof8.ranges[z] < 0.0 or _tof8.ranges[z] > tof_cloud_max_m or _tof8.points[z] == null: continue
+		var lp: Vector3 = inv * (_tof8.points[z] as Vector3)      # level body frame: x = left, y = up, z = forward
+		_tof_cloud.add_point(cls, lp.z, lp.x, lp.y, odom, _touch_tick)
+	_tof_cloud.prune(_touch_tick)
+	_tof_casts_drawn += 1
+	if DisplayServer.get_name() == "headless" or not _touch_show or (_tof_casts_drawn % 3) != 0: return
+	if _tof_view == null:
+		_tof_view = TouchCloudScript.View.new(self, TOF_COLOR_THING, TOF_CLOUD_VOXEL_M * 0.9, "TofCloud")
+		_tof_view.class_colors = {Tof8Script.Cls.FLOOR: TOF_COLOR_FLOOR, Tof8Script.Cls.HIT: TOF_COLOR_THING, Tof8Script.Cls.TOO_CLOSE: TOF_COLOR_THING}
+		_tof_view.max_age_ticks = _tof_cloud.max_age_ticks
+	_tof_view.show(_tof_cloud.body_voxels(odom, 6000), TouchCloudScript.level_frame(xf), 0.0)
+
+# The 8x8 text grid that stood at the bottom right was removed 2026-11-18 (operator: not needed any more); the mount is in the
+# HUD's hint row and the rays are on [Y].
+func _tof8_adjust(dpitch: float, dheight: float) -> void:
+	_tof8_ensure()
+	_tof8.pitch_deg = clampf(_tof8.pitch_deg + dpitch, -30.0, 90.0)
+	_tof8.height_above_bottom_m = clampf(_tof8.height_above_bottom_m + dheight, 0.0, 0.20)
+	print("PicrawlerBody: tof8 mount pitch %.0f deg, height %.0f mm above the chassis bottom (OGMA_PICRAWLER_TOF8_PITCH_DEG=%.0f OGMA_PICRAWLER_TOF8_HEIGHT_MM=%.0f)" % [
+		_tof8.pitch_deg, _tof8.height_above_bottom_m * 1000.0, _tof8.pitch_deg, _tof8.height_above_bottom_m * 1000.0])
+
+# The REFLEX line (S3): what the loop modules are saying, read from their diagnostics every
+# 10 ticks.  Absent modules leave their fields out.  Windowed only; nothing here touches physics.
+func _update_reflex_hud() -> void:
+	if _reflex_hud == null:
+		var hud := get_tree().get_root().find_child("HUD", true, false)
+		if hud == null:
+			return
+		_reflex_hud = Label.new()
+		_reflex_hud.name = "ReflexLine"
+		_reflex_hud.add_theme_font_size_override("font_size", 13)
+		_reflex_hud.set_anchors_preset(Control.PRESET_BOTTOM_LEFT)
+		_reflex_hud.position = Vector2(12, -64)
+		hud.add_child(_reflex_hud)
+	var metrics: Dictionary = brain.get_module_metrics()
+	var parts: PackedStringArray = PackedStringArray()
+	if metrics.has("avoid"):
+		var av: Dictionary = metrics["avoid"]
+		var v: float = float(av.get("value", 0.0))
+		parts.append("avoid %s %4.2f (%+.2f,%+.2f)" % ["ON " if v > 0.0 else "off", v, float(av.get("cx", 0.0)), float(av.get("cy", 0.0))])
+	if metrics.has("intent"):
+		var im: Dictionary = metrics["intent"]
+		parts.append("intent %s err %+5.1f° spd %+.2f%s" % ["LOOP" if im.get("active", false) else "hold",
+			rad_to_deg(float(im.get("err", 0.0))), float(im.get("speed", 1.0)), "  OVERRIDE" if im.get("override", false) else ""])
+	if metrics.has("stuck_sense"):
+		var ss: Dictionary = metrics["stuck_sense"]
+		var sc: float = float(ss.get("score", 0.0))
+		var n: int = 10
+		var filled: int = clampi(int(round(sc * float(n))), 0, n)
+		parts.append("stuck [%s] %.2f" % ["█".repeat(filled) + "░".repeat(n - filled), sc])
+	if metrics.has("escape"):
+		var es: Dictionary = metrics["escape"]
+		var names: PackedStringArray = PackedStringArray(["idle", "BACK", "TURN", "refract"])
+		var st: int = clampi(int(es.get("state", 0)), 0, 3)
+		parts.append("escape %s ep %d turn %+.0f°" % [names[st], int(es.get("episodes", 0)), float(es.get("turn_deg", 0.0))])
+	if parts.is_empty():
+		_reflex_hud.text = ""
+		return
+	_reflex_hud.text = "reflex  " + "   ".join(parts)
+	var esc_on: bool = metrics.has("escape") and int(metrics["escape"].get("state", 0)) in [1, 2]
+	_reflex_hud.add_theme_color_override("font_color",
+		Color(1.0, 0.55, 0.35, 1.0) if esc_on else Color(0.7, 0.9, 0.8, 1.0))
+
+# INSTRUMENTS for the room (god's-eye, never published): contact with a wall or box,
+# and floor coverage.  contact_monitor on the chassis reports contacts and changes no
+# physics; it is switched on here, in the room only, so every other gym is untouched.
+func _room_instruments_step() -> void:
+	if _chassis == null:
+		return
+	if not _chassis.contact_monitor:
+		_chassis.contact_monitor = true
+		_chassis.max_contacts_reported = 8
+	var touching: bool = false
+	for b in _chassis.get_colliding_bodies():
+		if _room_bodies.has(b):
+			touching = true
+			break
+	if not touching:
+		for i in range(4):
+			for b in _lowers[i].get_colliding_bodies():
+				if _room_bodies.has(b):
+					touching = true
+					break
+			if touching:
+				break
+	if touching:
+		_room_contact_ticks += 1
+		if not _room_contact_prev:
+			_room_contact_episodes += 1
+	_room_contact_prev = touching
+	var p: Vector3 = _chassis.global_transform.origin
+	_room_cells[Vector2i(int(floor(p.x / 0.25)), int(floor(p.z / 0.25)))] = true
+
 func _compute_ground_clearance() -> float:
 	# Markov-compliant downward rangefinder (a belly-mounted ToF / ultrasonic).
 	# Casts along the chassis's OWN down axis (body-relative, like a real sensor on
@@ -10531,76 +11930,6 @@ func _clear_pyramid_target() -> void:
 		_rebuild_beacon_surface_map()   # recolouring redefines what IS a beacon
 	walk_target_idx = -1
 
-func _update_ray_overlay() -> void:
-	# 2026-06-13 — debug overlay: draw the loom/vision FOV rays as 3D lines from
-	# the SAME origin + geometry the loom uses, coloured by what each ray hits.
-	# Purpose: verify the vision ray origin clears the chassis before V1 wiring —
-	# RED segments (hit nearer than the chassis half-extent) = the origin is INSIDE
-	# the body and perception would be self-occluded.  Toggled by KEY_V; refreshed
-	# at the loom cadence.  Off by default (extra raycasts only when inspecting).
-	if _chassis == null:
-		return
-	var space_state: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
-	if space_state == null:
-		return
-	if _ray_overlay_mi == null:
-		_ray_overlay_mat = StandardMaterial3D.new()
-		_ray_overlay_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		_ray_overlay_mat.vertex_color_use_as_albedo = true
-		_ray_overlay_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		_ray_overlay_mi = MeshInstance3D.new()
-		_ray_overlay_mi.name = "RayOverlay"
-		_ray_overlay_mi.top_level = true   # vertices are WORLD-space; ignore body transform
-		_ray_overlay_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		add_child(_ray_overlay_mi)
-	_ray_overlay_mi.visible = true
-	var chassis_xf: Transform3D = _chassis.global_transform
-	var origin: Vector3  = chassis_xf.origin + Vector3(0.0, 0.08, 0.0)   # MATCHES _compute_target_loom
-	var forward: Vector3 = chassis_xf.basis.z   # body forward = +basis.z (see loom fix)
-	var right: Vector3   = -chassis_xf.basis.x  # = forward × up (un-mirror L/R)
-	var tan_v: float = tan(LOOM_FOV_V_RAD * 0.5)
-	var target_collider: Node = null
-	if walk_target_idx >= 0 and walk_target_idx < _pyramid_meshes.size():
-		var tm: MeshInstance3D = _pyramid_meshes[walk_target_idx]
-		if tm != null:
-			target_collider = tm.get_parent()
-	var query := PhysicsRayQueryParameters3D.new()
-	query.collision_mask = 0xFFFFFFFF
-	query.collide_with_areas = false
-	query.collide_with_bodies = true
-	var c_self   := Color(1.0, 0.15, 0.15, 0.95)   # RED  — origin inside/too close to body
-	var c_target := Color(0.75, 0.35, 1.0, 0.95)   # purple — hit the active target
-	var c_other  := Color(1.0, 0.6, 0.1, 0.5)      # orange — hit something else
-	var c_miss   := Color(0.3, 0.85, 0.9, 0.16)    # faint cyan — no hit
-	var im := ImmediateMesh.new()
-	im.surface_begin(Mesh.PRIMITIVE_LINES, _ray_overlay_mat)
-	for j in range(LOOM_RES_V):
-		var v: float = -1.0 + 2.0 * (float(j) + 0.5) / float(LOOM_RES_V)
-		for i in range(LOOM_RES_H):
-			var ang_h: float = -LOOM_FOV_H_RAD * 0.5 \
-							 + LOOM_FOV_H_RAD * (float(i) + 0.5) / float(LOOM_RES_H)
-			var dir_h: Vector3 = forward * cos(ang_h) + right * sin(ang_h)
-			var dir: Vector3 = (dir_h + chassis_xf.basis.y * (v * tan_v)).normalized()
-			query.from = origin
-			query.to   = origin + dir * LOOM_RAY_LEN
-			var hit := space_state.intersect_ray(query)
-			var endp: Vector3
-			var col: Color
-			if hit.is_empty():
-				endp = origin + dir * LOOM_RAY_LEN
-				col  = c_miss
-			else:
-				endp = hit.position
-				if origin.distance_to(endp) < RAY_OVERLAY_SELF_OCCLUSION_M:
-					col = c_self
-				elif target_collider != null and hit.collider == target_collider:
-					col = c_target
-				else:
-					col = c_other
-			im.surface_set_color(col); im.surface_add_vertex(origin)
-			im.surface_set_color(col); im.surface_add_vertex(endp)
-	im.surface_end()
-	_ray_overlay_mi.mesh = im
 
 # ---- 2026-08-04 · beacon-surface lookup (the honest replacement for the identity test) --
 # Keyed on a collider's OWN albedo, not on which pyramid is the target.  Built once and
@@ -10656,6 +11985,10 @@ func _capture_vision() -> void:
 		_last_vision_depth.resize(nw * nh)
 	var chassis_xf: Transform3D = _chassis.global_transform
 	var origin: Vector3  = chassis_xf.origin + Vector3(0.0, 0.08, 0.0)
+	if camera_robot:
+		# The robot's camera, where it is on the robot (see CAMERA_MOUNT_ABOVE_BOTTOM).
+		origin = chassis_xf * Vector3(0.0, _chassis_bottom_local + CAMERA_MOUNT_ABOVE_BOTTOM,
+			CHASSIS_Z * 0.5 + CAMERA_MOUNT_PROUD)
 	var forward: Vector3
 	var right: Vector3
 	var up: Vector3
@@ -10671,13 +12004,17 @@ func _capture_vision() -> void:
 		up      = chassis_xf.basis.y
 	# Separate H/V half-angles — the sensor is 4:3, not square.  Using one FOV for both
 	# axes (the old behaviour) silently stretches the image and misreports every bearing.
-	var tan_half_h: float = tan(VISION_FOV_H_RAD * 0.5)
-	var tan_half_v: float = tan(VISION_FOV_V_RAD * 0.5)
+	# camera_robot: the robot's plane is the 4:3 frame centre-cropped SQUARE, so its
+	# horizontal field of view is the sensor's vertical one.
+	var tan_half_h: float = tan((CAMERA_ROBOT_FOV_RAD if camera_robot else VISION_FOV_H_RAD) * 0.5)
+	var tan_half_v: float = tan((CAMERA_ROBOT_FOV_RAD if camera_robot else VISION_FOV_V_RAD) * 0.5)
 	# ⚠ NO target_collider here any more — see the colour test below.
 	var q := PhysicsRayQueryParameters3D.new()
 	q.collision_mask = 0xFFFFFFFF
 	q.collide_with_areas = false
 	q.collide_with_bodies = true
+	if camera_robot:
+		q.exclude = [_chassis.get_rid()]   # the lens sits on the chassis face; its own legs stay visible
 	var beacon_hits: int = 0
 	for j in range(nh):
 		var v: float = 1.0 - 2.0 * (float(j) + 0.5) / float(nh)   # top row first
@@ -10913,6 +12250,7 @@ func _safe_reset_xz_near(target: Vector2) -> Vector2:
 	return safe
 
 func _do_hard_reset() -> void:
+	_odom_need_anchor = true   # the odom frame is the body frame at the last reset
 	# Gate 0 (L-1a) — announce the teleport/respawn on the bus so brain modules
 	# (MotorEPM) can reset-mask their metrics.  A hard reset is otherwise invisible
 	# to the brain (no events.* fires), which fakes rhythm continuity across the
@@ -10941,6 +12279,8 @@ func _do_hard_reset() -> void:
 	# body in XZ — used by the auto-reset-in-place-outside-the-ring path.
 	var offset: Vector3 = _pending_reset_offset
 	_pending_reset_offset = Vector3.ZERO   # one-shot; clear immediately
+	if is_inside_tree():   # the view goes with the robot (see _camera_carry)
+		_camera_carry(_chassis.global_transform.origin, _chassis_rest_xform.origin + offset)
 	_chassis.freeze_mode = RigidBody3D.FREEZE_MODE_KINEMATIC
 	_chassis.freeze = true
 	for b in _coxas + _uppers + _lowers:
@@ -11036,11 +12376,27 @@ func _accum_grf() -> void:
 		_grf_up[i]  += up_acc[i]
 		_grf_nrm[i] += nrm_acc[i]
 		_foot_load_ema[i] = (1.0 - _FOOT_LOAD_ALPHA) * _foot_load_ema[i] + _FOOT_LOAD_ALPHA * nrm_acc[i]
+	if load_log:
+		var cst := PhysicsServer3D.body_get_direct_state(_chassis.get_rid())
+		var c_acc: float = 0.0
+		if cst != null:
+			for j in range(cst.get_contact_count()):
+				c_acc += absf(cst.get_contact_impulse(j).dot(cst.get_contact_local_normal(j)))
+		_chassis_load_ema = (1.0 - _FOOT_LOAD_ALPHA) * _chassis_load_ema + _FOOT_LOAD_ALPHA * c_acc
 
 # Servo power model (S1) — see the power_model @export.  Rebuilt with the body, because it holds
 # the segments by reference and their anchors in the parents' frames.
 func _power_setup() -> void:
 	_power = load("res://scripts/servo_power_model.gd").new()
+	_power.segment_contacts = OS.get_environment("OGMA_PICRAWLER_POWER_SEG_CONTACTS") != "0"
+	# The reset criterion is read whatever the mode: brownout_mode is live (the panel's SUPPLY row, 2026-11-21), and a mode
+	# switched on later must find the thresholds the launch asked for.  With the mode at 0 nothing reads them.
+	if OS.get_environment("OGMA_PICRAWLER_BROWNOUT_V") != "": _power.reset_v = OS.get_environment("OGMA_PICRAWLER_BROWNOUT_V").to_float()
+	if OS.get_environment("OGMA_PICRAWLER_BROWNOUT_S") != "": _power.reset_s = OS.get_environment("OGMA_PICRAWLER_BROWNOUT_S").to_float()
+	if OS.get_environment("OGMA_PICRAWLER_BROWNOUT_OUTAGE_S") != "": _power.outage_s = OS.get_environment("OGMA_PICRAWLER_BROWNOUT_OUTAGE_S").to_float()
+	if brownout_mode > 0:
+		print("PicrawlerBody: BROWNOUT mode %d (%s): a reset = the 3.3 V rail under %.2f V for %.0f ms; outage %.1f s; segment contacts %s"
+			% [brownout_mode, "sense + servos held through the outage" if brownout_mode >= 2 else "sense only", _power.reset_v, _power.reset_s * 1000.0, _power.outage_s, str(_power.segment_contacts)])
 	_power.setup(_chassis, _coxas, _uppers, _lowers, _hip1_world_c, _hip2_world_c, _knee_world_c,
 				 _hip2_axes)
 	if _power_log_path != "" and _power_log == null:
@@ -11061,6 +12417,45 @@ func _power_setup() -> void:
 func _power_tick() -> void:
 	_power.step(1.0 / float(physics_hz))
 	_power.electrical_step(1.0 / float(physics_hz))
+	var p_w: float = _power.v_pack * _power.i_bat
+	_pwl_n += 1
+	_pwl_i += _power.i_bat
+	_pwl_w += p_w
+	_pwl_imax = maxf(_pwl_imax, _power.i_bat)
+	_pwl_i5max = maxf(_pwl_i5max, _power.i5)
+	_pwl_vrmin = minf(_pwl_vrmin, _power.v_rail)
+	_pwl_j += p_w / float(physics_hz)
+	_pwl_q += _power.i_bat / float(physics_hz)
+	if _pwl_is.size() != 12:
+		_pwl_is.resize(12); _pwl_is.fill(0.0)
+	var n_st: int = 0
+	for k in range(12):
+		_pwl_is[k] += _power.i_servo[k]
+		n_st += int(_power.stalled[k])
+	_pwl_stall = maxi(_pwl_stall, n_st)
+	if publish_current and brain != null:
+		var ci := PackedFloat64Array()
+		ci.append(_power.i_bat)
+		brain.publish_token(ci, "sense.servo_current", "servo_current")
+	if brownout_mode > 0:
+		if _power.brownout_step(1.0 / float(physics_hz)):
+			print('{"event":"BROWNOUT","tick":%d,"n":%d,"outages_60s":%d,"rail":%.3f,"i5":%.2f}' % [tick_counter, _power.resets, _power.outages_60s(), _power.v_rail, _power.i5])
+		_bo_freeze = brownout_mode >= 2 and _power.outage_left > 0.0
+		if _bo_freeze: _bo_frozen_steps += 1
+		var n_ring: int = maxi(1, int(ceil(float(physics_hz) / 50.0)))     # one brain tick of physics steps
+		if _bo_rail_ring.size() != n_ring:
+			_bo_rail_ring.resize(n_ring); _bo_rail_ring.fill(3.3)
+		_bo_rail_ring[_bo_rail_i % n_ring] = _power.v_rail
+		_bo_rail_i += 1
+		if brain != null:
+			var rmin: float = 3.3
+			for rv in _bo_rail_ring: rmin = minf(rmin, rv)
+			var hr := PackedFloat64Array([float(_power.resets), float(_power.outages_60s())])
+			brain.publish_token(hr, "sense.hat_reset", "hat_reset")
+			var hv := PackedFloat64Array([rmin])
+			brain.publish_token(hv, "sense.hat_rail", "hat_rail")
+	elif _bo_freeze:
+		_bo_freeze = false                  # the mode was turned off during an outage (the panel's row): the servos answer again
 	if DisplayServer.get_name() != "headless":
 		_power_hud_step()
 	_power_steps += 1
@@ -11821,12 +13216,626 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 	# Belly-centre truth proxy, published ONLY while the boom model is on.  -1 = not
 	# modelled, which is distinguishable from a real reading of 0.
 	line["gc_belly"] = snappedf(_dbg_gc_belly, 0.0001)
+	# Forward ultrasonic (S1) and the room's instruments — present only when modelled /
+	# in the room, so every other run's JSONL is unchanged.
+	if ultrasonic_model:
+		line["us_r"]     = snappedf(_us_range, 0.0001)
+		line["us_v"]     = _us_valid
+		line["us_true"]  = snappedf(_us_true, 0.0001)
+		line["us_pings"] = _us_pings
+	if _gym_mode_active == "stairs" and _chassis != null:
+		# the staircase's ground truth (god's-eye, log only): the tread level under the chassis and under each toe
+		var cx: Vector3 = _chassis.global_transform.origin
+		line["stairs_level"] = snappedf(stairs_truth_y(cx.x, cx.z), 0.001)
+		var truth: Array = []
+		for i in range(4):
+			var tw: Vector3 = _toe_world(i)
+			truth.append(snappedf(stairs_truth_y(tw.x, tw.z), 0.001))
+		line["stairs_truth_h"] = truth
+	if tof8_model and _tof8 != null:
+		# the field's summary every row and the grid itself (cm), for the mount study and the stall sense
+		line["tof8_pitch"] = _tof8.pitch_deg
+		line["tof8_h_mm"] = snappedf(_tof8.height_above_bottom_m * 1000.0, 0.1)
+		line["tof8_floor"] = _tof8.count(Tof8Script.Cls.FLOOR)
+		line["tof8_hit"] = _tof8.count(Tof8Script.Cls.HIT)
+		line["tof8_self"] = _tof8.count(Tof8Script.Cls.SELF)
+		var mn: float = _tof8.min_range(Tof8Script.Cls.HIT)
+		line["tof8_min_hit"] = snappedf(mn, 0.001) if mn < INF else -1.0
+		if _tof_cloud != null: line["tof8_vox"] = _tof_cloud.count()
+		var grid: Array = []
+		for z in range(Tof8Script.ZONES):
+			grid.append(int(round(_tof8.ranges[z] * 100.0)) if _tof8.ranges[z] >= 0.0 else -1)
+		line["tof8"] = grid
+	if _gym_mode_active == "terrain" and _terrain_gym != null:
+		# Scoring-only ground truth (god's-eye; never published to the brain): the terrain
+		# type, band and height under the chassis, from the spec that built the course.
+		var lab: Array = _terrain_gym.label_at(chassis_pos.x, chassis_pos.z)
+		line["ter"]   = lab[0]
+		line["ter_k"] = lab[1]
+		line["ter_h"] = lab[2]
+		# The ground AHEAD along the body's heading (0.5 m and 1.0 m: inside the camera's view,
+		# which meets a level floor ~0.26 m out when standing) — the label for the camera study.
+		var fwd: Vector3 = _chassis.global_transform.basis.z
+		var fh: Vector2 = Vector2(fwd.x, fwd.z)
+		if fh.length() > 1e-3:
+			fh = fh.normalized()
+			var a5: Array = _terrain_gym.label_at(chassis_pos.x + 0.5 * fh.x, chassis_pos.z + 0.5 * fh.y)
+			var a10: Array = _terrain_gym.label_at(chassis_pos.x + 1.0 * fh.x, chassis_pos.z + 1.0 * fh.y)
+			line["ter_a5"] = "%s/%d" % [a5[0], a5[2]]
+			line["ter_a10"] = "%s/%d" % [a10[0], a10[2]]
+	if _gym_mode_active == "room":
+		line["wall_contact_ticks"]    = _room_contact_ticks
+		line["wall_contact_episodes"] = _room_contact_episodes
+		line["room_cov"]              = _room_cells.size()
+	if camera_robot:
+		line["cam_mean"] = snappedf(_cam_mean, 0.1)
+	if publish_odom and _odom != null:
+		line["odom_x"]    = snappedf(_odom.x(), 0.001)
+		line["odom_y"]    = snappedf(_odom.y(), 0.001)
+		line["odom_yaw"]  = snappedf(_odom.yaw(), 0.001)
+		line["odom_dist"] = snappedf(_odom.dist(), 0.001)
+		line["odom_err"]  = snappedf(_odom_err_m, 0.001)
+	# The instrument-only EPMs over the new senses (the room preset): node counts and TLE,
+	# so a headless run can show each channel is being coarse-grained.  Absent when absent.
+	# S3's loop modules, when present: the proximity slots, the avoid loop, the intent bridge.
+	# The cloud of touches (2026-11-01): the body's own count and, when a TouchMemory module runs,
+	# the brain's.  Instruments; nothing in the brain reads them.
+	if _touch_cloud != null:
+		line["touch_vox"] = _touch_cloud.count()
+		line["touch_n"] = _touch_cloud.touches
+		if _touch_brain_n >= 0: line["touch_brain"] = _touch_brain_n
+	# The encounter chain (2026-11-02): the module's event count and every event since the last row, as the module's
+	# own rows [tick, leg, h_floor, fwd, lat, load_peak, i_pre, i_post, belly_rise, lean_rise, range, vert_frac].
+	if metrics.has("terrain_memory"):
+		# the terrain memory's foothold prediction and its error (2026-11-07): per leg h_pred / precision / has, the last
+		# error, the running RMS; the voxel count; the floor fit
+		var tm: Dictionary = metrics["terrain_memory"]
+		line["tm_vox"] = int(tm.get("count", 0))
+		line["tm_n_err"] = int(tm.get("n_err", 0))
+		line["tm_floor"] = 1 if bool(tm.get("floor_ok", false)) else 0
+		line["tm_datum"] = snappedf(float(tm.get("datum", 0.0)), 0.001)   # the body's climb since the memory began, from its touches
+		line["tm_dmoves"] = int(tm.get("datum_planted_moves", 0)) + int(tm.get("datum_belly_moves", 0)); line["tm_ground"] = snappedf(float(tm.get("ground", 0.0)), 0.001)
+		if _touch_feet_y.size() >= 4:
+			var ca: Array = []
+			for li in range(4):
+				for ji in range(3): ca.append(snappedf(_cmd_angle(li, ji), 0.001))
+			line["cmd_ang"] = ca; line["cmd_fk_src"] = cmd_fk_source
+			line["slp"] = _sleeping_segments()   # body segments the physics engine has asleep (2026-11-17: a sleeping body ignores its motors)
+		if _touch_feet_y.size() >= 4: line["toe_y"] = [snappedf(float(_touch_feet_y[0]), 0.0001), snappedf(float(_touch_feet_y[1]), 0.0001), snappedf(float(_touch_feet_y[2]), 0.0001), snappedf(float(_touch_feet_y[3]), 0.0001)]   # the toe tips' gravity heights the brain reads
+		var pr: Array = tm.get("prediction", [])
+		if pr.size() >= 4:
+			var hp: Array = []; var pc: Array = []; var hs: Array = []
+			for i in range(4):
+				var row: Array = pr[i]
+				hp.append(snappedf(float(row[0]), 0.001)); pc.append(snappedf(float(row[1]), 1.0)); hs.append(int(row[2]))
+			line["tm_h_pred"] = hp; line["tm_prec"] = pc; line["tm_has"] = hs
+		var el: Array = tm.get("err_last", []); var rm: Array = tm.get("err_rms", [])
+		if el.size() >= 4: line["tm_err"] = [snappedf(float(el[0]), 0.001), snappedf(float(el[1]), 0.001), snappedf(float(el[2]), 0.001), snappedf(float(el[3]), 0.001)]
+		if rm.size() >= 4: line["tm_rms"] = [snappedf(float(rm[0]), 0.001), snappedf(float(rm[1]), 0.001), snappedf(float(rm[2]), 0.001), snappedf(float(rm[3]), 0.001)]
+		var fresh: Array = []
+		for row in tm.get("recent", []):
+			if row is Array and (row as Array).size() >= 6 and float((row as Array)[0]) > _tm_last_tick:
+				fresh.append(row)
+		if fresh.size() > 0:
+			line["tm_events"] = fresh
+			_tm_last_tick = float((fresh[fresh.size() - 1] as Array)[0])
+	if metrics.has("foothold"):
+		# the careful stepper's policy (2026-11-07): per-leg lift multiplier and reach shift it asks of the gait, and the rise it predicts
+		var fs: Dictionary = metrics["foothold"]
+		for key in ["lift", "reach", "rise"]:
+			var arr: Array = fs.get(key, [])
+			if arr.size() >= 4: line["fs_" + key] = [snappedf(float(arr[0]), 0.001), snappedf(float(arr[1]), 0.001), snappedf(float(arr[2]), 0.001), snappedf(float(arr[3]), 0.001)]
+		line["fs_lift_ticks"] = int(fs.get("lift_ticks", 0)); line["fs_shift_ticks"] = int(fs.get("shift_ticks", 0))
+	if metrics.has("support_model"):
+		# the pose evaluator (2026-11-08): the support margin, each toe's lift margin, the predicted load shares and their
+		# error against the FSRs, the gaps to the remembered ground, the centre of mass's projection
+		var sm: Dictionary = metrics["support_model"]
+		line["sm_margin"] = snappedf(float(sm.get("margin", 0.0)), 0.001)
+		line["sm_n"] = int(sm.get("n_support", 0))
+		for key in ["lift_margin", "load", "load_err", "load_rms", "gap"]:
+			var arr: Array = sm.get(key, [])
+			if arr.size() >= 4: line["sm_" + key] = [snappedf(float(arr[0]), 0.001), snappedf(float(arr[1]), 0.001), snappedf(float(arr[2]), 0.001), snappedf(float(arr[3]), 0.001)]
+		var cm: Array = sm.get("com", [])
+		if cm.size() >= 2: line["sm_com"] = [snappedf(float(cm[0]), 0.001), snappedf(float(cm[1]), 0.001)]
+		var hs: Array = sm.get("has", []); var cn: Array = sm.get("contact", [])
+		if hs.size() >= 4: line["sm_has"] = [int(hs[0]), int(hs[1]), int(hs[2]), int(hs[3])]
+		if cn.size() >= 4: line["sm_contact"] = [int(cn[0]), int(cn[1]), int(cn[2]), int(cn[3])]
+		for key in ["unsafe_lifts", "lifts"]:
+			var u: Array = sm.get(key, [])
+			if u.size() >= 4: line["sm_" + key] = [int(u[0]), int(u[1]), int(u[2]), int(u[3])]
+		line["sm_unsup"] = snappedf(float(sm.get("unsup_frac", 0.0)), 0.001)
+		line["sm_unsup_max"] = int(sm.get("unsup_streak_max", 0))
+		line["sm_corr"] = snappedf(float(sm.get("load_corr", 0.0)), 0.001)
+		line["sm_scorr"] = snappedf(float(sm.get("share_corr", 0.0)), 0.001)
+		line["sm_agree"] = snappedf(float(sm.get("agree", 0.0)), 0.001)
+		for key in ["gap_on", "gap_off"]:
+			var g: Array = sm.get(key, [])
+			if g.size() >= 3: line["sm_" + key] = [snappedf(float(g[0]), 0.001), snappedf(float(g[1]), 0.001), int(g[2])]
+	if metrics.has("pose_sequencer"):
+		# the sequencer (2026-11-08): its phase and leg, the blend, steps per leg, exhausted shifts, the IK and FK errors
+		var ps: Dictionary = metrics["pose_sequencer"]
+		line["ps_phase"] = int(ps.get("phase_id", 0)); line["ps_leg"] = int(ps.get("leg", -1)); line["ps_eng"] = snappedf(float(ps.get("engage", 0.0)), 0.01)
+		var stp: Array = ps.get("steps", [])
+		if stp.size() >= 4: line["ps_steps"] = [int(stp[0]), int(stp[1]), int(stp[2]), int(stp[3])]
+		line["ps_cycles"] = int(ps.get("cycles", 0)); line["ps_exh"] = int(ps.get("shift_exhausted", 0)); line["ps_sunk"] = int(ps.get("lower_sunk", 0)); line["ps_fast"] = int(ps.get("fast_ticks", 0)); line["ps_slow"] = int(ps.get("slow_ticks", 0)); line["ps_edge"] = [int(ps.get("edge_moves", 0)), int(ps.get("edge_stuck", 0))]; line["ps_lsig"] = snappedf(float(ps.get("land_sigma", 0.0)), 0.001); line["ps_bleg"] = int(ps.get("blocked_leg", -1)); line["ps_clt"] = int(ps.get("creep_load_ticks", 0)); line["ps_ay"] = int(ps.get("advance_yields", 0)); line["ps_crouch"] = snappedf(float(ps.get("crouch", 0.0)), 0.001); line["ps_reseed"] = int(ps.get("reseeds", 0)); line["ps_clips"] = int(ps.get("clips", 0)); line["ps_unload"] = int(ps.get("unload_shifts", 0)); line["ps_null"] = [int(ps.get("null_steps", 0)), int(ps.get("miss_skips", 0))]; line["ps_fdrop"] = snappedf(float(ps.get("front_drop", 0.0)), 0.001); line["ps_dcap"] = int(ps.get("depth_caps", 0)); line["ps_ms"] = [int(ps.get("multistarts", 0)), int(ps.get("branch_switches", 0))]; line["ps_hang"] = [int(ps.get("hangs", 0)), int(ps.get("hangs_by_contact", 0)), int(ps.get("hangs_by_drag", 0))]; line["ps_sdf"] = snappedf(float(ps.get("swing_d_fwd", 0.0)), 0.001); line["ps_alin"] = snappedf(float(ps.get("a_lin_z_ema", 0.0)), 0.01); line["ps_fold"] = int(ps.get("lower_fold_ticks", 0)); line["ps_relief"] = [int(ps.get("relief_steps", 0)), int(ps.get("relief_none", 0)), int(ps.get("relief_for", -1))]; line["ps_plan"] = [int(ps.get("plans", 0)), int(ps.get("plan_skips", 0)), int(ps.get("plan_none", 0)), int(ps.get("plan_reached", 0))]
+		var psh: Array = ps.get("plan_shift", [])
+		if psh.size() >= 2: line["ps_pshift"] = [snappedf(float(psh[0]), 0.001), snappedf(float(psh[1]), 0.001)]
+		var cr: Array = ps.get("creep", [])
+		if cr.size() >= 4: line["ps_creep"] = [snappedf(float(cr[0]), 0.001), snappedf(float(cr[1]), 0.001), snappedf(float(cr[2]), 0.001), snappedf(float(cr[3]), 0.001)]
+		line["ps_tilt_off"] = int(ps.get("disengaged_tilt", 0)); line["ps_ik"] = snappedf(float(ps.get("ik_err", 0.0)), 0.0001); line["ps_fk"] = snappedf(float(ps.get("fk_err", 0.0)), 0.0001)
+		line["ps_shift"] = int(ps.get("shift_ticks", 0)); line["ps_tmo"] = int(ps.get("phase_timeouts", 0)); line["ps_at"] = int(ps.get("engaged_at", -1))
+		line["ps_lift_h"] = snappedf(float(ps.get("lift_h", 0.0)), 0.001); line["ps_land_h"] = snappedf(float(ps.get("land_h", 0.0)), 0.001); line["ps_ph_t"] = int(ps.get("phase_ticks", 0)); line["ps_hrej"] = int(ps.get("land_h_rejected", 0)); line["ps_obst"] = int(ps.get("obstacle_hits", 0)); line["ps_rst"] = int(ps.get("resets_seen", 0)); line["ps_yaw_err"] = snappedf(float(ps.get("yaw_err", 0.0)), 0.001)
+		var od: Array = ps.get("odom", [])
+		if od.size() >= 2: line["ps_odom"] = [snappedf(float(od[0]), 0.001), snappedf(float(od[1]), 0.001)]
+		if _energy_log:   # the step energy (2026-11-27, OGMA_PICRAWLER_ENERGY_LOG=1; off, the rows are as before)
+			var ae: Array = ps.get("acc_e", [])
+			if ae.size() >= 10: line["ps_acce"] = [int(ae[0]), snappedf(float(ae[1]), 0.0001), snappedf(float(ae[2]), 0.0001), int(ae[3]), int(ae[4]), snappedf(float(ae[5]), 0.0001)]
+			if ae.size() >= 11: line["ps_acce"].append(snappedf(float(ae[10]), 0.0001))   # the stance baseline's backward share (2026-11-27)
+		line["ps_blk"] = int(ps.get("shift_blocked", 0)); line["ps_ret"] = int(ps.get("retreats", 0)); line["ps_dead"] = int(ps.get("deadlock_ticks", 0)); line["ps_noadv"] = int(ps.get("steps_no_advance", 0)); line["ps_pass"] = int(ps.get("turns_passed", 0))
+		line["ps_land"] = int(ps.get("landings", 0)); line["ps_miss"] = int(ps.get("missed", 0)); line["ps_lerr"] = snappedf(float(ps.get("land_err", 0.0)), 0.001); line["ps_lrms"] = snappedf(float(ps.get("land_rms", 0.0)), 0.001)
+		var ev: Array = ps.get("elev", [])
+		if ev.size() >= 4: line["ps_elev"] = [snappedf(float(ev[0]), 0.001), snappedf(float(ev[1]), 0.001), snappedf(float(ev[2]), 0.001), snappedf(float(ev[3]), 0.001)]
+		var tt: Array = ps.get("toe_tgt", [])
+		if tt.size() >= 4:
+			var all_t: Array = []
+			for a4 in tt: all_t.append([snappedf(float(a4[0]), 0.001), snappedf(float(a4[1]), 0.001), snappedf(float(a4[2]), 0.001)])
+			line["ps_tgts"] = all_t
+		var uu: Array = ps.get("u", [])
+		if uu.size() >= 4:
+			var all_u: Array = []
+			for a4 in uu: all_u.append([snappedf(float(a4[0]), 0.01), snappedf(float(a4[1]), 0.01), snappedf(float(a4[2]), 0.01)])
+			line["ps_u"] = all_u
+		# the extension margin (2026-11-14): each toe's slack to its leg's full extension, by the plane estimate from its target and by the true FK at the commanded angles; shifts rejected by ext_margin_m
+		for key in [["ext", "ps_ext"], ["ext_fk", "ps_ext_fk"]]:
+			var ex: Array = ps.get(key[0], [])
+			if ex.size() >= 4: line[key[1]] = [snappedf(float(ex[0]), 0.001), snappedf(float(ex[1]), 0.001), snappedf(float(ex[2]), 0.001), snappedf(float(ex[3]), 0.001)]
+		line["ps_extrej"] = int(ps.get("ext_rejects", 0))
+		line["ps_extlrej"] = int(ps.get("ext_lift_rejects", 0))
+		# the overdue leg (2026-11-14): [decisions protecting a leg, shifts refused for it, urgent jumps taken, urgent legs infeasible]; why each leg's turn was skipped
+		var ovd: Array = ps.get("overdue", [])
+		if ovd.size() >= 4: line["ps_ovd"] = [int(ovd[0]), int(ovd[1]), int(ovd[2]), int(ovd[3])]
+		for key in [["skip_nomargin", "ps_skm"], ["skip_noland", "ps_skl"], ["skip_miss", "ps_skx"]]:
+			var sk: Array = ps.get(key[0], [])
+			if sk.size() >= 4: line[key[1]] = [int(sk[0]), int(sk[1]), int(sk[2]), int(sk[3])]
+		# the blocker (2026-11-14): per skipped leg, the refusal of the smallest margin-giving shift [toe * 7 + reason] (reason 1 outer, 2 inner, 3 protect, 4 sector, 5 ext, 6 lift floor; 28 = no shift in the grid gives the margin)
+		var bk: Array = ps.get("block", [])
+		if bk.size() >= 4:
+			var all_b: Array = []
+			for row in bk:
+				var rr: Array = []
+				for v in row: rr.append(int(v))
+				all_b.append(rr)
+			line["ps_bkr"] = all_b
+		var nl2: Array = ps.get("next_lift", [])
+		if nl2.size() >= 2: line["ps_nxl"] = [int(nl2[0]), int(nl2[1])]   # chosen landings that left the next leg liftable / did not (2026-11-14)
+		# the plan drift (2026-11-14): [checked, predicted liftable, found unliftable, predicted unliftable], the single factor that breaks it [landed toe, other toes, centre of mass, only together], magnitudes (m)
+		for key in [["drift", "ps_drf"], ["drift_cause", "ps_drc"]]:
+			var dr: Array = ps.get(key[0], [])
+			if dr.size() >= 4: line[key[1]] = [int(dr[0]), int(dr[1]), int(dr[2]), int(dr[3])]
+		for key in [["drift_mag", "ps_drm"], ["drift_mag_all", "ps_drma"]]:
+			var dm: Array = ps.get(key[0], [])
+			if dm.size() >= 3: line[key[1]] = [snappedf(float(dm[0]), 0.001), snappedf(float(dm[1]), 0.001), snappedf(float(dm[2]), 0.001)]
+		# the landing-relocation tag (2026-11-14, learned stepper Phase 1): [tracked, planned, unplanned, leg switched, planned off > 2 cm, planned with a hang, abandoned]; per rule (reach, sector, edge, obstacle, retreat, ik, clip) the summed move (m) and the >2 cm landings it led; summed planned offset (m); the closure residual (m)
+		var rn: Array = ps.get("reloc_n", [])
+		if rn.size() >= 6:
+			var rni: Array = []
+			for v in rn: rni.append(int(v))
+			line["ps_rln"] = rni
+			var rs2: Array = []
+			for v in ps.get("reloc_sum", []): rs2.append(snappedf(float(v), 0.001))
+			line["ps_rls"] = rs2
+			var rt: Array = []
+			for v in ps.get("reloc_top", []): rt.append(int(v))
+			line["ps_rlt"] = rt
+			line["ps_rlo"] = snappedf(float(ps.get("reloc_off", 0.0)), 0.001)
+			line["ps_rlr"] = snappedf(float(ps.get("reloc_resid", 0.0)), 0.0001)
+		# the step outcome (2026-11-15, learned stepper Phase 2): the latest step's record [seq, leg, kind, touched, from x, from z, land x, land z, h_pred, h_touch, ticks, hang, moves x 7 rules (x, z)]; and the room per leg [ext slack m, knee to straight, knee to fold, hip1 to stop, hip2 to stop]
+		var oc: Array = ps.get("outcome", [])
+		if oc.size() >= 26 and int(oc[0]) > 0:
+			var oca: Array = []
+			for k in range(oc.size()): oca.append(int(oc[k]) if k in [0, 1, 2, 3, 10, 11] else snappedf(float(oc[k]), 0.0001))
+			line["ps_out"] = oca
+		# the landing offset (2026-11-16, learned stepper Phase 4; only when the layer is on -- lo_gain or lo_learn): the latest decision [its count, leg, delta m, risk, epistemic value, candidates admitted, distress, leverage, yhat x 4 (touchdown error cm, correction cm, hang, miss)], the latest update [the outcome's seq, leg, delta m, the prequential error x 4], the counts [decisions, shifted, vetoed candidates, in distress, updates, abandoned, unpaired, then the vetoes by check and side: landing checks forward / back, next-leg margin forward / back], the chosen offsets (cells -6 .. +6), and [each outcome's mean square x 4, the model's residual mean square x 4, its NIS x 4]
+		if ps.has("plan_model_margin"):   # the plan predicts its gate (2026-11-17), only when on: [decisions biased, the summed shortfall m]
+			var pmm: Array = ps.get("plan_model_margin", [])
+			if pmm.size() >= 2: line["ps_pmm"] = [int(pmm[0]), snappedf(float(pmm[1]), 0.0001)]
+		if ps.has("escape"):   # the escape (2026-11-25), only when on: [escape landings, next decision stepped the freed leg, another]
+			var esc: Array = ps.get("escape", [])
+			if esc.size() >= 4: line["ps_esc"] = [int(esc[0]), int(esc[1]), int(esc[2]), int(esc[3])]
+		if ps.has("explore"):   # stage 1, hypotheses from the refusals (2026-11-30), only when on: [episodes, hypotheses, freed, freed by the wide shift alone, none, ranked by a 2nd landing, mean |prediction error| mm, open R, tried]
+			var exd: Array = ps.get("explore", [])
+			if exd.size() >= 9: line["ps_ex"] = [int(exd[0]), int(exd[1]), int(exd[2]), int(exd[3]), int(exd[4]), int(exd[5]), snappedf(float(exd[6]), 0.01), int(exd[7]), int(exd[8])]
+		if ps.has("face"):   # the stopped swing raises the next (2026-11-30), only when on: [judged, flagged, by current, by time, by shake, climbs, climbs after a raise, lifts raised, mean raise m, medians: current A, time s, shake x, dropped, without energy, last flags, last leg]; the raise per leg (m); refused per leg
+			var fcd: Array = ps.get("face", [])
+			if fcd.size() >= 16:
+				var fca: Array = []
+				for k in range(fcd.size()): fca.append(snappedf(float(fcd[k]), 0.0001) if k in [8, 9, 10, 11] else int(fcd[k]))
+				line["ps_face"] = fca
+			var fcr: Array = ps.get("face_raise", []); var fcf: Array = ps.get("face_refused", [])
+			if fcr.size() >= 4: line["ps_face_r"] = [snappedf(float(fcr[0]), 0.0001), snappedf(float(fcr[1]), 0.0001), snappedf(float(fcr[2]), 0.0001), snappedf(float(fcr[3]), 0.0001)]
+			if fcf.size() >= 4: line["ps_face_ref"] = [int(fcf[0]), int(fcf[1]), int(fcf[2]), int(fcf[3])]
+			var fch: Array = ps.get("face_hold", [])   # the hold (2026-12-01), only when on: [climbs that held, released by a rear climb, ran out, front legs' swings left]
+			if fch.size() >= 5: line["ps_face_hold"] = [int(fch[0]), int(fch[1]), int(fch[2]), int(fch[3]), int(fch[4])]
+		if ps.has("inner_room"):   # the inner room (2026-11-25), only when on: [plans, of them leaving a planted toe inside the cap, summed smallest room m]
+			var inr: Array = ps.get("inner_room", [])
+			if inr.size() >= 3: line["ps_inr"] = [int(inr[0]), int(inr[1]), snappedf(float(inr[2]), 0.0001)]
+		if ps.has("lift_touch"):   # the lift touch (2026-11-22), only when it is on: [landings it ended, creeps it ended, landings the pad ended first, shadow x 4]; the rise [last landing, mean at the pad's landings, the last back-off, now] in m; the latch per leg
+			var ltc: Array = ps.get("lift_touch", []); var ltr: Array = ps.get("lift_rise", []); var ltl: Array = ps.get("lift_latch", [])
+			if ltc.size() >= 7: line["ps_lt"] = [int(ltc[0]), int(ltc[1]), int(ltc[2]), int(ltc[3]), int(ltc[4]), int(ltc[5]), int(ltc[6])]
+			if ltr.size() >= 4: line["ps_ltr"] = [snappedf(float(ltr[0]), 0.0001), snappedf(float(ltr[1]), 0.0001), snappedf(float(ltr[2]), 0.0001), snappedf(float(ltr[3]), 0.0001)]
+			if ltl.size() >= 4: line["ps_ltl"] = [int(ltl[0]), int(ltl[1]), int(ltl[2]), int(ltl[3])]
+		if ps.has("touch_hold"):   # the touch holds (2026-11-22), only when it is on: the toes held as bearing, and the ticks each held toe's pad said "not bearing"
+			var thd: Array = ps.get("touch_hold", []); var ths: Array = ps.get("touch_hold_silent", [])
+			if thd.size() >= 4: line["ps_th"] = [int(thd[0]), int(thd[1]), int(thd[2]), int(thd[3])]
+			if ths.size() >= 4: line["ps_ths"] = [int(ths[0]), int(ths[1]), int(ths[2]), int(ths[3])]
+		if ps.has("stall"):   # the stall sense in shadow (2026-11-23), only when it is on: [episodes, ticks in them, in one now, filtered A, median A, last peak A, its leg, its phase, medians relearned, samples seen]; episodes by leg x (lift, swing, lower); episodes that began in a shift, by leg
+			var stl: Array = ps.get("stall", []); var stb: Array = ps.get("stall_by", []); var sts: Array = ps.get("stall_shift", [])
+			if stl.size() >= 10: line["ps_stall"] = [int(stl[0]), int(stl[1]), int(stl[2]), snappedf(float(stl[3]), 0.001), snappedf(float(stl[4]), 0.001), snappedf(float(stl[5]), 0.001), int(stl[6]), int(stl[7]), int(stl[8]), int(stl[9])]
+			if stb.size() >= 12:
+				var sb: Array = []
+				for v in stb:
+					sb.append(int(v))
+				line["ps_stall_by"] = sb
+			if sts.size() >= 4: line["ps_stall_sh"] = [int(sts[0]), int(sts[1]), int(sts[2]), int(sts[3])]
+			var sbk: Array = ps.get("stall_back", [])   # the stall takes the shift back (2026-11-23), only when it is on: [backs, from a shift, from a lift, third stalls left alone, stalls in a swing or lowering, lifts begun after a back, ticks going back, metres taken back, going back now]
+			if sbk.size() >= 9: line["ps_sback"] = [int(sbk[0]), int(sbk[1]), int(sbk[2]), int(sbk[3]), int(sbk[4]), int(sbk[5]), int(sbk[6]), snappedf(float(sbk[7]), 0.0001), int(sbk[8])]
+			var stt: Array = ps.get("stall_toe", [])   # the stepping toe's stall (2026-11-23), only when it is on: [responses, in a lift, in a swing, in a lowering, thirds left alone, set down where the toe stood, metres the target went back]
+			if stt.size() >= 7: line["ps_stoe"] = [int(stt[0]), int(stt[1]), int(stt[2]), int(stt[3]), int(stt[4]), int(stt[5]), snappedf(float(stt[6]), 0.0001)]
+		if ps.has("sag_n_pad"):   # the planted corner's sag in shadow (2026-11-23), only when it is on: counts per leg (np/ns observations by pad class, fp/fs at the threshold, ws woke, fw both, nl lifted), sums and maxima in m (sp/ss/mp/ms/sl/ml), the fall now, and the histograms hp/hs/hl
+			for kk in [["sag_n_pad", "ps_sag_np"], ["sag_n_sil", "ps_sag_ns"], ["sag_fire_pad", "ps_sag_fp"], ["sag_fire_sil", "ps_sag_fs"], ["sag_woke_sil", "ps_sag_ws"], ["sag_fire_woke", "ps_sag_fw"], ["sag_n_lift", "ps_sag_nl"], ["sag_hist_pad", "ps_sag_hp"], ["sag_hist_sil", "ps_sag_hs"], ["sag_hist_lift", "ps_sag_hl"]]:
+				var si: Array = []
+				for v in ps.get(kk[0], []):
+					si.append(int(v))
+				line[kk[1]] = si
+			for kk in [["sag_sum_pad", "ps_sag_sp"], ["sag_sum_sil", "ps_sag_ss"], ["sag_max_pad", "ps_sag_mp"], ["sag_max_sil", "ps_sag_ms"], ["sag_sum_lift", "ps_sag_sl"], ["sag_max_lift", "ps_sag_ml"], ["sag_now", "ps_sag_now"]]:
+				var sf: Array = []
+				for v in ps.get(kk[0], []):
+					sf.append(snappedf(float(v), 0.0001))
+				line[kk[1]] = sf
+		if ps.has("lm_extra"):   # the learned per-leg margin (2026-11-24), only when it is on: per leg, the extra over margin_min_m (m), steps learned, of them tipped, summed and last fall (m)
+			for kk in [["lm_n", "ps_lm_n"], ["lm_tipped", "ps_lm_t"]]:
+				var li: Array = []
+				for v in ps.get(kk[0], []):
+					li.append(int(v))
+				line[kk[1]] = li
+			for kk in [["lm_extra", "ps_lm_x"], ["lm_sum", "ps_lm_s"], ["lm_last", "ps_lm_l"]]:
+				var lf: Array = []
+				for v in ps.get(kk[0], []):
+					lf.append(snappedf(float(v), 0.0001))
+				line[kk[1]] = lf
+			line["ps_lm_w"] = int(ps.get("lm_waived", 0))
+			if ps.has("lm_silent"):   # lm_source 1 (2026-11-25): per leg, lifts not judged (the pad silent as the lift began)
+				var sil: Array = ps.get("lm_silent", [])
+				if sil.size() >= 4: line["ps_lm_sil"] = [int(sil[0]), int(sil[1]), int(sil[2]), int(sil[3])]
+			if ps.has("lm_held"):   # lm_source 2 (2026-11-27): per leg, loud steps not learned from (the margin was waived)
+				var hd: Array = ps.get("lm_held", [])
+				if hd.size() >= 4: line["ps_lm_h"] = [int(hd[0]), int(hd[1]), int(hd[2]), int(hd[3])]
+		if ps.has("yank"):   # the yank (2026-11-24), only when it is on: [yanks per leg x4, by the attitude, by the current, re-lifts spent, the free swings' median deg, threshold deg, swings learned]
+			var yk: Array = ps.get("yank", [])
+			if yk.size() >= 10: line["ps_yank"] = [int(yk[0]), int(yk[1]), int(yk[2]), int(yk[3]), int(yk[4]), int(yk[5]), int(yk[6]), snappedf(float(yk[7]), 0.01), snappedf(float(yk[8]), 0.01), int(yk[9])]
+		if ps.has("release"):   # the release (2026-11-25), only when it is on: [lifts judged, released, raised, ticks risen past the plan, capped, mean rise at release m, mean raise m]
+			var rl: Array = ps.get("release", [])
+			if rl.size() >= 7: line["ps_rel"] = [int(rl[0]), int(rl[1]), int(rl[2]), int(rl[3]), int(rl[4]), snappedf(float(rl[5]), 0.0001), snappedf(float(rl[6]), 0.0001)]
+		if ps.has("lift_path"):   # the remembered path (2026-11-24): [lifts raised, mean raise m]
+			var lp: Array = ps.get("lift_path", [])
+			if lp.size() >= 2: line["ps_lpath"] = [int(lp[0]), snappedf(float(lp[1]), 0.0001)]
+		if ps.has("follow"):     # the selection's authority (2026-11-20), only with engage_topic: [engage_follow, the want heard, sets, engage]
+			var fo: Array = ps.get("follow", [])
+			if fo.size() >= 4: line["ps_fol"] = [int(fo[0]), int(fo[1]), int(fo[2]), int(fo[3])]
+		if ps.has("handback"):   # the hand-back from a stand (2026-11-19), only when it is on: [returns, ticks in them, timed out, toes lowered, the height offset (m), the rhythm's pose ticks]
+			var hb: Array = ps.get("handback", [])
+			if hb.size() >= 6: line["ps_hb"] = [int(hb[0]), int(hb[1]), int(hb[2]), int(hb[3]), snappedf(float(hb[4]), 0.0001), int(hb[5])]
+		if ps.has("knee_guard"):   # the knee guard (2026-11-17), only when it is on: [solves discarded for a knee past straight, retries left off the target]
+			var kg: Array = ps.get("knee_guard", [])
+			if kg.size() >= 2: line["ps_kg"] = [int(kg[0]), int(kg[1])]
+		if ps.has("lo_dec"):
+			for key in [["dec", "ps_lo"], ["upd", "ps_lou"]]:
+				var lv: Array = []
+				for v in ps.get("lo_" + key[0], []): lv.append(snappedf(float(v), 0.0001))
+				line[key[1]] = lv
+			for key in [["n", "ps_lon"], ["hist", "ps_loh"]]:
+				var li: Array = []
+				for v in ps.get("lo_" + key[0], []): li.append(int(v))
+				line[key[1]] = li
+			var los: Array = []
+			for key in ["s2", "r2", "nis"]:
+				for v in ps.get("lo_" + key, []): los.append(snappedf(float(v), 0.0001))
+			line["ps_los"] = los
+		if ps.has("at_rec"):   # the after-touch record (2026-11-17, learned stepper plan 9.5; only when at_learn > 0): the last closed record [seq, leg, touched, y_touch, y_pred, y_hold0, gap (m, the stance's hold over the touch), h_touch, h_pred, load at the touch, tilt at the touch, tilt at the close (deg), ticks open, planted, contact, loaded, mean load, mean held height, creep, the leg that went next, the search skipped the wave's turn, close reason (0 next landing, 1 cap, 2 disengage), the outcomes x 4 (not bearing, same leg next, tilt change, turn skipped; -1 = not given), the predictions x 4, the go was seen, spare]; the counts [opened, closed, dropped, capped, with a bearing read, not bearing, with a go, re-steps, skipped turns, sunk]; the grades per outcome [n, mean, the model's residual mean square, the base rate's, NIS]
+			var atr: Array = []
+			var atv: Array = ps.get("at_rec", [])
+			for k in range(atv.size()): atr.append(int(atv[k]) if k in [0, 1, 2, 12, 13, 14, 15, 19, 20, 21, 30] else snappedf(float(atv[k]), 0.0001))
+			line["ps_aft"] = atr
+			var atn: Array = []
+			for v in ps.get("at_n", []): atn.append(int(v))
+			line["ps_aftn"] = atn
+			var atg: Array = []
+			for v in ps.get("at_grade", []): atg.append(snappedf(float(v), 0.0001))
+			line["ps_aftg"] = atg
+		var rm: Array = ps.get("room", [])
+		if rm.size() >= 4:
+			var rma: Array = []
+			for leg_r in rm:
+				var rr: Array = []
+				for v in leg_r: rr.append(snappedf(float(v), 0.001))
+				rma.append(rr)
+			line["ps_room"] = rma
+		for key in [["block_d", "ps_bkd"], ["block_short", "ps_bksh"]]:
+			var bd: Array = ps.get(key[0], [])
+			if bd.size() >= 4: line[key[1]] = [snappedf(float(bd[0]), 0.001), snappedf(float(bd[1]), 0.001), snappedf(float(bd[2]), 0.001), snappedf(float(bd[3]), 0.001)]
+		if tt.size() >= 4 and int(ps.get("leg", -1)) >= 0:
+			var a: Array = tt[int(ps.get("leg", -1))]
+			if a.size() >= 3: line["ps_tgt"] = [snappedf(float(a[0]), 0.001), snappedf(float(a[1]), 0.001), snappedf(float(a[2]), 0.001)]
+	if metrics.has("tof8_range"):
+		# the field reduced to the nearest feature ahead (2026-11-05): what StuckSense's closing channel reads
+		var tr: Dictionary = metrics["tof8_range"]
+		line["tofr_m"] = snappedf(float(tr.get("nearest_m", 0.0)), 0.001)
+		line["tofr_v"] = 1 if bool(tr.get("valid", false)) else 0
+		line["tofr_up"] = int(tr.get("n_thing_up", 0))
+		line["tofr_down"] = int(tr.get("n_thing_down", 0))
+		line["tofr_floor"] = int(tr.get("n_floor", 0))
+		line["tofr_fit"] = 1 if bool(tr.get("floor_ok", false)) else 0
+	if metrics.has("encounter"):
+		var em: Dictionary = metrics["encounter"]
+		line["enc_n"] = int(em.get("events", 0))
+		var fresh: Array = []
+		for row in em.get("recent", []):
+			if row is Array and (row as Array).size() >= 2 and float((row as Array)[0]) > _enc_last_tick:
+				fresh.append(row)
+		if fresh.size() > 0:
+			line["enc_events"] = fresh
+			_enc_last_tick = float((fresh[fresh.size() - 1] as Array)[0])
+	if metrics.has("prox_memory"):
+		var pm: Dictionary = metrics["prox_memory"]
+		line["prox_mx"] = snappedf(float(pm.get("minus_x", 0.0)), 0.001)
+		line["prox_ah"] = snappedf(float(pm.get("ahead", 0.0)), 0.001)
+		line["prox_px"] = snappedf(float(pm.get("plus_x", 0.0)), 0.001)
+		line["prox_tc"] = snappedf(float(pm.get("too_close", 0.0)), 0.001)
+		line["prox_pts"] = int(pm.get("points", 0))
+	if metrics.has("avoid"):
+		var av: Dictionary = metrics["avoid"]
+		line["avoid_cx"] = snappedf(float(av.get("cx", 0.0)), 0.001)
+		line["avoid_cy"] = snappedf(float(av.get("cy", 0.0)), 0.001)
+		line["avoid_val"] = snappedf(float(av.get("value", 0.0)), 0.001)
+	if metrics.has("intent"):
+		var im: Dictionary = metrics["intent"]
+		line["intent_active"] = 1 if im.get("active", false) else 0
+		line["intent_err"] = snappedf(float(im.get("err", 0.0)), 0.001)
+		line["intent_speed"] = snappedf(float(im.get("speed", 1.0)), 0.001)
+		line["intent_ref"] = snappedf(float(im.get("ref_yaw", 0.0)), 0.001)
+	if metrics.has("stuck_sense"):
+		var ss: Dictionary = metrics["stuck_sense"]
+		line["stuck"] = snappedf(float(ss.get("score", 0.0)), 0.001)
+		line["stuck_meas"] = int(ss.get("measurements", 0))
+		line["stuck_def"] = snappedf(float(ss.get("deficit", 0.0)), 0.001)
+		line["stuck_exp"] = snappedf(float(ss.get("expected", 0.0)), 0.0001)
+		line["stuck_obs"] = snappedf(float(ss.get("observed", 0.0)), 0.0001)
+		line["stuck_vf"] = snappedf(float(ss.get("vfwd", 0.0)), 0.0001)
+		# The stall channel's internals (2026-11-04): the stride forward's EMA against the body's own recent best, and the
+		# straight gate that lets it speak -- on the terrain arena the walker turns most of the time, so the published
+		# score abstains while the EMA already shows the slowdown.
+		line["stuck_stall"] = snappedf(float(ss.get("stall", 0.0)), 0.001)
+		line["stuck_vema"] = snappedf(float(ss.get("v_ema", 0.0)), 0.0001)
+		line["stuck_vref"] = snappedf(float(ss.get("v_ref", 0.0)), 0.0001)
+		line["stuck_yr"] = snappedf(float(ss.get("yaw_rate", 0.0)), 0.001)
+		line["stuck_cmd"] = snappedf(float(ss.get("speed_cmd", 0.0)), 0.001)
+	# The walker selection in shadow (learned stepper plan 9.6, 2026-11-19): each walker's competence report (WalkerCompetence:
+	# its progress in m/s of the stride odometry, graded while it holds the legs) and the selector that reads them and moves
+	# nothing (WalkerSelect).  wr = the rhythm, wrr = the same with the range channel alone as its discount, sr = the sequencer.
+	for wsp in [["report_walker", "wr"], ["report_walker_range", "wrr"], ["report_stepper", "sr"]]:
+		if metrics.has(wsp[0]):
+			var wc: Dictionary = metrics[wsp[0]]
+			var wk: String = wsp[1]
+			line[wk + "_est"] = snappedf(float(wc.get("est", 0.0)), 0.00001)
+			line[wk + "_sd"] = snappedf(float(wc.get("sd", 0.0)), 0.00001)
+			line[wk + "_rate"] = snappedf(float(wc.get("rate", 0.0)), 0.00001)
+			line[wk + "_mean"] = snappedf(float(wc.get("mean", 0.0)), 0.00001)
+			line[wk + "_live"] = snappedf(float(wc.get("live", 0.0)), 0.00001)
+			line[wk + "_g"] = [int(bool(wc.get("graded", false))), int(bool(wc.get("settling", false))), int(bool(wc.get("driving", false)))]
+			line[wk + "_n"] = int(wc.get("n", 0))
+			line[wk + "_cost"] = [snappedf(float(wc.get("switch_cost_s", 0.0)), 0.01), int(wc.get("costs", 0)), int(wc.get("takeovers", 0))]
+			line[wk + "_idle"] = [snappedf(float(wc.get("p_same", 1.0)), 0.0001), snappedf(float(wc.get("idle_m", 0.0)), 0.0001)]
+	if metrics.has("walker_outage"):
+		var wout: Dictionary = metrics["walker_outage"]
+		line["wo_est"] = wout.get("est", [])
+		line["wo_n"] = wout.get("n", [])
+		line["wo_dips"] = wout.get("dips", [])
+		line["wo_veto"] = wout.get("veto", [])
+		line["wo_vetoes"] = wout.get("vetoes", [])
+		line["wo_bk"] = wout.get("backoff", [])
+		line["wo_ps"] = wout.get("p_same", [])
+		line["wo_drv"] = int(wout.get("driver", -1))
+		line["wo_resets"] = int(wout.get("resets", 0))
+		line["wo_dipn"] = int(wout.get("dips_seen", 0))
+		line["wo_rail"] = snappedf(float(wout.get("rail", 3.3)), 0.001)
+	if metrics.has("walker_select"):
+		var wsel: Dictionary = metrics["walker_select"]
+		if wsel.has("veto_calls"):
+			line["ws_veto"] = [int(wsel.get("veto_calls", 0)), int(wsel.get("veto_call", 0)), int(wsel.get("veto_rhythm", 0)), int(wsel.get("veto_sequencer", 0))]
+		line["ws_want"] = int(wsel.get("want", 0))
+		line["ws_cur"] = int(wsel.get("incumbent", 0))
+		line["ws_lead"] = snappedf(float(wsel.get("lead", 0.0)), 0.00001)
+		line["ws_lead_s"] = snappedf(float(wsel.get("lead_s", 0.0)), 0.01)
+		line["ws_g"] = [snappedf(float(wsel.get("g_rhythm", 0.0)), 0.00001), snappedf(float(wsel.get("g_sequencer", 0.0)), 0.00001)]
+		line["ws_n"] = [int(wsel.get("ticks", 0)), int(wsel.get("agree_ticks", 0)), int(wsel.get("calls", 0)), int(wsel.get("want_rhythm_ticks", 0)), int(wsel.get("want_sequencer_ticks", 0))]
+	if metrics.has("load_phase"):
+		# LoadPhaseGait (gait audit 2026-10-12): the load-held per-leg phase's own instruments.
+		var lp: Dictionary = metrics["load_phase"]
+		line["lp_td"]    = snappedf(float(lp.get("td_plv", 0.0)), 0.001)      # phase at touchdown, PLV
+		line["lp_lo"]    = snappedf(float(lp.get("lo_plv", 0.0)), 0.001)      # phase at liftoff, PLV
+		line["lp_il"]    = snappedf(float(lp.get("interleg_plv", 0.0)), 0.001) # pairs at constant relative phase
+		line["lp_retro"] = snappedf(float(lp.get("retro", 0.0)), 0.001)
+		line["lp_agree"] = snappedf(float(lp.get("agree", 0.0)), 0.001)       # phase swing/stance vs the contact flag
+		line["lp_sw"]    = snappedf(float(lp.get("swing_frac", 0.0)), 0.001)
+		line["lp_per"]   = snappedf(float(lp.get("period_eff", 0.0)), 0.01)     # the (adaptive) period in use
+		line["lp_trk"]   = snappedf(float(lp.get("track_ratio", 0.0)), 0.001)   # servo lag / stroke, as the LPG reads it
+		line["lp_w"]     = snappedf(float(lp.get("omega_rel", 0.0)), 0.001)   # mean rate / free rate
+		line["lp_load"]  = snappedf(float(lp.get("load_mean", 0.0)), 0.001)
+		line["lp_td_n"]  = int(lp.get("touchdowns", 0))
+		if bool(lp.get("have_support", false)):                                # the support-gated lift-off (only when fed)
+			line["sg_lo"]   = int(lp.get("sg_liftoffs", 0))
+			line["sg_dips"] = int(lp.get("sg_dips", 0))
+			line["sg_lrn"]  = int(lp.get("sg_learned", 0))
+			line["sg_hold"] = int(lp.get("sg_holds", 0))
+			line["sg_ht"]   = int(lp.get("sg_hold_ticks", 0))
+			line["sg_rel"]  = int(lp.get("sg_released", 0))
+			line["sg_m"]    = snappedf(float(lp.get("sg_margin", 0.0)), 0.0001)
+		if bool(lp.get("have_margin", false)):
+			# the model's margin gate (2026-11-08): holds, hold ticks, releases at the cap, lift-offs, the longest hold, the deadlock ticks
+			line["mg_hold"] = int(lp.get("mg_holds", 0)); line["mg_ht"] = int(lp.get("mg_hold_ticks", 0)); line["mg_rel"] = int(lp.get("mg_released", 0))
+			line["mg_lo"] = int(lp.get("mg_liftoffs", 0)); line["mg_max"] = int(lp.get("mg_max_hold", 0)); line["mg_all"] = int(lp.get("mg_all_held", 0))
+			line["mg_m"] = snappedf(float(lp.get("mg_margin", 0.0)), 0.0001)
+			var hn: Array = lp.get("hold_n", [])
+			if hn.size() >= 4: line["mg_hn"] = [int(hn[0]), int(hn[1]), int(hn[2]), int(hn[3])]
+			var th: Array = lp.get("sg_theta", [])
+			var th_s: Array = []
+			for v in th: th_s.append(snappedf(float(v), 0.0001))
+			line["sg_th"] = th_s
+		var _lps = lp.get("share", [])
+		if _lps is Array and _lps.size() == 4:
+			var _sa := PackedFloat64Array()
+			for _v in _lps: _sa.append(snappedf(float(_v), 0.01))
+			line["lp_sh"] = _sa
+		var _lpp = lp.get("phase", [])
+		if _lpp is Array and _lpp.size() == 4:
+			var _pa := PackedFloat64Array()
+			for _v in _lpp: _pa.append(snappedf(float(_v), 0.01))
+			line["lp_ph"] = _pa
+	if metrics.has("escape"):
+		var es: Dictionary = metrics["escape"]
+		line["esc_state"] = int(es.get("state", 0))
+		line["esc_ep"] = int(es.get("episodes", 0))
+		line["esc_turn"] = snappedf(float(es.get("turn_deg", 0.0)), 0.1)
+	for mid in ["epm_range", "epm_vision", "epm_place"]:
+		if metrics.has(mid):
+			var mm: Dictionary = metrics[mid]
+			line[mid + "_n"]     = int(mm.get("node_count", -1))
+			line[mid + "_baked"] = int(mm.get("baked_count", -1))
+			line[mid + "_tle"]   = snappedf(float(mm.get("tle", -1.0)), 0.0001)
+	# the stance belief (2026-11-15, learned stepper Phase 3): the stance EPM's winner and vocabulary, the belief's MAP node, its probability and
+	# entropy, its consistency (NIS against the predicted mixture: this tick and the run's mean), [MAP switches, EPM-winner switches], and the features' state
+	if metrics.has("epm_stance"):
+		var se: Dictionary = metrics["epm_stance"]
+		line["sb_win"] = int(se.get("winner_id", -1))
+		line["sb_n"] = int(se.get("node_count", -1))
+		line["sb_baked"] = int(se.get("baked_count", -1))
+		line["sb_tle"] = snappedf(float(se.get("tle", -1.0)), 0.0001)
+		line["sb_qe"] = snappedf(float(se.get("quant_error", -1.0)), 0.0001)   # the TLE's parts and the novelty flag: the learning-rate reads
+		line["sb_ts"] = snappedf(float(se.get("transition_surp", -1.0)), 0.0001)
+		line["sb_nov"] = 1 if bool(se.get("is_novel", false)) else 0
+	if metrics.has("belief_stance"):
+		var bst: Dictionary = metrics["belief_stance"]
+		line["sb_map"] = int(bst.get("map_node", -1))
+		line["sb_mapp"] = snappedf(float(bst.get("map_prob", 0.0)), 0.001)
+		line["sb_ent"] = snappedf(float(bst.get("entropy", 0.0)), 0.001)
+		line["sb_nis"] = snappedf(float(bst.get("nis", 0.0)), 0.001)
+		line["sb_nism"] = snappedf(float(bst.get("nis_mean", 0.0)), 0.001)
+		line["sb_sw"] = [int(bst.get("map_switches", 0)), int(bst.get("winner_switches", 0))]
+		line["sb_agree"] = snappedf(float(bst.get("agree_with_epm", 0.0)), 0.001)
+		line["sb_hnis"] = snappedf(float(bst.get("head_nis_mean", 0.0)), 0.001)
+	if metrics.has("belief_stance_legacy"):   # the legacy decode heads on the same stream, for the paired comparison (2026-11-15)
+		var bsl: Dictionary = metrics["belief_stance_legacy"]
+		line["sbl_map"] = int(bsl.get("map_node", -1))
+		line["sbl_nism"] = snappedf(float(bsl.get("nis_mean", 0.0)), 0.001)
+		line["sbl_hnis"] = snappedf(float(bsl.get("head_nis_mean", 0.0)), 0.001)
+		line["sbl_sw"] = [int(bsl.get("map_switches", 0)), int(bsl.get("winner_switches", 0))]
+	if metrics.has("belief_stance_visits"):   # the visit-counting decode heads on the same stream (2026-11-15)
+		var bsv: Dictionary = metrics["belief_stance_visits"]
+		line["sbv_map"] = int(bsv.get("map_node", -1))
+		line["sbv_nism"] = snappedf(float(bsv.get("nis_mean", 0.0)), 0.001)
+		line["sbv_hnis"] = snappedf(float(bsv.get("head_nis_mean", 0.0)), 0.001)
+		line["sbv_sw"] = [int(bsv.get("map_switches", 0)), int(bsv.get("winner_switches", 0))]
+	# the ground ahead (learned stepper 9.7, 2026-11-20): the reliefs in mm (row 1 first), the unknown shares, the EPM over them.
+	# "ah" / "eah" is the grid of record (AheadField: the field against the front toes); "aht" / "eaht" the terrain memory's grid.
+	for ahp in [["ahead_features", "ah", "epm_ahead", "eah"], ["ahead_features_tm", "aht", "epm_ahead_tm", "eaht"]]:
+		if metrics.has(ahp[0]):
+			var ahf: Dictionary = metrics[ahp[0]]; var ak: String = ahp[1]
+			line[ak + "_pub"] = int(ahf.get("published", 0)); line[ak + "_held"] = int(ahf.get("held", 0)); line[ak + "_noref"] = int(ahf.get("no_ref", 0))
+			line[ak + "_ref"] = snappedf(float(ahf.get("ref", 0.0)), 0.001); line[ak + "_norm"] = snappedf(float(ahf.get("norm", 0.0)), 0.01)
+			line[ak + "_mm"] = ahf.get("relief_mm", []); line[ak + "_unk"] = ahf.get("unknown", [])
+			line[ak + "_astr"] = snappedf(float(ahf.get("astride", 0.0)), 0.001)
+		if metrics.has(ahp[2]):
+			var eah: Dictionary = metrics[ahp[2]]; var ek: String = ahp[3]
+			line[ek + "_win"] = int(eah.get("winner_id", -1)); line[ek + "_n"] = int(eah.get("node_count", 0)); line[ek + "_b"] = int(eah.get("baked_count", 0)); line[ek + "_nov"] = 1 if bool(eah.get("is_novel", false)) else 0
+			line[ek + "_tle"] = snappedf(float(eah.get("tle", -1.0)), 0.0001); line[ek + "_qe"] = snappedf(float(eah.get("quant_error", -1.0)), 0.0001)
+	if metrics.has("ahead_field"):
+		var afd: Dictionary = metrics["ahead_field"]
+		line["af_frames"] = int(afd.get("frames", 0)); line["af_noref"] = int(afd.get("no_ref", 0)); line["af_tilted"] = int(afd.get("tilted", 0)); line["af_known"] = int(afd.get("known", 0))
+	if metrics.has("stance_features"):
+		var sft: Dictionary = metrics["stance_features"]
+		line["sf_pub"] = int(sft.get("published", 0))
+		line["sf_flips"] = int(sft.get("flips", 0))
+		line["sf_z"] = snappedf(float(sft.get("z_norm", 0.0)), 0.01)
+		if sft.has("sat_n"):   # the saturation instrument (2026-11-16): per feature kind, samples at the clip and the largest |z|
+			line["sf_zr"] = snappedf(float(sft.get("zr_norm", 0.0)), 0.01)
+			line["sf_satn"] = int(sft.get("sat_samples", 0))
+			line["sf_sat"] = sft.get("sat_n", [])
+			var zm: Array = []
+			for v in sft.get("sat_zmax", []): zm.append(snappedf(float(v), 0.1))
+			line["sf_zmax"] = zm
 	line["gc_norm"] = snappedf(clamp(_dbg_gc_raw / GROUND_CLEARANCE_STAND, 0.0, 1.0), 0.001)
 	line["cy_norm"] = snappedf(clamp(chassis_y / target_height, 0.0, 1.0), 0.001)
 	# TRUE swing fraction from the physics foot-contact sensor — the ground truth against
 	# which any duty-factor claim must be checked, and which disagrees with BOTH proxies
 	# previously used for it (see where it is computed).
 	line["contact_swing"] = snappedf(_dbg_contact_swing, 0.001)
+	# Per-leg TRUE contact (the physics flag, FL FR RL RR) — the only honest per-leg airborne
+	# read.  feet_y is a shank-angle approximation and under-reports swing (ledger 2026-07-25,
+	# and again 2026-10-13: the rear legs "never lifted" by feet_y while this flag said 11-31 %).
+	if _last_foot_contact.size() == 4:
+		var _ca := PackedFloat64Array()
+		for _v in _last_foot_contact: _ca.append(float(_v))
+		line["con"] = _ca
+	if load_log:
+		var _fla := PackedFloat64Array()
+		for _i in range(4): _fla.append(snappedf(_foot_load_ema[_i] / _fl_norm(), 0.001))
+		line["fload"] = _fla
+		line["bload"] = snappedf(_chassis_load_ema / _fl_norm(), 0.001)
+		# True chassis attitude (god's-eye, instrument only): sin(pitch) nose-up negative and sin(roll),
+		# in the same sense as MotorEPMv2's tilt_p / tilt_r, for configs whose brain reads no tilt.
+		if _chassis != null and is_instance_valid(_chassis):
+			var _cb: Basis = _chassis.global_transform.basis
+			line["cpitch"] = snappedf(-_cb.z.normalized().y, 0.0001)   # +Z is forward; nose up -> negative
+			line["croll"]  = snappedf(_cb.x.normalized().y, 0.0001)
+		# TRUE foot clearance (god's-eye, instrument only, never published): the toe end of each
+		# lower capsule (`ftip`) and the capsule's knee end (`fknee`), world height of the surface
+		# point (centre minus radius).  `feet_y` is a vertical-shank approximation; this is the
+		# segment's actual geometry, so "touching in swing" can be told apart as toe vs shank.
+		if _toe_off_c.size() == 4 and _lowers.size() == 4:
+			var _ft := PackedFloat64Array(); var _fk := PackedFloat64Array()
+			var _r: float = LEG_RADIUS * 0.8
+			for _i in range(4):
+				var _xf: Transform3D = _lowers[_i].global_transform
+				_ft.append(snappedf((_xf * Vector3(_toe_off_c[_i])).y - _r, 0.0001))
+				_fk.append(snappedf((_xf * (-Vector3(_toe_off_c[_i]))).y - _r, 0.0001))
+			line["ftip"] = _ft
+			line["fknee"] = _fk
+			# What each lower leg touches: 0 nothing, 1 the floor, 2 a wall (the mu=3 wedge
+			# material: corridor side/back walls, arena perimeter), 3 an obstacle (hump, bump, pyramid),
+			# 4 its own chassis (only with OGMA_PICRAWLER_LEG_SELF_COLLIDE=1).
+			var _fc := PackedFloat64Array()
+			for _i in range(4):
+				var _code: int = 0
+				for _b in _lowers[_i].get_colliding_bodies():
+					var _c: int = 3
+					if _b == _chassis: _c = 4
+					elif _b.has_meta("ogma_floor"): _c = 1
+					elif _b is StaticBody3D and (_b as StaticBody3D).physics_material_override == _wedge_mat: _c = 2
+					_code = max(_code, _c)
+				_fc.append(float(_code))
+			line["fcol"] = _fc
+			# SELF-INTRUSION PROBE (OGMA_PICRAWLER_SELFCOL_PROBE=1; plan 7.25): legs whose lower capsule overlaps the
+			# chassis this tick, from the bodies' actual transforms.  Geometry only — it touches no physics, so it
+			# counts toe-in-chassis poses whether or not the sim collides them.
+			if _selfcol_probe_on:
+				var _inv: Transform3D = _chassis.global_transform.affine_inverse()
+				var _bx: Array = _selfcol_boxes()
+				var _sci: int = 0
+				for _i in range(4):
+					var _xf2: Transform3D = _lowers[_i].global_transform
+					if _capsule_in_chassis(_xf2.origin, _xf2 * Vector3(_toe_off_c[_i]), _inv, _bx, _r):
+						_sci += 1
+				line["sci"] = _sci
 	# Servo tracking error in foot-height metres = the information hobby servos do NOT
 	# report. If this is large, commanded-angle FK is a materially different signal.
 	line["fk_cmd_err"] = snappedf(_dbg_fk_cmd_err, 0.00001)
@@ -12095,6 +14104,7 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 			# recovering after an inverted episode.  h_max above is the worst: a monotonic
 			# max with no decay and no reset, and it sets the height setpoint.
 			line["amp_gain"] = snappedf(float(_mm.get("amp_gain_mean", 0.0)), 0.001)
+			handover_walker_gain = float(_mm.get("amp_gain_mean", -1.0))   # for the HUD's stepper line
 			line["coord_best_fit"] = snappedf(float(_mm.get("coord_best_fitness", 0.0)), 0.0001)
 			line["motor_tle"] = snappedf(float(_mm.get("motor_tle", 0.0)), 0.0001)
 			# --- 2026-08-02 Phase-0 instruments (report-only).  See
@@ -12334,6 +14344,56 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 			line["yaw_anyswing"] = snappedf(float(_mm.get("yaw_anyswing", 0.0)), 0.00001)
 			line["yaw_swing_excess"] = snappedf(float(_mm.get("yaw_swing_excess", 0.0)), 0.00001)
 			line["swing_tuck_frac"] = snappedf(float(_mm.get("swing_tuck_frac", 0.0)), 0.001)
+			# LEG-PHASE sockets (gait audit 2026-10-12): did the external phase land, and fire?
+			line["lp_on"]     = 1 if _mm.get("leg_phase_on", false) else 0
+			line["lp_stroke"] = int(_mm.get("leg_phase_stroke_ticks", 0))
+			line["lp_swing"]  = int(_mm.get("leg_phase_swing_ticks", 0))
+			line["lp_lift"]   = snappedf(float(_mm.get("leg_phase_lift_mean", 0.0)), 0.001)
+			line["lv_ticks"]  = int(_mm.get("level_ticks", 0))
+			line["lv_err"]    = snappedf(float(_mm.get("level_err_mean", 0.0)), 0.0001)
+			line["sl_mult"]   = snappedf(float(_mm.get("stroke_level_mean", 1.0)), 0.001)
+			line["swl_mult"]  = snappedf(float(_mm.get("swingload_gate_mean", 1.0)), 0.001)
+			var _wa = _mm.get("wshift_a", [])
+			if _wa is Array and _wa.size() == 4:
+				var _waa := PackedFloat64Array()
+				for _v in _wa: _waa.append(snappedf(float(_v), 0.001))
+				line["ws_a"] = _waa
+			line["ws_u"] = snappedf(float(_mm.get("wshift_u", 0.0)), 0.0001)
+			line["conf"] = snappedf(float(_mm.get("conf_eff", 1.0)), 0.001)
+			line["skc"] = snappedf(float(_mm.get("selfcol_cap_frac", 0.0)), 0.0001)
+			line["tkl"] = snappedf(float(_mm.get("tuck_learned", 0.0)), 0.0001)
+			line["bem"] = snappedf(float(_mm.get("belly_ema", 0.0)), 0.0001)
+			for _prk in [["press_a", "pra"], ["press_b", "prb"], ["press_c", "prc"], ["press_def", "prd"], ["press_cap", "prk"]]:
+				var _prv = _mm.get(_prk[0], [])
+				if _prv is Array and _prv.size() == 4:
+					var _pro := PackedFloat64Array()
+					for _prx in _prv: _pro.append(snappedf(float(_prx), 0.0001))
+					line[_prk[1]] = _pro
+			var _slm = _mm.get("swing_mult", [])
+			if _slm is Array and _slm.size() == 4:
+				var _sla := PackedFloat64Array()
+				for _v in _slm: _sla.append(snappedf(float(_v), 0.001))
+				line["slm"] = _sla
+			for _rk in [["reach_e", "rc_e"], ["reach_n", "rc_n"]]:
+				var _rv = _mm.get(_rk[0], [])
+				if _rv is Array and _rv.size() == 4:
+					var _ra := PackedFloat64Array()
+					for _v in _rv: _ra.append(snappedf(float(_v), 0.001))
+					line[_rk[1]] = _ra
+			line["tilt_p"]    = snappedf(float(_mm.get("tilt_pitch", 0.0)), 0.001)
+			line["tilt_r"]    = snappedf(float(_mm.get("tilt_roll", 0.0)), 0.001)
+			var _lo = _mm.get("level_off", [])
+			if _lo is Array and _lo.size() == 4:
+				var _la := PackedFloat64Array()
+				for _v in _lo: _la.append(snappedf(float(_v), 0.001))
+				line["lv_off"] = _la
+			line["tilt_pref"] = snappedf(float(_mm.get("tilt_p_ref", 0.0)), 0.001)
+			for _key in ["sc_off", "sag", "corner_err", "lift_scale", "clear_ema", "foot_y_cmd"]:
+				var _arr = _mm.get(_key, [])
+				if _arr is Array and _arr.size() == 4:
+					var _pa2 := PackedFloat64Array()
+					for _v in _arr: _pa2.append(snappedf(float(_v), 0.001))
+					line["lv_" + _key] = _pa2
 			# Mean |shank off vertical| as the CONTROLLER sees it (radians). The collector
 			# also reconstructs this from hip2/knee; they should agree.
 			line["tib_off_ctl"] = snappedf(float(_mm.get("tibia_off_mean", 0.0)), 0.0001)
@@ -12454,6 +14514,30 @@ func _emit_jsonl(h1: Array, h2: Array, kn: Array,
 	line["e_now"]  = snappedf(energy_now, 0.0001)
 	line["e_peak"] = snappedf(energy_peak_1s, 0.0001)
 	line["e_avg"]  = snappedf(energy_avg, 0.0001)
+	if _power != null and _pwl_n > 0:
+		# The power model since the last line: mean and peak battery-side current [A], mean battery power [W], the peak 5 V bus
+		# demand [A], the 3.3 V rail's minimum [V], the most servos stalled at once, each servo's mean current [A at 5 V], and
+		# the energy [J] and charge [A s] since the body was built.  pw_n = physics steps in the window.
+		var pn: float = float(_pwl_n)
+		line["pw_n"]     = _pwl_n
+		line["pw_i"]     = snappedf(_pwl_i / pn, 0.0001)
+		line["pw_w"]     = snappedf(_pwl_w / pn, 0.0001)
+		line["pw_imax"]  = snappedf(_pwl_imax, 0.0001)
+		line["pw_i5max"] = snappedf(_pwl_i5max, 0.0001)
+		line["pw_vr"]    = snappedf(_pwl_vrmin, 0.0001)
+		line["pw_stall"] = _pwl_stall
+		line["pw_j"]     = snappedf(_pwl_j, 0.001)
+		line["pw_q"]     = snappedf(_pwl_q, 0.001)
+		var pis: Array = []
+		for k in range(12): pis.append(snappedf(_pwl_is[k] / pn, 0.0001))
+		line["pw_is"]    = pis
+		_pwl_n = 0; _pwl_i = 0.0; _pwl_w = 0.0; _pwl_imax = 0.0; _pwl_i5max = 0.0; _pwl_vrmin = 3.3; _pwl_stall = 0
+		_pwl_is.fill(0.0)
+		if brownout_mode > 0:
+			line["bo_n"] = _power.resets
+			line["bo_60"] = _power.outages_60s()
+			line["bo_out"] = 1 if _power.outage_left > 0.0 else 0
+			line["bo_frz"] = _bo_frozen_steps
 	line["stuck_deficit"]            = snappedf(_stuck_deficit, 0.001)
 	line["distress"]                 = snappedf(_distress, 0.001)
 	if vision_steer:
@@ -12851,3 +14935,76 @@ func publish_trainer_event(kind: String, intensity: float) -> void:
 		_trainer_bad_count  += 1
 	else:
 		push_warning("publish_trainer_event: unknown kind %s" % kind)
+
+
+# =============================================================================================
+# THE CLOUD OF TOUCHES — see the var block (2026-11-01) and scripts/touch_cloud.gd.
+# =============================================================================================
+func _touch_odom() -> Array:
+	if _odom == null: return []
+	return [_odom.x(), _odom.y(), _odom.yaw()]
+
+
+func _seq_markers_step() -> void:
+	if _chassis == null or brain == null or not brain.has_method("get_module_metrics") or DisplayServer.get_name() == "headless": return
+	var metrics: Dictionary = brain.get_module_metrics()
+	if not metrics.has("pose_sequencer"):
+		for m in _seq_markers: (m as Node3D).visible = false
+		return
+	var ps: Dictionary = metrics["pose_sequencer"]
+	if _seq_markers.is_empty():
+		for i in range(4):
+			var mi := MeshInstance3D.new()
+			var sm := SphereMesh.new(); sm.radius = 0.008; sm.height = 0.016; mi.mesh = sm
+			var mat := StandardMaterial3D.new(); mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			mi.set_surface_override_material(0, mat)
+			_chassis.add_child(mi); _seq_markers.append(mi)
+	var engaged: bool = float(ps.get("engage", 0.0)) > 0.5
+	var tg: Array = ps.get("toe_tgt", [])
+	var active: int = int(ps.get("leg", -1))
+	for i in range(4):
+		var mi: MeshInstance3D = _seq_markers[i]
+		mi.visible = engaged and tg.size() >= 4
+		if not mi.visible: continue
+		var row: Array = tg[i]
+		if row.size() < 3: continue
+		mi.position = Vector3(float(row[0]), float(row[1]), float(row[2]))
+		var mat: StandardMaterial3D = mi.get_surface_override_material(0)
+		mat.albedo_color = Color(1.0, 0.55, 0.1, 1.0) if i == active else Color(0.2, 0.9, 1.0, 1.0)
+
+func _touch_cloud_step(contact: PackedFloat64Array) -> void:
+	# On the BENCH the body is the dashboard's twin: its legs rest on the hidden arena floor, so its
+	# physics contacts are not touches, and the dashboard draws the robot's FSR touches itself.
+	if foot_display_external:
+		if _touch_view_local != null: _touch_view_local.set_visible(false)
+		if _touch_view_brain != null: _touch_view_brain.set_visible(false)
+		return
+	if _touch_cloud == null:
+		_touch_cloud = TouchCloudScript.new()
+	_touch_tick += 1
+	if _touch_feet_xz.size() >= 8 and _touch_feet_y.size() >= 4:
+		_touch_cloud.step(_touch_tick, Array(contact), Array(_touch_feet_xz), Array(_touch_feet_y), _touch_odom())
+	if (_touch_tick % TOUCH_DRAW_EVERY) == 0: _seq_markers_step()
+	if not _touch_show or _chassis == null or (_touch_tick % TOUCH_DRAW_EVERY) != 0:
+		return
+	if _touch_view_local == null:
+		_touch_view_local = TouchCloudScript.View.new(self, TOUCH_LOCAL_COLOR, _touch_cloud.voxel_m, "TouchCloudLocal")
+		_touch_view_local.max_age_ticks = _touch_cloud.max_age_ticks
+		_touch_view_brain = TouchCloudScript.View.new(self, TOUCH_BRAIN_COLOR, _touch_cloud.voxel_m * 0.8, "TouchCloudBrain")
+	var base: Transform3D = TouchCloudScript.level_frame(_chassis.global_transform)
+	_touch_view_local.show(_touch_cloud.body_voxels(_touch_odom(), 600), base, _touch_cloud.plane_y)
+	# The brain's own cloud, when a TouchMemory module is in the config: its diag lists the
+	# voxels already re-expressed in the body frame, nearest first, with its plane height.
+	if (_touch_tick % (TOUCH_DRAW_EVERY * 2)) == 0 and brain != null and brain.has_method("get_module_metrics"):
+		var metrics: Dictionary = brain.get_module_metrics()
+		var found := false
+		for mid in metrics.keys():
+			var d = metrics[mid]
+			if d is Dictionary and (d as Dictionary).has("voxels") and (d as Dictionary).has("plane_y"):
+				var rows: Array = (d as Dictionary)["voxels"]
+				_touch_view_brain.show(rows, base, float((d as Dictionary)["plane_y"]))
+				_touch_brain_n = int((d as Dictionary).get("count", rows.size()))
+				found = true
+				break
+		if not found and _touch_brain_n >= 0:
+			_touch_view_brain.show([], base, 0.0); _touch_brain_n = -1

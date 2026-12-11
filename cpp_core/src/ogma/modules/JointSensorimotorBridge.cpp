@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <nlohmann/json.hpp>
+#include <sstream>
+#include "ogma/PersistJson.hpp"
 #include <cmath>
 #include <cstdio>
 #include <limits>
@@ -425,6 +427,62 @@ nlohmann::json JointSensorimotorBridge::diag_snapshot() const {
                           {"group_size", group_size_}, {"outputs", output_topics_}, {"load_topic", load_topic_},
                           {"have_proprio", have_proprio_}, {"have_load", have_load_}, {"publishes", total_publishes_},
                           {"proprio_in", total_proprio_in_}, {"action_in", total_action_in_}};
+}
+
+// ---- snapshot / restore (brain persistence, 2026-11-28) ----
+// Not saved: last_position_, last_action_, last_load_, have_proprio_, have_load_ -- latest copies of
+// input messages, refilled by the clone's bus replay before restore_state.
+nlohmann::json JointSensorimotorBridge::snapshot_state() const {
+    nlohmann::json p;
+    p["prev_position"]    = prev_position_;
+    p["total_publishes"]  = total_publishes_;
+    p["total_proprio_in"] = total_proprio_in_;
+    p["total_action_in"]  = total_action_in_;
+    p["pos_noise"]        = pos_noise_;
+    p["vel_noise"]        = vel_noise_;
+    {
+        std::ostringstream os;
+        os << pos_noise_rng_;
+        p["pos_noise_rng"] = os.str();
+    }
+    p["rp_min"]   = rp_min_;
+    p["rp_max"]   = rp_max_;
+    nlohmann::json sum = nlohmann::json::array(), sq = nlohmann::json::array();
+    for (double v : rp_sum_)   sum.push_back(ogma::persist::jnum(v));
+    for (double v : rp_sumsq_) sq.push_back(ogma::persist::jnum(v));
+    p["rp_sum"]   = sum;
+    p["rp_sumsq"] = sq;
+    p["rp_count"] = rp_count_;
+    return nlohmann::json{{"persist", p}};
+}
+
+void JointSensorimotorBridge::restore_state(nlohmann::json const& s) {
+    if (!s.contains("persist") || !s["persist"].is_object()) return;
+    auto const& p = s["persist"];
+    if (p.contains("prev_position")) {
+        auto v = p["prev_position"].get<std::vector<float>>();
+        for (size_t i = 0; i < prev_position_.size() && i < v.size(); ++i) prev_position_[i] = v[i];
+    }
+    total_publishes_  = p.value("total_publishes", total_publishes_);
+    total_proprio_in_ = p.value("total_proprio_in", total_proprio_in_);
+    total_action_in_  = p.value("total_action_in", total_action_in_);
+    if (p.contains("pos_noise")) pos_noise_ = p["pos_noise"].get<std::vector<float>>();
+    if (p.contains("vel_noise")) vel_noise_ = p["vel_noise"].get<std::vector<float>>();
+    if (p.contains("pos_noise_rng")) {
+        std::istringstream is(p["pos_noise_rng"].get<std::string>());
+        is >> pos_noise_rng_;
+    }
+    if (p.contains("rp_min")) rp_min_ = p["rp_min"].get<std::vector<float>>();
+    if (p.contains("rp_max")) rp_max_ = p["rp_max"].get<std::vector<float>>();
+    if (p.contains("rp_sum")) {
+        rp_sum_.clear();
+        for (auto const& v : p["rp_sum"]) rp_sum_.push_back(ogma::persist::num(v));
+    }
+    if (p.contains("rp_sumsq")) {
+        rp_sumsq_.clear();
+        for (auto const& v : p["rp_sumsq"]) rp_sumsq_.push_back(ogma::persist::num(v));
+    }
+    rp_count_ = p.value("rp_count", rp_count_);
 }
 
 } // namespace ogma

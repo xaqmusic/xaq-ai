@@ -258,6 +258,16 @@ class Dash:
         self.info: Optional[dict] = None      # host_info: fetched once, it is static
         self.t0 = time.time()
         self.line = LineSpeed()
+        # ---- tuning (operator, 2026-10-23): servo speed and LPG period.  None = the run config's own.
+        # Set between runs with [ ] - = (sent nothing until the next run starts), or live during a run;
+        # a live change carries over so the next run starts where the last one was left.
+        self.tune_slew: Optional[int] = None
+        self.tune_period: Optional[float] = None
+        self.tune_other: dict = {}               # TUNABLES name -> next run's value (beyond speed and period)
+        self.live_diag: dict = {}                # motor_epm's learner state during a run (tuck_learned, belly_ema)
+        self.bench_slew: Optional[int] = None    # benchd's brain slew right now (slew.set read-back)
+        self.restart_armed_at = 0.0              # S pressed once; S again within 3 s restarts the services
+        self.restarting = False
 
     def known_stopped(self) -> bool:
         """Is the robot KNOWN to be stopped right now?  Only fresh evidence counts; when it
@@ -290,6 +300,13 @@ class Dash:
     def poll(self) -> None:
         st = self.bench.status()
         self.st, self.st_time = st, time.time()
+        c = self.ctrl
+        if c is not None and "height" in c.cfg.tunables and c.st.phase == "running":
+            r = self.control.call("module_diag", id=c.cfg.tunables["height"][0])
+            dg = (r or {}).get("diag") if isinstance(r, dict) else None
+            self.live_diag = {k: dg[k] for k in ("tuck_learned", "belly_ema", "tuck_learn_frac", "swing_mult") if isinstance(dg, dict) and k in dg}
+        sl = self.bench.call("slew.set", confirm=True)          # no slew_us: reads the current slew, sets nothing
+        self.bench_slew = int(sl["slew_us"]) if sl and sl.get("ok") and "slew_us" in sl else None
         self.brain = self.control.call("ping")
         if self.brain is not None:
             # Static for the life of the process, so fetch it once — and re-fetch after a
@@ -331,21 +348,150 @@ class Dash:
         self.ui = "pick"
 
     def open_confirm(self) -> None:
+        # Picking a config resets the tuning to the config's own values (operator, 2026-10-23): a carried-over
+        # speed/period/knob was easy to lose track of (a period-30, 3.12 rad/s run thrashed and reset the HAT 9
+        # times).  Settings worth keeping become a new config.  Live keys still carry within a run, and the
+        # between-run keys still set the next run once a config is picked.
+        self.tune_slew, self.tune_period, self.tune_other = None, None, {}
         io = dash_run.RobotIo()
         self.poses = (io.bench.call("pose.list") or {}).get("poses") or ["stand"]
         self.pose_idx = self.poses.index("stand") if "stand" in self.poses else 0
-        self.checks = dash_run.preflight(io, self.poses[self.pose_idx])
+        self.checks = dash_run.preflight(io, self.poses[self.pose_idx], camera=self._runs_camera())
         io.bench.close(); io.ctl.close()
         self.ui = "confirm"
 
+    def _runs_camera(self) -> bool:
+        """Does the picked config start the run's host with --camera (its body_env carries the camera)?"""
+        return 0 <= self.sel < len(self.configs) and "--camera" in self.configs[self.sel].host_flags
+
     def open_confirm_keep_pose(self) -> None:
         io = dash_run.RobotIo()
-        self.checks = dash_run.preflight(io, self.poses[self.pose_idx])
+        self.checks = dash_run.preflight(io, self.poses[self.pose_idx], camera=self._runs_camera())
         io.bench.close(); io.ctl.close()
+
+    # ---- service restart (operator, 2026-10-23): S, then S again within 3 s ----
+    SERVICES = ("ogma-benchd", "ogma-host")
+
+    def request_restart(self) -> None:
+        if self.restarting:
+            self.msg, self.msg_bad = "restart already in progress", True
+            return
+        if self.ctrl is not None and self.ctrl.st.phase not in ("done", "aborted", "idle"):
+            self.msg, self.msg_bad = "a run is live: E ends it first, then S restarts the services", True
+            return
+        mode = str((self.st or {}).get("mode", "bench"))
+        if mode != "bench":
+            self.msg, self.msg_bad = f"benchd is in '{mode}' mode (a brain holds the servos): not restarting", True
+            return
+        if not os.path.exists("/etc/systemd/system/ogma-benchd.service"):
+            self.msg, self.msg_bad = "the services are not on this machine: restart works only on the robot", True
+            return
+        now = time.time()
+        if now - self.restart_armed_at > 3.0:
+            self.restart_armed_at = now
+            self.msg, self.msg_bad = "press S again within 3 s to restart ogma-benchd and ogma-host (servos go limp)", True
+            return
+        self.restart_armed_at = 0.0
+        self.restarting = True
+        self.msg, self.msg_bad = "restarting ogma-benchd …", False
+        threading.Thread(target=self._restart_services, daemon=True).start()
+
+    def _restart_services(self) -> None:
+        io = dash_run.RobotIo()
+        try:
+            out = []
+            for i, u in enumerate(self.SERVICES):
+                if i:
+                    time.sleep(3.0)                 # benchd first: ogma_host's state feed comes from it
+                self.msg, self.msg_bad = f"restarting {u} …", False
+                out.append(f"{u} {'ok' if io.systemctl('restart', u) else 'FAILED'}")
+            self.info = None                        # re-fetch host_info: the brain may be a new binary
+            bad = any("FAILED" in o for o in out)
+            self.msg, self.msg_bad = "restarted: " + ", ".join(out), bad
+        finally:
+            self.restarting = False
+
+    def tune_between_runs(self, ch: int) -> None:
+        """[ ] - = while monitoring: the speed and period the NEXT run starts with.  Nothing is sent."""
+        if ch in (ord("["), ord("]")):
+            base = self.tune_slew or self.bench_slew or 40
+            spd = base * dash_run.TICK_HZ / dash_run.US_PER_RAD + (1 if ch == ord("]") else -1) * dash_run.SPEED_STEP_RAD_S
+            us = int(round(spd * dash_run.US_PER_RAD / dash_run.TICK_HZ))
+            self.tune_slew = max(dash_run.LIVE_SLEW_MIN, min(dash_run.LIVE_SLEW_MAX, us))
+            self.msg, self.msg_bad = (f"next run: servo speed {self.tune_slew * dash_run.TICK_HZ / dash_run.US_PER_RAD:.2f} rad/s "
+                                      f"({self.tune_slew} µs/tick)"), False
+        elif ch in (ord(";"), ord("'")):
+            t = dash_run.TUNABLES["lift"]
+            base = self.tune_other.get("lift", 0.30)
+            v = round((base + (-1 if ch == ord(";") else 1) * t.step) / t.step) * t.step
+            self.tune_other["lift"] = float(min(t.hi, max(t.lo, v)))
+            self.msg, self.msg_bad = f"next run: swing lift {self.tune_other['lift']:.2f} (config 0.30 on the robot candidates)", False
+        elif ch in (ord(","), ord(".")):
+            t = dash_run.TUNABLES["height"]
+            base = self.tune_other.get("height", t.default)
+            v = round((base + (-1 if ch == ord(",") else 1) * t.step) / t.step) * t.step
+            self.tune_other["height"] = float(min(t.hi, max(t.lo, v)))
+            self.msg, self.msg_bad = (f"next run: belly target {dash_run.fmt_tunable(t, self.tune_other['height'])} "
+                                      f"(configs with the learned stance height)"), False
+        else:
+            base = self.tune_period if self.tune_period is not None else 50.0   # the robot candidates' default (2026-10-23)
+            p = base + (-1 if ch == ord("-") else 1) * dash_run.PERIOD_STEP_TICKS
+            self.tune_period = float(max(dash_run.PERIOD_MIN, min(dash_run.PERIOD_MAX, p)))
+            self.msg, self.msg_bad = f"next run: LPG period {self.tune_period:.0f} ticks", False
+
+    def tune_readout(self) -> str:
+        """The current servo speed and LPG period, and where each comes from."""
+        def spd(us):
+            return f"{us * dash_run.TICK_HZ / dash_run.US_PER_RAD:.2f} rad/s ({us} µs/tick)"
+        c = self.ctrl
+        if c is not None and c.st.phase in ("prepare", "running"):
+            sl = c.st.slew_us or c.slew_target
+            per = c.st.lpg_period if c.st.lpg_period is not None else c.period_target
+            out = (f"servo {spd(sl) if sl else '—'} LIVE    LPG period "
+                   + (f"{per:.0f} ticks = {per / dash_run.TICK_HZ:.2f} s/stride LIVE" if per is not None else "— (no LPG)"))
+            if "lift" in c.cfg.tunables:
+                lv = c.st.tuned.get("lift", c.tune_targets.get("lift", c.cfg.tunables["lift"][1]))
+                out += f"    swing lift {lv:.2f}"
+            if "rlift" in c.cfg.tunables:
+                rv = c.st.tuned.get("rlift", c.tune_targets.get("rlift", c.cfg.tunables["rlift"][1]))
+                out += f"    rear ×{rv:.1f}"
+            if "slearn" in c.cfg.tunables:
+                sv = c.st.tuned.get("slearn", c.tune_targets.get("slearn", c.cfg.tunables["slearn"][1]))
+                out += f"    lift learner {dash_run.fmt_tunable(dash_run.TUNABLES['slearn'], sv)}"
+                sm = self.live_diag.get("swing_mult")
+                if isinstance(sm, list) and len(sm) == 4:
+                    out += " (" + " ".join(f"{float(x):.2f}" for x in sm) + ")"
+            if "height" in c.cfg.tunables:
+                t = dash_run.TUNABLES["height"]
+                h = c.st.tuned.get("height", c.tune_targets.get("height", c.cfg.tunables["height"][1]))
+                out += f"    belly target {dash_run.fmt_tunable(t, h)}"
+                d = self.live_diag
+                if "tuck_learned" in d:
+                    out += f" (belly {1000 * float(d.get('belly_ema', 0)):.0f} mm, femur {float(d['tuck_learned']):+.2f})"
+            if "tempo" in c.cfg.tunables:      # the stepper (2026-11-21): its tempo, who has the legs, and who decides that
+                def tv(name):
+                    return c.st.tuned.get(name, c.tune_targets.get(name, c.cfg.tunables[name][1]))
+                auto = "auto" in c.cfg.tunables and tv("auto") >= 0.5
+                legs = "the selection decides" if auto else dash_run.fmt_tunable(dash_run.TUNABLES["legs"], tv("legs"))
+                out += f"    stepper tempo {dash_run.fmt_tunable(dash_run.TUNABLES['tempo'], tv('tempo'))}, legs: {legs}"
+            return out
+        now = f"benchd now {spd(self.bench_slew)}" if self.bench_slew else "benchd slew unknown"
+        nxt_s = spd(self.tune_slew) if self.tune_slew else "config's"
+        nxt_p = f"{self.tune_period:.0f} ticks = {self.tune_period / dash_run.TICK_HZ:.2f} s/stride" if self.tune_period is not None else "config's"
+        out = f"servo {now}    next run: servo {nxt_s}, LPG period {nxt_p}"
+        if "lift" in self.tune_other:
+            out += f", swing lift {self.tune_other['lift']:.2f}"
+        if "height" in self.tune_other:
+            out += f", belly target {dash_run.fmt_tunable(dash_run.TUNABLES['height'], self.tune_other['height'])}"
+        return out
 
     def start_run(self) -> None:
         cfg = self.configs[self.sel]
-        self.ctrl = dash_run.RunController(dash_run.RobotIo(), cfg, self.poses[self.pose_idx])
+        self.ctrl = dash_run.RunController(dash_run.RobotIo(), cfg, self.poses[self.pose_idx],
+                                           slew_us=self.tune_slew, lpg_period=self.tune_period,
+                                           tune=dict(self.tune_other))
+        # The USR button repeats this run (usr_button.py): config, pose and the operator's knobs.
+        dash_run.save_last_run(cfg, self.poses[self.pose_idx], self.tune_slew, self.tune_period, self.tune_other)
         self.ctrl.start()
         self.ui = "run"
 
@@ -386,6 +532,64 @@ class Dash:
                         return True
                     self.toggle_stop()
                     return True
+                # Live tuning: [ ] servo speed -/+ 0.25 rad/s (benchd slew.set, banded), - = LPG period -/+ 5 ticks.
+                if ch in (ord("["), ord("]")):
+                    self.msg = self.ctrl.nudge_speed(1 if ch == ord("]") else -1)
+                    self.msg_bad = "refused" in self.msg or "unknown" in self.msg
+                    if self.ctrl.st.slew_us:
+                        self.tune_slew = self.ctrl.st.slew_us          # the next run starts here
+                    return True
+                if ch in (ord("-"), ord("="), ord("+")):
+                    self.msg = self.ctrl.nudge_period(-1 if ch == ord("-") else 1)
+                    self.msg_bad = "refused" in self.msg or "no LoadPhaseGait" in self.msg or "unknown" in self.msg
+                    if self.ctrl.st.lpg_period is not None:
+                        self.tune_period = self.ctrl.st.lpg_period
+                    return True
+                if ch in (ord(";"), ord("'")):
+                    self.msg = self.ctrl.nudge("lift", -1 if ch == ord(";") else 1)
+                    self.msg_bad = "refused" in self.msg or "not in this config" in self.msg
+                    if "lift" in self.ctrl.st.tuned:
+                        self.tune_other["lift"] = self.ctrl.st.tuned["lift"]
+                    return True
+                if ch in (ord("n"), ord("m")):       # rear swing lift, as a multiple of the front
+                    self.msg = self.ctrl.nudge("rlift", -1 if ch == ord("n") else 1)
+                    self.msg_bad = "refused" in self.msg or "not in this config" in self.msg
+                    return True
+                if ch in (ord("k"), ord("l")):
+                    self.msg = self.ctrl.nudge("slearn", -1 if ch == ord("k") else 1)
+                    self.msg_bad = "refused" in self.msg or "not in this config" in self.msg
+                    return True
+                if ch in (ord("u"), ord("i")):       # the stepper's tempo (its five rates as a multiple of the config's)
+                    self.msg = self.ctrl.nudge("tempo", -1 if ch == ord("u") else 1)
+                    self.msg_bad = "refused" in self.msg or "not in this config" in self.msg
+                    return True
+                if ch in (ord("t"), ord("a")):       # t: the legs to the other walker, by hand;  a: the automatic selection on/off
+                    name = "legs" if ch == ord("t") else "auto"
+                    c = self.ctrl
+                    if name in c.cfg.tunables:
+                        cur = c.st.tuned.get(name, c.tune_targets.get(name, c.cfg.tunables[name][1]))
+                        self.msg = c.nudge(name, -1 if cur >= 0.5 else 1)
+                        if name == "legs" and c.st.tuned.get("auto", c.cfg.tunables.get("auto", ("", 0.0))[1]) >= 0.5:
+                            self.msg += "  (the selection is automatic and overrides it: a turns that off)"
+                    else:
+                        self.msg = "no stepper in this config"
+                    self.msg_bad = "refused" in self.msg or "no stepper" in self.msg
+                    return True
+                if ch in (ord(","), ord(".")):
+                    self.msg = self.ctrl.nudge("height", -1 if ch == ord(",") else 1)
+                    self.msg_bad = "refused" in self.msg or "not in this config" in self.msg
+                    if "height" in self.ctrl.st.tuned:
+                        self.tune_other["height"] = self.ctrl.st.tuned["height"]
+                    return True
+                if ch in (ord("o"), ord("p")):       # PACE meta-control: o slower, p faster (LPG period + stroke together)
+                    self.msg = self.ctrl.nudge_pace(-1 if ch == ord("o") else 1)
+                    self.msg_bad = "refused" in self.msg or "no " in self.msg
+                    if self.ctrl.st.lpg_period is not None:
+                        self.tune_period = self.ctrl.st.lpg_period
+                    return True
+                if ch in (ord("g"), ord("w")):       # the operator's eye: g = good steps, w = swimming (out of phase)
+                    self.msg, self.msg_bad = self.ctrl.mark("good" if ch == ord("g") else "swim"), False
+                    return True
                 if ch in (ord("r"), ord("R")):
                     self.ctrl.reset()
                 elif ch in (ord("e"), ord("E")):
@@ -410,23 +614,30 @@ class Dash:
             k = top + i
             tag = "✓ ROBOT " if c.faithful else "  sim   "
             attr = (curses.A_REVERSE if k == self.sel else 0) | C(OK if c.faithful else WARN)
-            self._line(scr, 3 + i, 1, f"{tag} {c.name[:max(10, w - 12)]}", attr)
+            sn = dash_run.short_name(c.file)
+            self._line(scr, 3 + i, 1, f"{tag} {sn:<16} {c.name[:max(10, w - 30)]}", attr)
 
     def draw_confirm(self, scr, C) -> None:
         c = self.configs[self.sel]
         y = 0
         self._line(scr, y, 1, "RUN CONFIG — confirm", C(HEAD) | curses.A_BOLD); y += 2
-        self._line(scr, y, 3, c.name, C(OK if c.faithful else WARN) | curses.A_BOLD); y += 1
+        self._line(scr, y, 3, f"{dash_run.short_name(c.file)}  —  {c.name}", C(OK if c.faithful else WARN) | curses.A_BOLD); y += 1
         self._line(scr, y, 3, c.file, C(DIM)); y += 2
         if not c.faithful:
             self._line(scr, y, 3, "⚠ SIM INPUTS: tuned on inputs the robot cannot publish (achieved joint "
                                   "angles, god's-eye signals). On hardware it runs partly blind.",
                        C(BAD) | curses.A_BOLD); y += 2
-        if c.slew_us:
-            fast = c.slew_us > 40
-            self._line(scr, y, 3, f"servo speed: {c.speed_rad_s:.2f} rad/s = benchd slew {c.slew_us} µs/tick for this run"
+        sl = self.tune_slew or c.slew_us
+        if sl:
+            fast = sl > 40
+            src = "set on the dash" if self.tune_slew else "the config's"
+            self._line(scr, y, 3, f"servo speed: {sl * dash_run.TICK_HZ / dash_run.US_PER_RAD:.2f} rad/s = benchd slew {sl} µs/tick for this run ({src})"
                                   + ("  (FASTER than the deployed 40 — a brownout lever; restored after)" if fast else ""),
                        C(WARN if fast else OK)); y += 1
+        per = self.tune_period if self.tune_period is not None else c.lpg_period
+        if per is not None:
+            src_p = "set on the dash" if self.tune_period is not None else "the config's"
+            self._line(scr, y, 3, f"LPG period: {per:.0f} ticks = {per / dash_run.TICK_HZ:.2f} s/stride ({src_p})", C(OK)); y += 1
         self._line(scr, y, 3, f"start pose: {self.poses[self.pose_idx]}   (P cycles saved poses)", C(OK)); y += 1
         self._line(scr, y, 3, f"mode: autonomous — after a HAT reset the robot returns to '{self.poses[self.pose_idx]}' "
                               f"and the run continues (warning shown)", C(DIM)); y += 1
@@ -450,7 +661,7 @@ class Dash:
         h, w = scr.getmaxyx()
         if st.phase == "countdown":
             n = int(math.ceil(st.countdown_left))
-            self._line(scr, y, 1, f" RUN {self.ctrl.cfg.name[:60]} ", C(HEAD) | curses.A_BOLD); y += 2
+            self._line(scr, y, 1, f" RUN {dash_run.short_name(self.ctrl.cfg.file)}  {self.ctrl.cfg.name[:60]} ", C(HEAD) | curses.A_BOLD); y += 2
             self._line(scr, y, 3, f"  STARTING IN  {n:2d} s  — the robot will move to '{self.ctrl.pose}' "
                                   f"and the brain will take the servos  ",
                        C(BAD) | curses.A_BOLD | curses.A_REVERSE); y += 2
@@ -461,7 +672,7 @@ class Dash:
         belly = f"{st.belly_mm:.0f} mm" if st.belly_mm is not None else "—"
         tilt = f"{st.tilt_deg:.0f}°" if st.tilt_deg is not None else "—"
         vb = f"{st.vbat:.2f} V" if st.vbat is not None else "—"
-        self._line(scr, y, 1, f" RUN {st.phase.upper():8} {self.ctrl.cfg.name[:44]}  {el:4.0f} s   "
+        self._line(scr, y, 1, f" RUN {st.phase.upper():8} {dash_run.short_name(self.ctrl.cfg.file)}  {self.ctrl.cfg.name[:30]}  {el:4.0f} s   "
                               f"belly {belly}  tilt {tilt}  vbat {vb} ", C(col) | curses.A_BOLD | curses.A_REVERSE); y += 1
         self._line(scr, y, 3, st.detail, C(col)); y += 1
         if st.recovering:
@@ -469,7 +680,13 @@ class Dash:
                        C(WARN) | curses.A_BOLD | curses.A_REVERSE); y += 1
         if st.hat_warning:
             self._line(scr, y, 3, st.hat_warning, C(BAD) | curses.A_BOLD); y += 1
-        keys = (f"SPACE stop/resume   R reset to '{self.ctrl.pose}' (stays stopped)   E end run (rescue pose)"
+        if st.phase == "ending" or (st.phase in ("done", "aborted") and st.synced is None):
+            self._line(scr, y, 3, " DO NOT POWER OFF — writing the run to the SD card ", C(BAD) | curses.A_BOLD | curses.A_REVERSE); y += 1
+        elif st.synced:
+            self._line(scr, y, 3, " ✓ SAFE TO POWER OFF — every file is on the SD card ", C(OK) | curses.A_BOLD | curses.A_REVERSE); y += 1
+        elif st.synced is False:
+            self._line(scr, y, 3, " ⚠ the flush failed — wait 30 s before powering off ", C(WARN) | curses.A_BOLD | curses.A_REVERSE); y += 1
+        keys = (f"SPACE stop/resume   R reset to '{self.ctrl.pose}' (stays stopped)   E end run (rescue pose)   g/w mark good/swim   o p PACE   [ ] speed   - = period   ; ' lift   k l learner   , . belly   u i stepper tempo   t legs to the other walker   a selection auto/hand"
                 if st.phase in ("prepare", "running")
                 else "any key: back to monitoring" if st.phase in ("done", "aborted") else "ending…")
         self._line(scr, y, 3, keys, C(DIM)); y += 1
@@ -501,6 +718,10 @@ class Dash:
         self._line(scr, y, 0, left + " " * pad + right, C(HEAD) | curses.A_BOLD)
         y += 1
         self._line(scr, y, 0, "─" * max(0, w - 1), C(DIM)); y += 1
+
+        # ---- tuning readout: the servo speed and LPG period (operator, 2026-10-23) ----
+        self._line(scr, y, 1, "TUNE ", C(HEAD) | curses.A_BOLD)
+        self._line(scr, y, 7, self.tune_readout(), C(OK)); y += 1
 
         # ---- STOP / mode: the first thing on the screen ----
         st = self.st
@@ -727,8 +948,8 @@ class Dash:
         self._line(scr, h - 2, 36,
                    "— EPM amber = under 30% baked (still earning its vocabulary)", C(DIM))
         self._line(scr, h - 1, 1,
-                   f"SPACE stop/resume   C run config   q quit   r refresh   every {self.interval:.1f}s"
-                   f"   baked = visits >= baking_threshold", C(DIM))
+                   f"SPACE stop   C config   [ ] speed   - = period   ; ' swing lift   n m rear lift ×   , . belly target   S restart svcs   q quit"
+                   f"   every {self.interval:.1f}s", C(DIM))
         scr.refresh()
 
     def run(self, scr) -> None:
@@ -780,6 +1001,12 @@ class Dash:
                 draw()
             elif ch in (ord("c"), ord("C")):
                 self.open_picker()
+                draw()
+            elif ch == ord("S"):
+                self.request_restart()
+                draw()
+            elif ch in (ord("["), ord("]"), ord("-"), ord("="), ord("+"), ord(","), ord("."), ord(";"), ord("'")):
+                self.tune_between_runs(ch)
                 draw()
             elif ch in (ord("q"), ord("Q"), 27):
                 quit_.set(); wake.set()

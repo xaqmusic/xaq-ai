@@ -17,7 +17,7 @@ static constexpr int kRetries = 3;
 
 namespace ogma::hw {
 
-LinuxI2cBus::LinuxI2cBus(const std::string& dev) {
+LinuxI2cBus::LinuxI2cBus(const std::string& dev, bool claim) {
     fd_ = ::open(dev.c_str(), O_RDWR);
     if (fd_ < 0)
         throw std::runtime_error("LinuxI2cBus: open " + dev + ": " + std::strerror(errno));
@@ -42,7 +42,7 @@ LinuxI2cBus::LinuxI2cBus(const std::string& dev) {
     // LOCK_EX|LOCK_NB: whoever has it keeps it, and the loser fails LOUDLY at startup
     // naming the holder, instead of silently reading a plausible wrong number forever.
     // The lock is released by close() and by process death, so a crash cannot wedge it.
-    if (::flock(fd_, LOCK_EX | LOCK_NB) < 0) {
+    if (claim && ::flock(fd_, LOCK_EX | LOCK_NB) < 0) {
         const int e = errno;
         ::close(fd_);
         fd_ = -1;

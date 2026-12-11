@@ -72,6 +72,110 @@ COUNTDOWN_S = 10.0
 TILT_LIMIT_DEG = 80.0                         # operator, 2026-10-03: 60 was too tight
 TILT_LIMIT_UP_Y = math.cos(math.radians(TILT_LIMIT_DEG))
 BENCH_PORT, CTL_PORT, CMD_PORT = 5590, 5593, 5594
+BRAIN_PORT = 7400                             # ogma_host's inspector control port
+SPEED_STEP_RAD_S = 0.25                       # the live servo-speed keys' step
+PERIOD_STEP_TICKS = 5                         # the live LPG-period keys' step
+PERIOD_MIN, PERIOD_MAX = 20, 120
+
+# ---- PACE, a meta-control (operator, 2026-10-31): one slider for "a faster or slower gait", until a pace error
+# learns it.  pace p in [0, 1] moves the LPG period over the span the 2026-10-26 speed map swept (90 -> 30 ticks:
+# 4.9 -> 7.0 cm/s at stroke 1.0 in the sim) and moves the stroke with it, as a fraction of the config's own stroke,
+# so the config's point is exactly reproduced at its own pace.  Servo speed stays its own control (a hardware and
+# brownout matter).  The same mapping lives in the sim's tuning panel (motor_epm_panel.gd).
+PACE_PERIOD_SLOW, PACE_PERIOD_FAST = 90.0, 30.0
+PACE_STROKE_SLOPE = 0.5                             # stroke = stroke_cfg * (1 + slope * (p - p_cfg))
+PACE_STROKE_MIN, PACE_STROKE_MAX = 0.4, 1.2
+PACE_STEP = 0.1
+
+
+def pace_from_period(period: float) -> float:
+    """The pace at which the period mapping gives this period, clamped to [0, 1]."""
+    p = (PACE_PERIOD_SLOW - float(period)) / (PACE_PERIOD_SLOW - PACE_PERIOD_FAST)
+    return min(1.0, max(0.0, p))
+
+
+def pace_targets(p: float, period_cfg: float, stroke_cfg: float) -> tuple[float, float]:
+    """(period_ticks, stroke_gain) for pace p, given the config's own period and stroke."""
+    p = min(1.0, max(0.0, p))
+    period = round(PACE_PERIOD_SLOW - (PACE_PERIOD_SLOW - PACE_PERIOD_FAST) * p)
+    stroke = stroke_cfg * (1.0 + PACE_STROKE_SLOPE * (p - pace_from_period(period_cfg)))
+    return float(min(PERIOD_MAX, max(PERIOD_MIN, period))), float(min(PACE_STROKE_MAX, max(PACE_STROKE_MIN, stroke)))
+LIVE_SLEW_MIN, LIVE_SLEW_MAX = 20, 60               # benchd's slew.set band (kLiveSlewMin/Max)
+
+
+# ---- LIVE BRAIN PARAMETERS (operator, 2026-10-23: "make all parameters like this dynamically adjustable so higher
+# level brain loops can leverage them").  One row per knob the dash can turn through ogma_host's set_param, live
+# during a run or set for the next one.  A param listed here must be HotMutable AND re-read every tick by its
+# module (hip2_tuck_target is not: it is read once at rest capture).  `requires` = a config param that must be
+# > 0 for the knob to exist (the target height means nothing with the learner off).
+@dataclass(frozen=True)
+class Tunable:
+    name: str
+    label: str
+    module_type: str
+    key: str
+    step: float
+    lo: float
+    hi: float
+    unit: str
+    scale: float = 1.0                      # display = value * scale
+    default: Optional[float] = None         # the module's default, when the config does not set it
+    requires: Optional[str] = None
+    sign: float = 1.0                       # param = sign * value (the lift is a magnitude; hip2 up is negative)
+    pair_key: Optional[str] = None          # a second param moved in proportion, at the config's own ratio
+
+
+TUNABLES = {
+    "period": Tunable("period", "LPG period", "LoadPhaseGait", "period_ticks", PERIOD_STEP_TICKS,
+                      PERIOD_MIN, PERIOD_MAX, "ticks", default=70.0),
+    # The hip stroke's amplitude (the forward push), also the second handle of the pace meta-control.
+    "stroke": Tunable("stroke", "stroke", "MotorEPMv2", "stroke_gain", 0.05, PACE_STROKE_MIN, PACE_STROKE_MAX, "",
+                      default=0.7),
+    "height": Tunable("height", "belly target", "MotorEPMv2", "tuck_learn_target_m", 0.005, 0.030, 0.100, "mm",
+                      scale=1000.0, default=0.065, requires="tuck_learn_rate",
+                      # a config with the learned stance press moves its target with the height learner's (one belly
+                      # target, two learners); a config without press_target_m is not paired
+                      pair_key="press_target_m"),
+    # Swing lift (operator, 2026-10-23: swinging toes brush the floor): the femur half of the phase-shaped swing
+    # lift, as a magnitude, with the knee half moved at the config's knee/femur ratio.  Read every tick.
+    "lift": Tunable("lift", "swing lift", "MotorEPMv2", "leg_phase_lift_hip2", 0.05, 0.0, 0.9, "",
+                    sign=-1.0, pair_key="leg_phase_lift_knee"),
+    # Rear swing lift as a multiple of the front (operator 2026-10-25: rear legs bind on bars).  1 = off.
+    "rlift": Tunable("rlift", "rear lift ×", "MotorEPMv2", "leg_phase_lift_rear_mult", 0.1, 0.5, 3.0, "", default=1.0),
+    # The per-leg swing-lift learner's rate (plan 7.29): 0 = off, so the bench can A/B it within a run.
+    "slearn": Tunable("slearn", "lift learner", "MotorEPMv2", "swing_learn_rate", 0.005, 0.0, 0.03, "",
+                      requires="swing_learn_rising"),
+    # ---- THE STEPPER (2026-11-21, the port of the two-walker stack).  All three are HotMutable and read every tick.
+    # The stepper's tempo: its five rates as a multiple of the config's (operator 2026-11-21: "moving the tempo slider
+    # does not, by itself, cause instability ... that can be deployed as a lever on the real robot").
+    "tempo": Tunable("tempo", "stepper tempo", "PoseSequencer", "tempo", 0.1, 0.5, 3.0, "", default=1.0),
+    # Who has the legs, by hand: 0 = the rhythm, 1 = the stepper.  With the selection on it overwrites this every tick.
+    "legs": Tunable("legs", "legs", "PoseSequencer", "engage", 1.0, 0.0, 1.0, "", default=0.0),
+    # The automatic selection's authority over the legs: 0 = by hand (the row above), 1 = the selection decides.
+    "auto": Tunable("auto", "selection", "PoseSequencer", "engage_follow", 1.0, 0.0, 1.0, "", default=0.0),
+}
+
+
+def fmt_tunable(t: Tunable, v: Optional[float]) -> str:
+    if v is None:
+        return "—"
+    if t.name == "period":
+        return f"{v:.0f} ticks = {v / TICK_HZ:.2f} s/stride"
+    if t.name == "lift":
+        return f"{v:.2f}"
+    if t.name == "slearn":
+        return "off" if v <= 0 else f"{v:.3f}"
+    if t.name == "rlift":
+        return f"{v:.1f}"
+    if t.name == "stroke":
+        return f"{v:.2f}"
+    if t.name == "tempo":
+        return f"×{v:.1f}"
+    if t.name == "legs":
+        return "the stepper" if v >= 0.5 else "the rhythm"
+    if t.name == "auto":
+        return "automatic" if v >= 0.5 else "by hand"
+    return f"{v * t.scale:.0f} {t.unit}"
 VBAT_WARN = 7.0                               # limp is 6.4 sustained; belly-up draws ~1.5 A
 
 
@@ -86,6 +190,24 @@ class ConfigEntry:
     phase: str = ""
     speed_rad_s: Optional[float] = None    # body_env OGMA_PICRAWLER_MAX_SERVO_SPEED
     slew_us: Optional[int] = None          # the same speed as benchd's brain slew (us per tick)
+    # S1 of the MicroDuck port: the senses the config switches on in the sim, as ogma_host
+    # flags, so one config publishes the same channels on both.  body_env
+    # OGMA_PICRAWLER_ULTRASONIC -> --range, _CAMERA_ROBOT -> --camera, _ODOM -> --odom
+    # (--odom-scale from _ODOM_SCALE), _HONEST_VEL_EGO -> --vel-ego, _CMD_FK_SOURCE -> --cmd-fk,
+    # _US_DEADZONE -> --range-deadzone, _FSR_CONTACT_COUNTS -> --fsr-contact.
+    host_flags: tuple = ()
+    # The LoadPhaseGait module's id and its configured period (ticks), for the live period keys.
+    lpg_id: Optional[str] = None
+    lpg_period: Optional[float] = None
+    # name -> (module id, configured value) for every TUNABLES row this config has.
+    tunables: dict = field(default_factory=dict)
+
+
+def short_name(file: str) -> str:
+    """The config's short name: the last '__' segment of its file stem (robot_p1, robot_p1_swl, hip2p030 ...), the
+    name the ledger and the analysis use; the friendly metadata name rides beside it."""
+    stem = file[:-5] if file.endswith(".json") else file
+    return stem.split("__")[-1]
 
 
 def allowlist(launcher_gd: Path = LAUNCHER_GD) -> list[str]:
@@ -104,23 +226,121 @@ def allowlist(launcher_gd: Path = LAUNCHER_GD) -> list[str]:
     return files
 
 
+# ---- the last run started from the dash (operator, 2026-10-23): the USR button repeats it ----
+def last_run_path() -> Path:
+    return LOG_DIR / "last_run.json"
+
+
+def save_last_run(cfg: "ConfigEntry", pose: str, slew_us: Optional[int], lpg_period: Optional[float],
+                  tune: Optional[dict]) -> None:
+    """What the button needs to start the same run without the dash: the config FILE (looked up in the
+    launcher's allowlist again at press time), the start pose and the operator's speed/period/knobs."""
+    try:
+        last_run_path().write_text(json.dumps({"file": cfg.file, "name": cfg.name, "pose": pose,
+                                               "slew_us": slew_us, "lpg_period": lpg_period,
+                                               "tune": dict(tune or {}), "saved": time.strftime("%Y-%m-%d %H:%M:%S")},
+                                              indent=1))
+    except OSError:
+        pass
+
+
+def load_last_run() -> Optional[dict]:
+    try:
+        d = json.loads(last_run_path().read_text())
+        return d if isinstance(d, dict) and d.get("file") else None
+    except (OSError, ValueError):
+        return None
+
+
+def config_tunables(doc: dict) -> dict:
+    """{name: (module id, configured value)} for the TUNABLES rows present in a config."""
+    out = {}
+    mods = doc.get("modules", []) if isinstance(doc.get("modules"), list) else []
+    for t in TUNABLES.values():
+        for mod in mods:
+            if not (isinstance(mod, dict) and mod.get("type") == t.module_type):
+                continue
+            params = mod.get("params") or {}
+            try:
+                if t.requires and not float(params.get(t.requires, 0) or 0) > 0:
+                    break
+                v = float(params[t.key]) if t.key in params else t.default
+                if v is None:
+                    break
+                v = v * t.sign
+                if t.pair_key and t.pair_key in params:   # (module id, value, pair/value ratio); a zero lift has no knob
+                    if not v > 0:
+                        break
+                    out[t.name] = (str(mod.get("id", "")), v, float(params.get(t.pair_key, 0.0)) / v)
+                    break
+                if t.pair_key and t.name == "lift":       # the lift's knee half is part of the knob: no knee, no knob
+                    break
+            except (TypeError, ValueError):
+                break
+            out[t.name] = (str(mod.get("id", "")), v)
+            break
+    return out
+
+
 def list_configs(config_dir: Path = CONFIG_DIR, launcher_gd: Path = LAUNCHER_GD) -> list[ConfigEntry]:
     out = []
     for f in allowlist(launcher_gd):
         p = config_dir / f
         try:
-            md = json.loads(p.read_text()).get("metadata", {})
+            doc = json.loads(p.read_text())
+            md = doc.get("metadata", {})
         except (OSError, ValueError):
             continue                                    # listed but absent: not offered
+        lpg_id, lpg_period = None, None
+        for mod in doc.get("modules", []) if isinstance(doc.get("modules"), list) else []:
+            if isinstance(mod, dict) and mod.get("type") == "LoadPhaseGait":
+                lpg_id = str(mod.get("id", "")) or None
+                try:
+                    lpg_period = float((mod.get("params") or {}).get("period_ticks", 70))
+                except (TypeError, ValueError):
+                    lpg_period = None
+                break
         be = md.get("body_env") or {}
         try:
             spd = float(be["OGMA_PICRAWLER_MAX_SERVO_SPEED"])
         except (KeyError, ValueError):
             spd = None
+        flags: list[str] = []
+        if str(be.get("OGMA_PICRAWLER_ULTRASONIC", "")) == "1":
+            flags.append("--range")
+            dz = str(be.get("OGMA_PICRAWLER_US_DEADZONE", "")).strip()
+            if dz not in ("", "0", "0.0"):
+                flags += ["--range-deadzone", dz]   # leg-occlusion deadzone (2026-10-25), as the sim reads it
+        if str(be.get("OGMA_PICRAWLER_CAMERA_ROBOT", "")) == "1":
+            flags.append("--camera")
+            # The camera preview for the Godot bench dashboard's POV panel (operator 2026-10-27): the senses-only
+            # service publishes it with --video on control port + 2 (7402); the run's ogma_host replaces that service
+            # on the same ports, so without --video the dashboard went dark while the brain drove.  One frame copy per
+            # camera frame, sent ZMQ_DONTWAIT and conflated: no wait in the tick.  Instrument only; the brain is unchanged.
+            flags.append("--video")
+        if str(be.get("OGMA_PICRAWLER_ODOM", "")) == "1":
+            flags += ["--odom", "--odom-scale", str(be.get("OGMA_PICRAWLER_ODOM_SCALE", "2.0"))]
+        if str(be.get("OGMA_PICRAWLER_HONEST_VEL_EGO", "")) == "1":
+            flags.append("--vel-ego")
+        if str(be.get("OGMA_PICRAWLER_FEET_JAC", "")) == "1":
+            flags.append("--feet-jac")         # per-leg lift gains for the kinematics-aware press (2026-10-26)
+        if str(be.get("OGMA_PICRAWLER_FEET_XZ", "")) == "1":
+            flags.append("--feet-xz")          # toe positions for the support-gated lift-off (2026-10-26)
+        if str(be.get("OGMA_PICRAWLER_CMD_FK_SOURCE", "")) == "1":
+            flags.append("--cmd-fk")           # the commanded-FK corner sensor (gait audit 2026-10-13)
+        if str(be.get("OGMA_PICRAWLER_TOE_Y", "")) == "1":
+            flags.append("--toe-y")            # the calibrated toe tip's height for the touch modules (2026-11-02)
+        if str(be.get("OGMA_PICRAWLER_LEG_MODEL", "")) == "1":
+            flags.append("--leg-model")        # the body's leg model for the stepper's kinematics (2026-11-21)
+        fc = str(be.get("OGMA_PICRAWLER_FSR_CONTACT_COUNTS", "")).strip()
+        if fc not in ("", "200"):
+            flags += ["--fsr-contact", fc]     # the count at which a foot is published as touching (2026-11-22); 200 = the host's default
         out.append(ConfigEntry(file=f, path=p, name=str(md.get("name", f)),
                                faithful=str(be.get("OGMA_PICRAWLER_HONEST_JOINTS", "")) == "1",
                                phase=str(md.get("phase_tag", "")), speed_rad_s=spd,
-                               slew_us=int(round(spd * US_PER_RAD / TICK_HZ)) if spd else None))
+                               slew_us=int(round(spd * US_PER_RAD / TICK_HZ)) if spd else None,
+                               host_flags=tuple(flags), lpg_id=lpg_id, lpg_period=lpg_period,
+                               tunables=config_tunables(doc)))
     # Robot-faithful first; otherwise the launcher's own order.
     return sorted(out, key=lambda c: not c.faithful)
 
@@ -169,6 +389,24 @@ class RobotIo:
     def new_ctl(self) -> "Rpc":
         """A second control socket, for the UI thread (REQ sockets are single-threaded)."""
         return Rpc(CTL_PORT)
+
+    def brain_call(self, verb: str, port: int = BRAIN_PORT, timeout: float = 1.5, **kw: Any) -> Optional[dict]:
+        """One request to ogma_host's inspector control port (newline JSON over TCP), on a fresh
+        connection so the UI thread never shares a socket with the brain-diag poller.  `timeout` is not
+        sent: a whole-brain save (instance_snapshot) takes longer than a diag read."""
+        import socket
+        try:
+            with socket.create_connection(("127.0.0.1", port), timeout=timeout) as sock:
+                sock.sendall((json.dumps({"verb": verb, **kw}) + "\n").encode())
+                buf = b""
+                while b"\n" not in buf:
+                    c = sock.recv(65536)
+                    if not c:
+                        return None
+                    buf += c
+                return json.loads(buf.partition(b"\n")[0].decode())
+        except (OSError, ValueError):
+            return None
 
     def systemctl(self, action: str, unit: str) -> bool:
         r = subprocess.run(["sudo", "-n", "systemctl", action, unit],
@@ -233,17 +471,94 @@ class RobotIo:
     def host_exists(self) -> bool:
         return OGMA_HOST.exists()
 
-    def spawn_host(self, cfg: Path, log_path: Path):
+    # ---- the brain's own state: the loop modules' diagnostics, 5 Hz, from the host's control port
+    def start_brain_diag(self, path: Path, module_ids: list, port: int = 7400):
+        """Polls ogma_host's control port (`module_diag`) for the given module ids every 200 ms
+        and writes one JSON row per poll: {"t": monotonic s, "ticks": brain ticks, "mods": {id: diag}}.
+        Returns a handle with stop() -> rows.  Exists because two floor runs of S3b (2026-10-12)
+        had to be diagnosed from the servo pulses: nothing recorded what the loops were saying."""
+        if not module_ids:
+            return None
+        import socket
+        run = threading.Event(); run.set()
+        count = [0]
+        f = open(path, "w")
+
+        def loop():
+            sock = None; buf = b""
+            def call(verb, **kw):
+                nonlocal sock, buf
+                if sock is None:
+                    sock = socket.create_connection(("127.0.0.1", port), timeout=2.0); buf = b""
+                sock.sendall((json.dumps({"verb": verb, **kw}) + "\n").encode())
+                while b"\n" not in buf:
+                    c = sock.recv(65536)
+                    if not c:
+                        raise OSError("control socket closed")
+                    buf += c
+                line, _, buf = buf.partition(b"\n")
+                return json.loads(line.decode())
+            while run.is_set():
+                t0 = time.monotonic()
+                try:
+                    p = call("ping")
+                    row = {"t": round(t0, 3), "ticks": p.get("ticks"), "mods": {}}
+                    for mid in module_ids:
+                        r = call("module_diag", id=mid)
+                        # MotorEPMv2's diag is hundreds of keys; keep the gait-lever slice
+                        # (leg phase, level gate, corner integrator, clearance, attitude).
+                        if isinstance(r, dict) and mid == "motor_epm" and isinstance(r.get("diag"), dict):
+                            keep = ("leg_phase", "level", "stroke_level", "tilt", "corner_err",
+                                    "lift_scale", "clear_ema", "foot_y_cmd", "sc_off", "sag", "swing_frac",
+                                    "hk_share", "clip_", "pre_", "c_mass", "amp_leg", "tle_leg",   # per-leg loop state
+                                    "stuck_score", "stuck_gate_in", "current_",                                 # the push gates' inputs
+                                    "tuck_", "belly_", "conf_", "selfcol_", "swing_", "track_",                                     # learned stance height, handover, keep-out
+                                    "press_", "reach_", "hk_", "kin_")                                                                                     # the learned stance press (per leg) and its deficit
+                            r = dict(r, diag={k: v for k, v in r["diag"].items() if k.startswith(keep)})
+                        elif isinstance(r, dict) and isinstance(r.get("diag"), dict):
+                            # The memories list their voxels (hundreds of rows) in every view; the log keeps the
+                            # scalars and the short arrays (the last landings, the per-leg state), not the map.
+                            r = dict(r, diag={k: v for k, v in r["diag"].items()
+                                              if not (isinstance(v, list) and len(v) > 64)})
+                        if r.get("status") == "ok":
+                            row["mods"][mid] = r.get("diag", {})
+                    f.write(json.dumps(row) + "\n"); f.flush(); count[0] += 1
+                except (OSError, ValueError):
+                    if sock is not None:
+                        try: sock.close()
+                        except OSError: pass
+                    sock = None
+                time.sleep(max(0.0, 0.2 - (time.monotonic() - t0)))
+            if sock is not None:
+                try: sock.close()
+                except OSError: pass
+            f.close()
+        t = threading.Thread(target=loop, daemon=True); t.start()
+
+        class H:
+            def stop(self_inner) -> int:
+                run.clear(); t.join(3)
+                return count[0]
+        return H()
+
+    def spawn_host(self, cfg: Path, log_path: Path, extra: tuple = (), die_with_parent: bool = False):
         LOG_DIR.mkdir(parents=True, exist_ok=True)
         lf = open(log_path, "w")
+        pre = None
+        if die_with_parent:
+            # exp_session (2026-11-23): the brain gets SIGTERM if the process that started it dies, however it dies,
+            # and benchd in `dev` freezes the robot 200 ms after the brain goes quiet.  The dash keeps the default.
+            def pre():
+                import ctypes
+                ctypes.CDLL("libc.so.6", use_errno=True).prctl(1, signal.SIGTERM)     # PR_SET_PDEATHSIG
         # Own session: Ctrl-C in the dashboard must not reach the brain mid-run; the end
         # sequence stops it deliberately.
         return subprocess.Popen(
             [str(OGMA_HOST), "--config", str(cfg), "--imu", "--brain-inputs",
              "--actuate", f"tcp://127.0.0.1:{CMD_PORT}", "--listen", "0.0.0.0", "--rt",
-             "--dump-inputs", "50"],
+             "--dump-inputs", "50", "--dump-actions", *extra],
             cwd=str(REPO), stdout=lf, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-            start_new_session=True)
+            start_new_session=True, preexec_fn=pre)
 
     def now(self) -> float:
         return time.monotonic()
@@ -261,7 +576,7 @@ class Check:
     blocking: bool = True
 
 
-def preflight(io, pose: str) -> list[Check]:
+def preflight(io, pose: str, camera: bool = False) -> list[Check]:
     out: list[Check] = []
     ctl = io.ctl.call("mode.get")
     out.append(Check(ctl is not None and ctl.get("ok", False),
@@ -300,7 +615,26 @@ def preflight(io, pose: str) -> list[Check]:
                      else f"{OGMA_HOST} missing — build with PI_HOST_BUILD_BRAIN=ON"))
     out.append(Check(io.can_sudo(), "passwordless sudo (to stop/start the ogma-host service)"
                      if io.can_sudo() else "sudo -n fails — cannot stop the ogma-host service"))
+    if camera:
+        out.append(camera_check(io))
     return out
+
+
+def camera_check(io) -> Check:
+    """For a config that runs the camera: is the senses-only service's camera delivering frames NOW?  From
+    2026-11-22 a loose ribbon left eight runs with 0 frames while the host said "camera=up" (live harness plan
+    §4.1).  The senses service holds the camera until the run's host replaces it, so its host_sensors report is the
+    camera the run will get.  Not blocking: the stepper does not need vision, but a run without it should be chosen."""
+    r = io.brain_call("host_sensors")
+    cam = (r or {}).get("camera") if isinstance(r, dict) else None
+    if not isinstance(cam, dict):
+        return Check(False, "camera: no report from the senses service on :7400 (is ogma-host running?)",
+                     blocking=False)
+    fps = float(cam.get("fps") or 0.0)
+    if cam.get("up") and fps > 0.0:
+        return Check(True, f"camera delivering frames ({fps:.1f} fps)", blocking=False)
+    return Check(False, f"camera NOT delivering frames (up={cam.get('up')}, {fps:.1f} fps) — "
+                        "check the ribbon (power off), reboot, rpicam-hello --list-cameras", blocking=False)
 
 
 # --------------------------------------------------------------------------- controller
@@ -320,13 +654,29 @@ class RunState:
     tilt_deg: Optional[float] = None
     vbat: Optional[float] = None
     stopped: Optional[bool] = None
+    slew_us: Optional[int] = None         # the brain's live servo slew (benchd), when known
+    lpg_period: Optional[float] = None    # the live LoadPhaseGait period, when set or known
+    tuned: dict = field(default_factory=dict)   # TUNABLES name -> live value
+    synced: Optional[bool] = None         # the end-of-run flush to the SD card: None = not yet, True = safe to power off
 
 
 class RunController:
     def __init__(self, io, cfg: ConfigEntry, pose: str = "stand",
                  countdown_s: float = COUNTDOWN_S, ready_extra_s: float = 4.0,
-                 run_mode: str = "autonomous"):
+                 run_mode: str = "autonomous", slew_us: Optional[int] = None,
+                 lpg_period: Optional[float] = None, tune: Optional[dict] = None):
         self.io, self.cfg, self.pose, self.run_mode = io, cfg, pose, run_mode
+        # The operator's speed and period from the dash (set between runs or carried over from the last
+        # one), else the config's.  The period is hot-patched once the brain is up, before RESUME.
+        self.slew_target: Optional[int] = slew_us or cfg.slew_us
+        self.period_target: Optional[float] = lpg_period if lpg_period is not None else cfg.lpg_period
+        # Every other TUNABLES row: the operator's value for this run, else the config's.
+        self.tune_targets: dict = {n: v for n, v in (tune or {}).items() if n in cfg.tunables and n != "period"}
+        # Set once the run's tunables have been sent to the brain (just before RESUME).  Until then a key press only
+        # changes the target that will be sent; after, it goes live.  (2026-10-24: presses during "prepare" reached
+        # the brain, then the start step overwrote the dash's record with the config's value — the TUNE line showed
+        # 0.30 for a minute while the motor ran 0.40.)
+        self._tune_applied = False
         self.countdown_s, self.ready_extra_s = countdown_s, ready_extra_s
         self.st = RunState()
         self._abort = threading.Event()        # before the brain has the servos: abort
@@ -348,9 +698,15 @@ class RunController:
         # the 50 Hz state feed, on the same clock as the events, for the stall witnesses and
         # the sim's servo sounds.  Short single-joint probe taps did not sound like the brain.
         self.record = True
+        # AUDIO OFF (operator, 2026-10-26: "we do not need to be recording audio ... we will work on audio later"):
+        # a 48 kHz WAV is ~6 MB a minute of SD writes during the run, and SD write stalls were what froze benchd's
+        # servo loop that day.  The feed, brain_diag and the current capture still record.  True brings it back
+        # (and the three sync taps that align it).
+        self.record_audio = False
         self.rec_dir = LOG_DIR / f"dashrun_{stamp}"
         self._audio = None
         self._feed = None
+        self._bdiag = None
         self._inacap = None
 
     # ---- operator actions (UI thread) ----
@@ -365,6 +721,132 @@ class RunController:
         self._end.set()
         self._abort.set()
         self._ev("E pressed: end requested")
+
+    def mark(self, label: str) -> str:
+        """The operator's eye on the recording (2026-10-27): one key stamps what the robot is doing
+        NOW into events.jsonl (kind "mark", on the feed's monotonic clock) and the events file.
+        The stride odometry cannot see a slipping body, so the labelled episodes are the truth
+        the logs are read against."""
+        self._ev_rec("mark", label=label)
+        self._ev(f"mark: {label}")
+        return f"marked {label}"
+
+    # ---- live tuning (operator, 2026-10-23): servo speed and the LPG period during a run ----
+    def nudge_speed(self, steps: int) -> str:
+        """Servo speed +/- SPEED_STEP_RAD_S, as benchd's brain slew (slew.set: allowed in the brain
+        modes, banded by benchd).  The pre-run slew is restored at the end, as for the config's."""
+        cur = self.st.slew_us or self.slew_target or (self.io.bench.call("slew.set", confirm=True) or {}).get("slew_us")
+        if not cur:
+            return "servo speed: benchd's slew unknown"
+        spd = cur * TICK_HZ / US_PER_RAD + steps * SPEED_STEP_RAD_S
+        want = int(round(spd * US_PER_RAD / TICK_HZ))
+        r = self.io.bench.call("slew.set", slew_us=want, confirm=True)
+        if not r or not r.get("ok"):
+            msg = f"servo speed {spd:.2f} rad/s refused: {(r or {}).get('error', 'no reply')}"
+            self._ev(msg)
+            return msg
+        if self._slew_restore is None and r.get("was") is not None and r["was"] != want:
+            self._slew_restore = int(r["was"])       # put back whatever ran before this run
+        self.st.slew_us = want
+        self.slew_target = want                      # a press before the run's own slew.set is not undone by it
+        msg = f"servo speed {want * TICK_HZ / US_PER_RAD:.2f} rad/s = slew {want} us/tick (was {r.get('was')})"
+        self._ev(msg)
+        return msg
+
+    def nudge_period(self, steps: int) -> str:
+        """LoadPhaseGait period +/- PERIOD_STEP_TICKS ticks, hot-patched through ogma_host's set_param."""
+        if not self.cfg.lpg_id:
+            return "LPG period: this config has no LoadPhaseGait"
+        cur = self.st.lpg_period if self.st.lpg_period is not None else self.period_target
+        if cur is None:
+            return "LPG period: unknown"
+        want = float(min(PERIOD_MAX, max(PERIOD_MIN, cur + steps * PERIOD_STEP_TICKS)))
+        if not self._tune_applied:
+            self.period_target = want
+            self.st.lpg_period = want
+            msg = f"LPG period {want:.0f} ticks for this run (sent when the brain takes over; was {cur:.0f})"
+            self._ev(msg)
+            return msg
+        r = self.io.brain_call("set_param", id=self.cfg.lpg_id, key="period_ticks", value=want)
+        if not r or r.get("status") != "ok":
+            msg = f"LPG period {want:.0f} refused: {(r or {}).get('message', 'no reply from ogma_host')}"
+            self._ev(msg)
+            return msg
+        self.st.lpg_period = want
+        msg = f"LPG period {want:.0f} ticks = {want / TICK_HZ:.2f} s per stride (was {cur:.0f})"
+        self._ev(msg)
+        return msg
+
+    def nudge_pace(self, steps: int) -> str:
+        """PACE -/+ PACE_STEP: one meta-control that moves the LPG period (90 -> 30 ticks over pace 0 -> 1) and the
+        stroke with it (pace_targets), so a faster or slower gait can be tried live before a pace error learns it."""
+        if not self.cfg.lpg_id or self.cfg.lpg_period is None:
+            return "pace: this config has no LoadPhaseGait"
+        if "stroke" not in self.cfg.tunables:
+            return "pace: this config has no stroke_gain"
+        cur_period = self.st.lpg_period if self.st.lpg_period is not None else self.period_target
+        if cur_period is None:
+            cur_period = self.cfg.lpg_period
+        p = round((pace_from_period(cur_period) + steps * PACE_STEP) / PACE_STEP) * PACE_STEP
+        p = min(1.0, max(0.0, p))
+        period, stroke = pace_targets(p, self.cfg.lpg_period, self.cfg.tunables["stroke"][1])
+        if not self._tune_applied:
+            self.period_target = period
+            self.st.lpg_period = period
+            self.tune_targets["stroke"] = stroke
+            self.st.tuned["stroke"] = stroke
+            msg = f"pace {p:.1f}: period {period:.0f} ticks, stroke {stroke:.2f} for this run (sent when the brain takes over)"
+            self._ev(msg)
+            return msg
+        r = self.io.brain_call("set_param", id=self.cfg.lpg_id, key="period_ticks", value=period)
+        if r and r.get("status") == "ok":
+            self.st.lpg_period = period
+            r = self._send_tunable("stroke", stroke)
+        if not r or r.get("status") != "ok":
+            msg = f"pace {p:.1f} refused: {(r or {}).get('message', 'no reply from ogma_host')}"
+            self._ev(msg)
+            return msg
+        self.st.tuned["stroke"] = stroke
+        msg = f"pace {p:.1f}: period {period:.0f} ticks = {period / TICK_HZ:.2f} s/stride, stroke {stroke:.2f}"
+        self._ev(msg)
+        return msg
+
+    def _send_tunable(self, name: str, value: float) -> Optional[dict]:
+        """set_param for one TUNABLES row (and its paired param), returning the first failure or the last reply."""
+        t = TUNABLES[name]
+        entry = self.cfg.tunables[name]
+        r = self.io.brain_call("set_param", id=entry[0], key=t.key, value=float(t.sign * value))
+        if t.pair_key and len(entry) > 2 and r and r.get("status") == "ok":
+            r = self.io.brain_call("set_param", id=entry[0], key=t.pair_key, value=float(entry[2] * value))
+        return r
+
+    def nudge(self, name: str, steps: int) -> str:
+        """Any TUNABLES row -/+ its step, hot-patched through ogma_host's set_param."""
+        if name == "period":
+            return self.nudge_period(steps)
+        t = TUNABLES[name]
+        if name not in self.cfg.tunables:
+            return f"{t.label}: not in this config" + (f" ({t.requires} is off)" if t.requires else "")
+        cfg_v = self.cfg.tunables[name][1]
+        cur = self.st.tuned.get(name, self.tune_targets.get(name, cfg_v))
+        if cur is None:
+            return f"{t.label}: unknown"
+        want = float(min(t.hi, max(t.lo, round((cur + steps * t.step) / t.step) * t.step)))
+        if not self._tune_applied:
+            self.tune_targets[name] = want
+            self.st.tuned[name] = want
+            msg = f"{t.label} {fmt_tunable(t, want)} for this run (sent when the brain takes over; was {fmt_tunable(t, cur)})"
+            self._ev(msg)
+            return msg
+        r = self._send_tunable(name, want)
+        if not r or r.get("status") != "ok":
+            msg = f"{t.label} {fmt_tunable(t, want)} refused: {(r or {}).get('message', 'no reply from ogma_host')}"
+            self._ev(msg)
+            return msg
+        self.st.tuned[name] = want
+        msg = f"{t.label} {fmt_tunable(t, want)} (was {fmt_tunable(t, cur)})"
+        self._ev(msg)
+        return msg
 
     def ending_started(self) -> bool:
         return self._cleanup_started
@@ -411,6 +893,30 @@ class RunController:
         except OSError:
             pass                                  # a full disk must not stop a STOP
 
+    def _flush_to_disk(self) -> None:
+        """Push every written file out to the SD card before the run reports done.
+
+        ⚠ THE OPERATOR POWERS THE PI OFF AFTER EVERY RUN (to move it to the bench supply).  Linux keeps written data
+        in memory for up to ~30 s before it reaches the card, so a power-off right after a run loses it: 2026-10-26,
+        powered off ~4 s after the end, that run's meta.json was 0 bytes and its events file and host log were cut off.
+        os.sync() returns once the kernel has written everything — this run's files, benchd's and ogma_host's logs.
+        Only what is written AFTER it (benchd's idle telemetry) is at risk, and that is not the run."""
+        t0 = time.monotonic()
+        try:
+            os.sync()
+            self.st.synced = True
+            msg = f"✓ all files written to the SD card ({time.monotonic() - t0:.1f} s) — SAFE TO POWER OFF"
+        except Exception as e:                    # never let the flush break the end sequence
+            self.st.synced = False
+            msg = f"⚠ flush to the SD card failed ({e!r}) — wait 30 s before powering off"
+        detail = self.st.detail                   # the run panel shows the flush on its own line; keep the reason
+        self._ev(msg)
+        self.st.detail = detail
+        try:
+            os.sync()   # the message line itself (2026-10-27: written after the first sync, it was the one line lost)
+        except Exception:
+            pass
+
     def _run(self) -> None:
         try:
             if not self._countdown():
@@ -420,6 +926,7 @@ class RunController:
             moved = self._prepare()
             if moved is None:                     # aborted before anything moved
                 self.st.phase = "aborted"
+                self._flush_to_disk()             # the prepare may have started a recording
                 return
             if moved:
                 self._running()
@@ -464,7 +971,8 @@ class RunController:
         """Returns None if aborted before anything moved, False if the run could not start
         (cleanup still runs), True when the brain has the servos."""
         self.st.phase = "prepare"
-        bad = [c for c in preflight(self.io, self.pose) if c.blocking and not c.ok]
+        bad = [c for c in preflight(self.io, self.pose, camera="--camera" in self.cfg.host_flags)
+               if c.blocking and not c.ok]
         if bad:
             self._ev("preflight failed: " + bad[0].text)
             return None
@@ -481,11 +989,14 @@ class RunController:
             try:
                 self.rec_dir.mkdir(parents=True, exist_ok=True)
                 self._feed = self.io.start_feed(self.rec_dir / "feed.jsonl")
-                self._ev_rec("audio_start_request")
-                self._audio = self.io.start_audio(self.rec_dir / "audio.wav")
-                self._ev_rec("audio_started" if self._audio else "audio_FAILED")
-                self._ev(f"recording audio + 50 Hz feed -> {self.rec_dir}" if self._audio
-                         else "⚠ could not open the mic — recording the feed only")
+                if self.record_audio:
+                    self._ev_rec("audio_start_request")
+                    self._audio = self.io.start_audio(self.rec_dir / "audio.wav")
+                    self._ev_rec("audio_started" if self._audio else "audio_FAILED")
+                    self._ev(f"recording audio + 50 Hz feed -> {self.rec_dir}" if self._audio
+                             else "⚠ could not open the mic — recording the feed only")
+                else:
+                    self._ev(f"recording the 50 Hz feed -> {self.rec_dir} (audio off)")
                 # Fast current + pack voltage (~940 Hz, benchd ina.capture sag): the 140 ms
                 # telemetry average cannot see what browns the HAT out.
                 rc = self.io.bench.call("ina.capture", mode="sag", seconds=3600)
@@ -514,20 +1025,21 @@ class RunController:
             if self._sync_taps(us) is None:
                 return False
         # ---- the config's servo speed, as benchd's brain slew (bench mode only) ----
-        if self.cfg.slew_us:
+        if self.slew_target:
             cur = self.io.bench.call("limits.set", confirm=True)        # no fields: reports the current values
             prev = (cur or {}).get("slew_us") if cur and cur.get("ok") else None
             if prev is None:
                 self._ev(f"could not read benchd's slew: {(cur or {}).get('error', 'no reply')} — not starting")
                 return False
-            if prev != self.cfg.slew_us:
-                r = self.io.bench.call("limits.set", slew_us=self.cfg.slew_us, confirm=True)
+            if prev != self.slew_target:
+                r = self.io.bench.call("limits.set", slew_us=self.slew_target, confirm=True)
                 if not r or not r.get("ok"):
-                    self._ev(f"servo slew {self.cfg.slew_us} us/tick refused: {(r or {}).get('error', 'no reply')}")
+                    self._ev(f"servo slew {self.slew_target} us/tick refused: {(r or {}).get('error', 'no reply')}")
                     return False
                 self._slew_restore = prev
-            self._ev(f"servo speed {self.cfg.speed_rad_s:.2f} rad/s = benchd slew {self.cfg.slew_us} us/tick"
-                     + (f" (was {prev}; restored at the end)" if prev != self.cfg.slew_us else ""))
+            self.st.slew_us = self.slew_target
+            self._ev(f"servo speed {self.slew_target * TICK_HZ / US_PER_RAD:.2f} rad/s = benchd slew {self.slew_target} us/tick"
+                     + (f" (was {prev}; restored at the end)" if prev != self.slew_target else ""))
         # ---- brain mode, latched STOP, then the brain ----
         m = self.io.ctl.call("mode.set", mode=self.run_mode)
         if not m or not m.get("ok"):
@@ -540,7 +1052,27 @@ class RunController:
         self._ev(f"benchd in {self.run_mode}, STOPPED, HAT recovery → '{self.pose}'; starting the brain (paused until resume)")
         stamp = time.strftime("%Y%m%d_%H%M%S")
         self.st.log_path = LOG_DIR / f"dashrun_{stamp}_{Path(self.cfg.file).stem[-40:]}.log"
-        self._host = self.io.spawn_host(self.cfg.path, self.st.log_path)
+        if self.cfg.host_flags:
+            self._ev("senses from body_env: " + " ".join(self.cfg.host_flags))
+        self._host = self.io.spawn_host(self.cfg.path, self.st.log_path, self.cfg.host_flags)
+        if self.record:
+            # The loop modules present in this config, by type: what the reflex layer is saying.
+            try:
+                mods = json.loads(self.cfg.path.read_text()).get("modules", [])
+                ids = [m["id"] for m in mods if m.get("type") in
+                       ("ProxMemory", "TofAvoidLoop", "BearingToIntent", "StuckSense", "StuckEscape",
+                        "LoadPhaseGait", "MotorEPMv2",    # 2026-10-13: the gait levers' own state, read from the module
+                        # 2026-11-22: the stepper's side.  The first stepper run on the robot recorded none of it and
+                        # had to be read from the pulses and the pads: what the sequence believed about each toe
+                        # (bear, creep, missed landings), the terrain memory's datum and the selection's evidence.
+                        "PoseSequencer", "TerrainMemory", "TouchMemory", "SupportModel",
+                        "WalkerOutage", "WalkerSelect", "WalkerCompetence",
+                        "StepSensitivity")]   # 2026-11-29: does a step still change anything (the step loop's boredom)
+            except (OSError, ValueError, KeyError):
+                ids = []
+            self._bdiag = self.io.start_brain_diag(self.rec_dir / "brain_diag.jsonl", ids)
+            if self._bdiag is not None:
+                self._ev("recording the loop modules' state: " + ", ".join(ids))
 
         def ready() -> bool:
             if self._host.poll() is not None:
@@ -556,6 +1088,30 @@ class RunController:
         # The IMU's gyro bias seeds from the first still window; the robot is frozen now.
         if self._wait(lambda: False, self.ready_extra_s) is None:
             return False
+        # The operator's LPG period, if it is not the config's: hot-patched while the robot is still frozen.
+        if self.cfg.lpg_id and self.period_target is not None and self.period_target != self.cfg.lpg_period:
+            r = self.io.brain_call("set_param", id=self.cfg.lpg_id, key="period_ticks", value=float(self.period_target))
+            if r and r.get("status") == "ok":
+                self.st.lpg_period = float(self.period_target)
+                self._ev(f"LPG period {self.period_target:.0f} ticks (config {self.cfg.lpg_period:.0f})")
+            else:
+                self._ev(f"LPG period {self.period_target:.0f} refused: {(r or {}).get('message', 'no reply')} — running the config's")
+        elif self.cfg.lpg_period is not None:
+            self.st.lpg_period = self.cfg.lpg_period
+        for name, entry in self.cfg.tunables.items():
+            if name == "period":
+                continue
+            t, cfg_v = TUNABLES[name], entry[1]
+            want = self.tune_targets.get(name)
+            if want is not None and want != cfg_v:
+                r = self._send_tunable(name, float(want))
+                ok = bool(r and r.get("status") == "ok")
+                self.st.tuned[name] = float(want) if ok else cfg_v
+                self._ev(f"{t.label} {fmt_tunable(t, want)} (config {fmt_tunable(t, cfg_v)})" if ok
+                         else f"{t.label} {fmt_tunable(t, want)} refused — running the config's")
+            else:
+                self.st.tuned[name] = cfg_v
+        self._tune_applied = True
         r = self.io.ctl.call("resume")
         if not r or not r.get("ok"):
             self._ev(f"resume refused: {(r or {}).get('error', 'no reply')}")
@@ -601,6 +1157,13 @@ class RunController:
                 self.st.stopped = bool(f.get("stopped"))
                 self.st.vbat = f.get("vbat")
                 self.st.belly_mm = tof.get("m", 0) * 1000.0 if tof.get("valid") else None
+                # Pack voltage and belly once a second into the recording (2026-10-24): the robot's belly fell 63 ->
+                # ~36 mm over a run with the femur at its limit, and whether that is the servos giving way or the
+                # pack sagging was unanswerable — the feed carries the servo rail, not the pack.
+                now_m = time.monotonic()
+                if now_m - getattr(self, "_last_power_rec", 0.0) >= 1.0:
+                    self._last_power_rec = now_m
+                    self._ev_rec("power", vbat=f.get("vbat"), low_battery=f.get("low_battery"), belly_mm=self.st.belly_mm)
                 if not imu.get("ok") or not up:
                     self.st.tilt_deg = None
                     if not f.get("stopped"):
@@ -658,12 +1221,15 @@ class RunController:
             self._ev_rec("audio_stop")
         if self._feed is not None:
             frames = self._feed.stop(); self._feed = None
+        if self._bdiag is not None:
+            rows = self._bdiag.stop(); self._bdiag = None
+            self._ev(f"brain_diag.jsonl: {rows} rows")
         if self._inacap:
             self.io.bench.call("ina.capture", mode="off")
             self._ev_rec("ina_capture_stop", file=self._inacap)
         if self.record and self.rec_dir.exists():
             meta = {"config": self.cfg.file, "name": self.cfg.name, "pose": self.pose, "run_mode": self.run_mode,
-                    "audio": {"device": "plughw:CARD=Device,DEV=0", "rate": 48000, "seconds": round(secs, 1)},
+                    "audio": ({"device": "plughw:CARD=Device,DEV=0", "rate": 48000, "seconds": round(secs, 1)} if self.record_audio else None),
                     "feed_frames": frames, "hat_resets": self.st.hat_resets,
                     "ina_capture": self._inacap,
                     "brain_seconds": round(self.io.now() - self.st.started_at, 1) if self.st.started_at else 0.0,
@@ -672,8 +1238,10 @@ class RunController:
                 (self.rec_dir / "meta.json").write_text(json.dumps(meta, indent=1))
             except OSError:
                 pass
-            self._ev(f"recorded {secs:.0f} s of audio, {frames} feed frames -> {self.rec_dir}"
-                     + ("" if secs > 1 and frames > 0 else "  ⚠ A CHANNEL RECORDED NOTHING"))
+            audio_ok = secs > 1 or not self.record_audio      # audio off is not a channel that failed
+            self._ev((f"recorded {secs:.0f} s of audio, " if self.record_audio else "audio off, ")
+                     + f"{frames} feed frames -> {self.rec_dir}"
+                     + ("" if audio_ok and frames > 0 else "  ⚠ A CHANNEL RECORDED NOTHING"))
 
     def _cleanup(self) -> None:
         with self._cleanup_lock:
@@ -709,6 +1277,7 @@ class RunController:
         if self._svc_was_active:
             ok = self.io.systemctl("start", "ogma-host")
             self._ev("ogma-host service restarted" if ok else "⚠ could not restart ogma-host")
+        self._flush_to_disk()
         dur = self.io.now() - self.st.started_at if self.st.started_at else 0.0
         self.st.phase = "done"
         self._ev(f"done — brain drove {dur:.0f} s; log {self.st.log_path}")

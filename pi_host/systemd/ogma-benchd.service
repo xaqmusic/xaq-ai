@@ -14,9 +14,11 @@ WorkingDirectory=/home/xaqmusic/xaq-ai
 #                           20 ms tick with the ToF polled from the tick)
 #   --cmd-port 5594         brain commands, bound to 127.0.0.1 only, applied ONLY in dev/autonomous
 #   --ctl-port 5593         run mode / stop / resume, bound to 127.0.0.1 only
+#   --tof8-hz 10            2026-12-05: read the 8x8 ToF on its own thread, in bench mode only, for the
+#                           dashboard's field display (telemetry `tof8`).  0 = never touch it
 #   --servo-lag-alpha 0.2   the output lag, in brain modes only (operator-approved 2026-10-03:
 #                           "definitely reduces the jitter"; ledger)
-ExecStart=/home/xaqmusic/xaq-ai/pi_host/build/ogma_benchd --body measured --state-pub 5592 --cmd-port 5594 --ctl-port 5593 --servo-lag-alpha 0.2
+ExecStart=/home/xaqmusic/xaq-ai/pi_host/build/ogma_benchd --body measured --state-pub 5592 --cmd-port 5594 --ctl-port 5593 --servo-lag-alpha 0.2 --tof8-hz 10
 Restart=always
 RestartSec=2
 StandardOutput=append:/home/xaqmusic/xaq-ai/pi_host/log/benchd.stdout

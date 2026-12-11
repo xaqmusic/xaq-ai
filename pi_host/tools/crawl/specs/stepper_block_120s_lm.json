@@ -1,0 +1,26 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 120,
+ "scene": "the start mark: robot folded on the floor, square to block 2, the front toes ~9 cm from the sheet's marked ledge and ~16 cm from block 2's face (standing brings them a few cm closer); bench supply ~8.2 V with 3 x 2200 uF at the HAT input, the Pi on its own supply",
+ "abort": [
+  "cmd_frozen",
+  "at_limit",
+  "hat_reset",
+  "gap",
+  "zone_dead"
+ ],
+ "note": "learned per-leg margin (2026-11-24): stepper_block_120s with lm_gain 0.5, lm_max_m 0.020 (lm_fall_ok_m 0.004, margin_min_m 0.005 as the control). Each leg's lift margin rises by the fall of its own corner while it is in the air. Control: mission_20261124_150444_run1125 e01-e03; the fixed 10 mm arm: mission_20261124_153907_m10.",
+ "params": [
+  [
+   "pose_sequencer",
+   "lm_gain",
+   0.5
+  ],
+  [
+   "pose_sequencer",
+   "lm_max_m",
+   0.02
+  ]
+ ]
+}

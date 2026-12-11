@@ -19,6 +19,7 @@
 
 namespace ogma {
 class LiveGraph;
+struct Message;
 class OgmaInstance;
 class DiagPublisher;
 }
@@ -50,6 +51,15 @@ public:
     // for golden replay where seed must come from the config alone.
     void set_master_seed(int64_t seed);
     void publish_proprio(PackedFloat64Array const& values, String const& sensor);
+    // The same ProprioToken on an ARBITRARY topic.  publish_proprio hardwires the
+    // "reality.proprio." prefix; the robot's hosts publish some senses elsewhere
+    // (pi_host: "sense.range", "sense.camera"), and a sim channel meant to be
+    // byte-for-byte the robot's must land on the robot's topic name so one config
+    // runs on both.  Unused by every existing path.
+    void publish_token(PackedFloat64Array const& values, String const& topic, String const& sensor);
+    // publish_video on an ARBITRARY topic (the robot publishes its camera on "sense.camera",
+    // not host.video.*).  Same RawImageFrame, same size check.
+    void publish_image(PackedByteArray const& pixels, int height, int width, int channels, String const& topic);
     void publish_event(String const& name, double intensity);
     // Publish a raw video frame on reality.video.<modality>.  pixels is row-major
     // H × W × C uint8 (channels = 1 grayscale or 3 RGB).  Wraps RawImageFrame.
@@ -257,6 +267,17 @@ public:
 private:
     std::unique_ptr<ogma::OgmaInstance> instance_;
     std::unique_ptr<ogma::LiveGraph>    live_graph_;   // the live graph as a document, for the builder's verbs
+
+    // THE SHADOW (2026-11-28, the persistence gate): OGMA_SHADOW_AT=N clones the brain after tick N
+    // through the text path a saved snapshot takes; the clone gets every host publish and ticks beside
+    // the source, and every OGMA_SHADOW_EVERY ticks (25) each module's snapshot_state and diag_snapshot
+    // are compared, one JSON line `shadow_check` on stdout.  A module whose state does not round-trip
+    // diverges and is named.  Off (unset) = no clone, the host as before.
+    std::unique_ptr<ogma::OgmaInstance> shadow_;
+    int64_t shadow_at_ = -1, shadow_every_ = 25, shadow_n_ = 0;
+    bool    shadow_patched_ = false;   // a hot patch reached the source after the clone: the source moved alone
+    void    pub(std::string const& topic, std::shared_ptr<const ogma::Message> m);
+    void    shadow_check();
 
     // UI-dev W2 — inspector control surface.
     // ControlServer hosts the JSON-RPC command verbs (list_modules,

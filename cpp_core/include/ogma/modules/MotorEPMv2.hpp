@@ -134,6 +134,7 @@ private:
     void handle_imu(MessagePtr payload);
     void handle_intent(MessagePtr payload);
     void handle_goal_bearing(MessagePtr payload);
+    void handle_speed(MessagePtr payload);
     void handle_nav(MessagePtr payload);
     void handle_height(MessagePtr payload);
     void handle_distress(MessagePtr payload);
@@ -289,6 +290,17 @@ private:
     float   gb_x_ = 0.0f, gb_y_ = 0.0f;
     bool    gb_seen_ = false;
     int64_t gb_msgs_ = 0;                          // consumer check: did it ever arrive?
+    // S2 of the MicroDuck port: the SPEED socket.  A ProprioToken [s], s in [-1, 1], scaling
+    // the forward thrust (the propulsion term only; steering stays authoritative).  No message
+    // = 1.0 = byte-identical.  Negative = reverse: the stroke runs the other way.
+    std::string speed_topic_;
+    float   speed_cmd_  = 1.0f;
+    bool    speed_seen_ = false;
+    int64_t speed_msgs_ = 0;                       // consumer check: did it ever arrive?
+    // When a loop sets the bearing, re-zero the hold's integrator so that if the loop goes
+    // silent the PD holds the heading the body HAS, not the spawn's (the integrator clamps
+    // at ±2 turns and the robot never sends events.reset).  0 = legacy (byte-identical).
+    double  goal_bearing_rezero_hold_ = 0.0;
     double  couple_prec_gain_ = 0.0;               // 0 = uniform mean (legacy, byte-identical)
     static constexpr float kCouplePrecEps = 1e-4f; // divide guard only; tle_ema runs ~0.24-0.28
     // Numerical guard on the weight RATIO, not a shaping constant: at |k| <= 2 over the
@@ -353,6 +365,7 @@ private:
     // back.  Gates the homeostat integrators — see homeo_upright_gate.
     float   upright_ = 1.0f;
     double  homeo_upright_gate_ = 0.0;   // 0 = off (byte-identical)
+    double  homeo_pose_hold_ = 0.0;      // 0 = off (byte-identical); > 0 = the amplitude homeostat integrates and leaks by the gait's own share of the command (1 - pose_engage)
     double  homeo_leak_cycles_  = 0.0;   // homeostat forgetting time constant, in strides
     double  homeo_leak_progress_gate_ = 0.0;  // 1 = only forget while making progress
     double  homeo_leak_upright_only_  = 0.0;  // stop forgetting below this uprightness
@@ -509,6 +522,272 @@ private:
     std::string          contact_topic_;
     std::vector<float>   foot_contact_;
     bool                 have_contact_ = false;
+
+    // ---- LEG-PHASE SOCKETS (gait audit 2026-10-12; the LoadPhaseGait module) ----
+    // A per-leg phase published by another module (ProprioToken [cos, sin, swing, load]),
+    // consumed at three sites, each behind its own gain-0 guard: the stroke's phase
+    // (leg_phase_stroke), the stance/swing state (leg_phase_swing) and a phase-shaped
+    // lift on hip2/knee (leg_phase_lift_*).  Empty topics = nothing subscribed = byte-identical.
+    std::vector<std::string> leg_phase_topics_;
+    double leg_phase_stroke_    = 0.0;
+    double leg_phase_offset_    = -1.5707963267948966;   // sin(phi - pi/2) = -cos phi: foot forward at touchdown (phi = pi)
+    double leg_phase_swing_     = 0.0;
+    double leg_phase_lift_hip2_ = 0.0;
+    double leg_phase_lift_knee_ = 0.0;
+    double leg_phase_lift_rear_mult_ = 1.0;   // rear legs' swing lift as a multiple of the front (1 = off)
+    // G4a handle (LiftDescent): [front, rear] multipliers on the phase-shaped lift, from lift_handle_topic.  Empty
+    // topic = no subscription; until a token arrives the lift is unscaled (byte-identical).
+    std::string lift_handle_topic_;
+    float lift_handle_front_ = 1.0f, lift_handle_rear_ = 1.0f;
+    bool  lift_handle_seen_ = false;
+    // THE CAREFUL STEPPER'S SOCKET (swing_target_topic, 2026-11-07): a ProprioToken [lift_mult, reach_m] x 4 from a
+    // foothold policy (FootholdShaper over TerrainMemory's prediction).  lift_mult scales THIS leg's phase-shaped swing
+    // lift (beside the pair handle); reach_m shifts this leg's hip1 by reach_m x swing_reach_rad_per_m in the leg's
+    // stroke sign, taken up during swing and HELD through stance (a loaded foot is never dragged by a changing bias):
+    // where the foot is put down.  Empty topic = no subscription, byte-identical.
+    std::string swing_target_topic_;
+    double swing_reach_rad_per_m_ = 7.0;
+    std::vector<float> swing_lift_mult_, swing_reach_m_, swing_reach_held_;
+    bool swing_target_seen_ = false;
+    // THE STANCE DEPTH HANDLE (2026-11-08, the careful stepper's second socket): a ProprioToken [delta_m, weight] x 4 on
+    // stance_depth_topic asks each PLANTED leg to stand delta_m deeper (+, that corner up) or shallower (-, that corner
+    // down).  Two routes, so the learned press does not fight it: the request is added to the press's own deficit for
+    // that leg (the learner then agrees with it), and stance_depth_gain of it goes straight to the joints along the
+    // leg's kinematic lift direction (press_lift_dir, metres of depth per action unit; needs jac_topic), bounded by
+    // stance_depth_max_u.  A pose planner's weight shift is a depth change on one pair; nothing else in the gait can
+    // make one.  Empty topic = no subscription, byte-identical; gain 0 = the press route only.
+    // THE POSE SOCKET (2026-11-08, the sequencer's): a ProprioToken [engage, u x (n_legs x motor_dim), leg-major] on
+    // pose_topic.  Just before the per-leg command is published, y = (1 - engage) y + engage u: a pose planner beside the
+    // rhythm takes the joints over by the fraction it asks, and the gait's learner sees what was EXECUTED (prev_y), so
+    // handing the rhythm back is a ramp, not a jump.  Empty = no subscription, byte-identical; engage 0 = the gait.
+    std::string pose_topic_;
+    std::vector<float> pose_u_; float pose_engage_ = 0.0f; bool pose_seen_ = false;
+    std::string stance_depth_topic_;
+    double stance_depth_gain_ = 0.0, stance_depth_max_u_ = 0.3;
+    std::vector<float> stance_depth_m_, stance_depth_w_, stance_depth_u_;
+    bool stance_depth_seen_ = false;
+    // Kinematics-aware press (press_kin): the host's per-leg lift gains and the action-to-angle ranges.
+    std::string jac_topic_;
+    std::vector<float> jac_;
+    bool   jac_seen_ = false;
+    double press_kin_ = 0.0, press_kin_min_ = 0.015;
+    double press_hip2_range_ = 1.40, press_knee_fold_ = 3.20, press_knee_hyperext_ = 0.85;
+    std::vector<float> press_cap_;   // diag: each planted leg's lift gain along its press direction
+    float press_lift_dir(int leg, float u_knee, float& d2, float& d3) const;
+    float press_lift_gain(int leg, float u_knee) const;
+    double leg_phase_lift_lead_ = 0.0;   // rad; lift = max(0, sin(phi + lead)); 0 = byte-identical
+    double leg_phase_late_press_ = 0.0;      // probe: fixed late-stance press; 0 = byte-identical
+    double leg_phase_late_press_hip2_ = 1.0;
+    std::vector<double> leg_phase_late_press_legs_;   // probe: per-leg multipliers; empty = all 1
+    double wshift_rate_ = 0.0, wshift_leak_ = 0.002, wshift_max_ = 1.0, wshift_hip2_ = 0.25;   // learned weight shift
+    std::vector<float> wshift_a_;          // per-leg learned press amplitude
+    double wshift_u_ema_ = 0.0;            // report-only: swing-load error seen by leg 0
+    // STANCE REACH (Tegotae plan 7.15)
+    std::string reach_load_topic_;
+    double reach_rate_ = 0.0, reach_target_ = 0.5, reach_leak_ = 0.01, reach_max_ = 0.6, reach_hip2_ = 0.5, reach_ref_tau_ = 500.0;
+    double reach_leak_min_ = 0.25;
+    std::vector<float> reach_load_, reach_ref_, reach_e_, reach_n_;
+    bool reach_seen_ = false;
+    // CONFIDENCE HANDOVER (Tegotae plan 7.22)
+    double conf_gain_ = 0.0, conf_tau_ = 25.0, conf_support_lo_ = 0.2, conf_support_hi_ = 0.6;
+    double conf_upright_lo_ = 0.0, conf_upright_hi_ = 0.7, conf_noise_ = 0.0;
+    float  conf_eff_ = 1.0f, conf_support_ema_ = 1.0f;
+    double conf_eff_ema_ = 1.0;
+    double conf_noise_shaped_ = 0.0, conf_noise_tau_ = 15.0, conf_noise_knee_fold_ = 0.27;
+    double conf_noise_esc_max_ = 1.0, conf_noise_esc_ticks_ = 50.0, conf_panic_upright_ = -2.0;
+    double conf_panic_suspend_ = 0.0;   // 7.24: panic restores the gait terms the handover withdrew
+    // 7.28 LEARNED STANCE HEIGHT: the femur rest angle (hip2 rest) integrated toward a target belly clearance.
+    std::string belly_topic_;                       // reality.proprio.belly_m (metres, unclipped); empty = off
+    double tuck_learn_rate_ = 0.0, tuck_learn_target_m_ = 0.065, tuck_learn_min_ = -0.1, tuck_learn_max_ = 0.5;
+    double tuck_learn_upright_ = 0.95, tuck_learn_planted_ = 3.0, tuck_learn_tau_ = 25.0;
+    // 7.29 LEARNED SWING LIFT, per leg: the swing lift's multiplier rises while the swinging foot touches the floor.
+    // 7.30 servo tracking for the adaptive period: per joint EMAs of the command's mean and stroke, and the lag.
+    std::string track_topic_;
+    std::vector<Eigen::VectorXf> trk_prev_, trk_mean_, trk_amp_;
+    std::vector<float> trk_lag_;
+    float trk_ratio_ = 0.0f;
+    double swing_learn_rate_ = 0.0, swing_learn_leak_ = 0.001, swing_learn_max_ = 2.0, swing_learn_min_ = 1.0;
+    double swing_learn_phase_ = 0.3, swing_learn_debounce_ = 3.0, swing_learn_rising_ = 0.0;
+    std::vector<float> swing_mult_;
+    std::vector<int>   swing_touch_run_;
+    double swing_touch_n_ = 0.0, swing_mid_n_ = 0.0;
+    // 7.31 LEARNED STANCE PRESS, per leg, over the gait phase: P_i(phi) = a + b cos phi + c sin phi on planted legs,
+    // driven by the corner's height deficit (belly ToF + IMU attitude x lever arm).
+    double press_learn_rate_ = 0.0, press_learn_leak_ = 0.0005, press_learn_max_ = 0.3, press_target_m_ = 0.065;
+    double press_lever_m_ = 0.08, press_knee_ = 1.0, press_phase_ = 1.0;
+    std::vector<float> press_a_, press_b_, press_c_, press_def_;
+    double tuck_learn_leak_ = 0.0;   // 7.28b: per-tick pull of the learned angle back to hip2_tuck_target
+    float  belly_m_ = 0.0f, belly_ema_ = 0.0f, tuck_learned_ = 0.0f;
+    bool   belly_seen_ = false, tuck_init_ = false;
+    int64_t belly_tick_ = -1000000, tuck_tick_ = 0;
+    double tuck_learn_ticks_ = 0.0, tuck_ticks_ = 0.0;
+    double panic_push_orient_ = 0.0;   // 7.26: panic push direction referenced to gravity (x upright)
+    std::vector<double> selfcol_knee_max_;   // 7.25: knee fold cap per hip2 command, -1..+1 evenly (empty = off)
+    double selfcol_capped_ = 0.0, selfcol_n_ = 0.0;   // leg-ticks the cap bit / all
+    std::vector<float> conf_ou_;   // shaped search OU state, [leg * m + j]
+    int64_t conf_low_ticks_ = 0;
+    // AIRBORNE SOURCE for the contact-gated terms (robot runs 2026-10-13).  The swing tuck
+    // and the rear landing gate on the raw foot-contact flag; on the robot that flag flickers
+    // at the FSR threshold (hundreds of transitions a minute), and every flicker switches a
+    // bias on or off -- the config-independent 30-45 reversals a stride the robot shows on
+    // hip2 and knee against the sim's 6-20.  1 = those terms read the load-held phase's
+    // swing state (in_swing_ under leg_phase_swing) instead: a contact-referenced, flicker-
+    // free gate.  0 = the raw flag, byte-identical.
+    double swing_gate_src_ = 0.0;
+    // LEVEL REFLEX on planted legs (operator 2026-10-13: "the robot should be reducing the
+    // error of keeping its chassis level").  The error is the chassis attitude against
+    // level (the tilt token: sin pitch, sin roll); the owning term lives on STANCE legs only
+    // (a swing leg cannot lever the chassis), gated by the stance state in_swing_ (the
+    // load-held phase when leg_phase_swing is on).  The low corner's femur presses down
+    // (hip2 +), which raises that corner.  Sign is measured, not argued: the negative gain
+    // is the wrong-sign control and must raise tilt_sd.  0 = byte-identical.
+    double level_gain_ = 0.0;
+    // The knee half of the same reflex (operator 2026-10-13: "all planted legs will be
+    // responsible for maintaining the altitude of the chassis corner where they connect").
+    // A planted leg raises its corner with the femur AND the shank -- the stance press lifts
+    // the chassis with knee + and hip2 + together -- so the corner error drives both.
+    double level_knee_gain_ = 0.0;
+    // STROKE GATED BY THE LEVEL ERROR (2026-10-13).  The fall anatomy on the load-held
+    // phase: no fall has two legs airborne; each is a ~75-tick tilt ramp with a 1.3-1.9 rad
+    // hip1 sweep on one planted leg and 0.2-0.3 m/s of sideways velocity in the half second
+    // before -- a sprawled planted leg's full sweep shoves the chassis over.  The hip2 level
+    // reflex above had no authority over it (null at both signs).  So the term that causes
+    // the tilt is the one the level error gates: amp *= max(0, 1 - k * |tilt|), |tilt| =
+    // sqrt(sin^2 pitch + sin^2 roll).  A body that is off level withholds its push and lets
+    // the posture spring and the load-held stance recover it; level, the stroke is untouched.
+    double stroke_level_gain_ = 0.0;
+    double stroke_level_floor_ = 0.0;   // the gate never scales the stroke below this fraction
+    double stroke_swingload_gain_  = 0.0;   // swing-load push gate (Tegotae plan 7.6); 0 = byte-identical
+    double stroke_swingload_floor_ = 0.0;
+    // 1 = the level gate scales the STEER differential too (the room, 2026-10-13: the avoid
+    // loop's turns put a steer of ~1 on a bearing error of 0.15 x gain 7, so one side's hip
+    // sweeps the full clipped range every stride -- the fall anatomy -- and a gate that spares
+    // the steer cannot catch it).  A turn is a push; an off-level body withholds both.
+    double stroke_level_steer_ = 0.0;
+    // SMOOTHED GATE (robot runs 2026-10-13).  On the robot the brain's raw hip command reversed
+    // ~30 times a stride against the sim's 13 under the same config; the gate multiplies the
+    // stroke by the fused tilt every tick, and that signal is noisy on hardware.  alpha > 0:
+    // the gate reads an EMA of |tilt| (alpha per tick) instead of the raw magnitude.  0 = raw.
+    double stroke_level_smooth_ = 0.0;
+    // STALL GATE on the push (2026-10-18).  The robot died pushing on something it could not
+    // back out of: the stuck sense had fired two seconds earlier and nothing acted on it (the
+    // escape by backing is deferred).  stuck_topic = StuckSense's output ([score, ...]);
+    // the propulsion term is scaled by 1 - stuck_gate_gain * score, so a stalled body stops
+    // driving into what it is stalled on.  Costs nothing when wrong: a stalled body that
+    // stops pushing is merely still.  Empty topic / gain 0 = byte-identical.
+    std::string stuck_topic_;
+    double stuck_gate_gain_ = 0.0;
+    // 0 = the sense's combined score (the stall channel is stride noise on carpet: REGRESSION
+    // 2026-10-18); 1 = the RANGE channel alone (values[4]: "I command forward and the wall does
+    // not get closer"), through an EMA of stuck_gate_tau ticks.
+    double stuck_gate_src_ = 0.0, stuck_gate_tau_ = 0.0;
+    float  stuck_gate_in_ = 0.0f;
+    float  stuck_score_ = 0.0f;
+    bool   stuck_seen_ = false;
+    void handle_stuck(MessagePtr payload);
+    // CURRENT GATE on the push (2026-10-18, after the stall gate on the stuck sense failed:
+    // the sense's stall channel is noise on carpet and fired 48 % of a walking run).  The
+    // signal that actually kills the robot is the servo current: the HAT's rail browns out
+    // and its MCU resets above ~2.4 A, and a stalled servo draws ~1 A each.  current_topic =
+    // the servo-branch current (A, sense.servo_current on both sides); the propulsion term is
+    // scaled by 1 - clamp((I_ema - lo) / (hi - lo), 0, 1): the push fades from lo and is
+    // gone at hi (the reset line).  The effort variable, read where the regulation hides it.
+    std::string current_topic_;
+    double current_gate_lo_ = 0.0, current_gate_hi_ = 0.0;   // amps; hi <= lo = off
+    float  current_a_ = 0.0f, current_ema_ = 0.0f;
+    bool   current_seen_ = false;
+    void handle_current(MessagePtr payload);
+    float  tilt_mag_ema_ = 0.0f;
+    // LEVEL GATE REFERENCED TO THE RUNNING ATTITUDE (2026-10-13, the operator's ramp).  With
+    // the gate on absolute tilt a side slope is a permanent error and the push is withheld for
+    // good.  tau > 0: the gate reads |tilt - EMA(tilt)| with alpha = 1/tau, so a slope becomes
+    // the new normal within tau ticks and only transients withhold the push.  0 = absolute
+    // (byte-identical).
+    double stroke_level_ref_tau_ = 0.0;
+    float  tilt_p_ref_ = 0.0f, tilt_r_ref_ = 0.0f;
+    // PER-LEG REST-LENGTH INTEGRATOR on planted legs (the operator's rule, 2026-10-13: "all
+    // planted legs will be responsible for maintaining the altitude of the chassis corner where
+    // they connect").  The corner error e (front/left projection of pitch and roll, absolute
+    // gravity) integrates SLOWLY into that leg's own offset on hip2 and knee (both +: raise the
+    // corner), bounded by level_int_max, planted legs only, frozen while not upright, zeroed on a
+    // reset.  Uphill legs shorten, downhill legs lengthen, a leg that sits low presses more; the
+    // shared rest pose becomes a per-leg one the terrain and the body write.  Quasi-static by
+    // construction (the proportional corner reflex was NULL on the dynamic tip).  0 = off.
+    double level_int_gain_ = 0.0;
+    double level_int_max_  = 0.3;
+    std::vector<float> level_off_;      // per-leg offset, command units
+    // STRIDE-CENTRE HOMEOSTAT (2026-10-13).  The load rule slows a leg most at its lift-off
+    // point, so every stroke dwells at its back and all four hips trail neutral by the same
+    // 0.04-0.09 rad (measured; not learned: identical with the controller off).  That moves the
+    // body back over its feet, loads the rear hips, and they sag.  Per leg: a slow EMA of the
+    // achieved hip1 (the leg's state index 0), integrated into an offset on the hip command
+    // that drives the time-average to neutral.  The heading hold's learned trim, per leg.
+    double stride_center_gain_ = 0.0;   // per tick on the EMA; 0 = off
+    double stride_center_tau_  = 200.0; // EMA ticks (longer than a stride)
+    double stride_center_max_  = 0.3;
+    std::vector<float> sc_ema_, sc_off_;
+    // SAG-RELATIVE LIFT (2026-10-13).  The swing lift bottoms at the same absolute femur
+    // angle on every leg, so a leg whose femur sags under load in stance (command minus
+    // achieved: rear 0.15 rad, front 0.09) lifts less and its foot scrubs instead of rising.
+    // Per leg: a slow EMA of the hip2 sag while planted; in swing the femur is lifted by gain
+    // times that sag on top of the phase-shaped lift.  SIM FORM: it reads the achieved joint,
+    // which the robot's hobby servos do not report; the robot form must come from the foot
+    // sensor.  0 = off.
+    double lift_relative_gain_ = 0.0;
+    double lift_relative_tau_  = 200.0;
+    std::vector<float> sag_ema_;
+    // 1 = the integrated offset is APPLIED only while the leg is planted (the corner altitude
+    // is a stance property; a swing leg lifts from the shared rest).  Measured 2026-10-13: with
+    // the offset applied in swing too, the right rear's +0.13 offset cancelled its swing lift
+    // (femur excursion -0.08 -> -0.01) and the foot never cleared.  0 = applied always.
+    double level_int_planted_only_ = 0.0;
+    // 1 = the integrated offsets are held ZERO-MEAN across the legs: the integrator can tilt the body, never raise or
+    // lower it.  Measured on the robot 2026-10-26 (five press runs): in a trot the swinging diagonal's corners sag, so
+    // every PLANTED leg reads itself as the high corner (mean corner error -0.035 rad while planted), and all four
+    // offsets ran to -0.30 while the learned stance press ran to +0.30 -- two integrators cancelling, the belly flat
+    // at ~50 mm whatever its target.  Height belongs to the press; attitude to this.  0 = off, byte-identical.
+    double level_int_zero_mean_ = 0.0;
+    // KINEMATIC ROUTE (2026-10-27).  The kinematics-aware press (press_kin) pushes along each leg's lift direction; two
+    // other terms that lengthen a stance leg did not: the stance reach (knee += e, hip2 += e * reach_hip2) and the corner
+    // integrator (hip2 and knee += off).  On a leg folded under the body more knee fold RAISES the foot, the foot feels
+    // less load / the corner sits lower, and both terms add more — the robot's rear leg tucked under with its knee pinned
+    // at the self-collision cap.  1 = both go through press_lift_dir, as the press does.  0 = off, byte-identical.
+    double kin_route_ = 0.0;
+    // THE COMMANDED-FK CORNER SENSOR (2026-10-13).  Under honest inputs the joints are the
+    // servo model, so sag is invisible; the corner altitude IS observable from the commanded
+    // forward kinematics rotated by the IMU (feet_topic = reality.proprio.feet_y_gravity_cmd_imu
+    // with the body's CMD_FK_SOURCE=1: each foot's height under gravity relative to the chassis,
+    // from the command and the attitude, both of which the robot has).  Depth d_i = -foot_y.
+    //   level_int_src 1: the integrator's corner error is e_i = mean_planted(d) - d_i (metres):
+    //     a planted foot shallower than the others sits under a LOW corner -> lengthen.
+    //   swing_clear_*: a swing leg's commanded clearance c_i = mean_planted(d) - d_i, read near
+    //     mid-swing (sin phi > 0.7), scales that leg's phase lift toward swing_clear_m:
+    //     scale_i += gain * (target - c_i), in [1, swing_clear_max].  A foot that would not
+    //     clear by the command lifts further next time.  0 = off, byte-identical.
+    double level_int_src_   = 0.0;
+    double swing_clear_m_    = 0.0;    // target clearance (m); 0 = off
+    double swing_clear_gain_ = 0.0;
+    double swing_clear_max_  = 3.0;
+    std::vector<float> lift_scale_, corner_err_, clear_ema_;
+    float planted_depth_mean() const {   // mean commanded depth of the planted feet, this tick
+        float s = 0.0f; int n = 0;
+        for (int i = 0; i < n_legs_ && i < int(foot_y_.size()) && i < int(in_swing_.size()); ++i)
+            if (!in_swing_[i]) { s += -foot_y_[size_t(i)]; ++n; }
+        return n ? s / float(n) : 0.0f;
+    }
+    double stroke_level_ema_ = 1.0;     // report-only: mean gate
+    double swingload_ema_ = 1.0;        // report-only: mean swing-load gate
+    bool   tilt_seen_  = false;
+    int64_t level_ticks_ = 0; double level_acc_ = 0.0;
+    std::vector<float>   ext_cos_, ext_sin_, ext_swing_, ext_load_;
+    std::vector<uint8_t> ext_seen_;
+    int64_t ext_stroke_ticks_ = 0, ext_swing_ticks_ = 0; double ext_lift_acc_ = 0.0; int64_t ext_lift_n_ = 0;
+    void handle_leg_phase(int leg, MessagePtr payload);
+    bool ext_all_seen() const {
+        if (int(ext_seen_.size()) != n_legs_) return false;
+        for (auto s : ext_seen_) if (!s) return false;
+        return true;
+    }
     void handle_contact(MessagePtr payload);
     // 2026-07-26 — let `contact_topic` be subscribed WITHOUT letting it drive in_swing_.
     // Wiring true contact as the swing gate is separately REFUTED (net_z 3.76→2.37: the
@@ -528,6 +807,7 @@ private:
     std::string          upright_topic_;   // reality.proprio.upright (basis.y.y)
     bool                 have_upright_ = false;
     void handle_upright(MessagePtr payload);
+    void handle_belly(MessagePtr payload);
     void update_cruse_state();
 
     // ------------------------------------------------------------------

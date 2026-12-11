@@ -91,6 +91,7 @@ public:
     }
 
     uint64_t current_tick() const override { return current_tick_; }
+    void     set_current_tick(uint64_t t) override { current_tick_ = t; }
 
     static double cpu_us() { return thread_cpu_us(); }
     void print_profile() const {

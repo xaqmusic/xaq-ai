@@ -1,0 +1,5 @@
+# The laptop side of the live harness (crawl tap / mission / exp / zone), installed in the repo's .venv.
+# The robot side (exp_session.py, spec.py) uses the Pi's system python3 and needs none of these.
+pyzmq>=25
+numpy>=1.23
+opencv-python-headless>=4.8   # the overhead zone camera (crawl/zone.py); 5.1.0 installed 2026-11-24

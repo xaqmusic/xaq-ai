@@ -98,6 +98,8 @@ void OgmaBrain::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_master_seed",  "seed"),                  &OgmaBrain::set_master_seed);
     ClassDB::bind_method(D_METHOD("tick",             "delta"),                 &OgmaBrain::tick);
     ClassDB::bind_method(D_METHOD("publish_proprio",  "values", "sensor"),      &OgmaBrain::publish_proprio);
+    ClassDB::bind_method(D_METHOD("publish_token",    "values", "topic", "sensor"), &OgmaBrain::publish_token);
+    ClassDB::bind_method(D_METHOD("publish_image",    "pixels", "height", "width", "channels", "topic"), &OgmaBrain::publish_image);
     ClassDB::bind_method(D_METHOD("publish_event",    "name",   "intensity"),   &OgmaBrain::publish_event);
     ClassDB::bind_method(D_METHOD("publish_video",    "pixels", "height", "width", "channels", "modality"),
                                                                                  &OgmaBrain::publish_video);
@@ -209,6 +211,8 @@ bool OgmaBrain::setup(String const& config_path) {
         // with a live UI's 7400/7401 — otherwise the UI's bind fails (best-effort) and the
         // inspector gets "connection refused" while a headless run holds the ports.
         uint16_t control_port = 7400;
+        if (const char* e = std::getenv("OGMA_SHADOW_AT"))    shadow_at_    = std::atoll(e);
+        if (const char* e = std::getenv("OGMA_SHADOW_EVERY")) shadow_every_ = std::max<int64_t>(1, std::atoll(e));
         if (const char* env = std::getenv("OGMA_INSPECTOR_PORT")) {
             int p = std::atoi(env);
             if (p > 1024 && p < 65534) control_port = uint16_t(p);
@@ -356,6 +360,18 @@ void OgmaBrain::tick(double /*delta*/) {
     // UI-dev W2 — fan out diag streams for any active inspector subscriptions.
     if (diag_publisher_ && diag_publisher_->running())
         diag_publisher_->publish_tick(tick_id_, *instance_);
+    if (shadow_) {
+        try { shadow_->tick(); } catch (std::exception const& e) {
+            UtilityFunctions::print(String(nlohmann::json{{"shadow_error", e.what()}}.dump().c_str()));
+            shadow_.reset();
+        }
+        if (shadow_ && ++shadow_n_ % shadow_every_ == 0) shadow_check();
+    } else if (shadow_at_ >= 0 && int64_t(instance_->tick_count()) >= shadow_at_ && shadow_n_ == 0) {
+        shadow_ = instance_->clone(/*through_text=*/true);
+        // No second snapshot_state() here: CPGOscillator's snapshot advances its competence ratchet (an observer
+        // effect), so an extra call on the source alone would split the two brains by itself.
+        UtilityFunctions::print(String(nlohmann::json{{"shadow_begin", {{"tick", instance_->tick_count()}}}}.dump().c_str()));
+    }
     auto* bus = instance_->bus();
 
     // Modules that ran inside instance_->tick() above stamped their published
@@ -475,7 +491,37 @@ void OgmaBrain::publish_proprio(PackedFloat64Array const& values, String const& 
     p->sensor      = std::string(sensor.utf8().get_data());
     p->values.resize(values.size());
     for (int i = 0; i < values.size(); ++i) p->values[i] = float(values[i]);
-    instance_->bus()->publish("reality.proprio." + std::string(sensor.utf8().get_data()), p);
+    pub("reality.proprio." + std::string(sensor.utf8().get_data()), p);
+}
+
+void OgmaBrain::publish_token(PackedFloat64Array const& values, String const& topic, String const& sensor) {
+    if (!initialized_) return;
+    auto p = std::make_shared<ogma::ProprioToken>();
+    p->tick_id     = tick_id_;
+    p->producer_id = "host";
+    p->sensor      = std::string(sensor.utf8().get_data());
+    p->values.resize(values.size());
+    for (int i = 0; i < values.size(); ++i) p->values[i] = float(values[i]);
+    pub(std::string(topic.utf8().get_data()), p);
+}
+
+void OgmaBrain::publish_image(PackedByteArray const& pixels, int height, int width, int channels, String const& topic) {
+    if (!initialized_) return;
+    int64_t expected = int64_t(height) * width * channels;
+    if (pixels.size() != expected) {
+        UtilityFunctions::push_error("OgmaBrain::publish_image: pixel count ", pixels.size(),
+                                     " != H*W*C ", expected, " (", height, "x", width, "x", channels, ")");
+        return;
+    }
+    auto f = std::make_shared<ogma::RawImageFrame>();
+    f->tick_id     = tick_id_;
+    f->producer_id = "host";
+    f->height      = height;
+    f->width       = width;
+    f->channels    = channels;
+    f->pixels.resize(size_t(expected));
+    std::memcpy(f->pixels.data(), pixels.ptr(), size_t(expected));
+    pub(std::string(topic.utf8().get_data()), f);
 }
 
 void OgmaBrain::publish_event(String const& name, double intensity) {
@@ -485,7 +531,7 @@ void OgmaBrain::publish_event(String const& name, double intensity) {
     e->producer_id = "host";  // see publish_proprio for the routing-gate rationale
     e->name        = std::string(name.utf8().get_data());
     e->intensity   = float(intensity);
-    instance_->bus()->publish("events." + std::string(name.utf8().get_data()), e);
+    pub("events." + std::string(name.utf8().get_data()), e);
 }
 
 void OgmaBrain::publish_video(PackedByteArray const& pixels,
@@ -511,7 +557,7 @@ void OgmaBrain::publish_video(PackedByteArray const& pixels,
     // RealityToken output topic).  Sharing the same topic name would cause
     // EPM self-feedback (the EPM's own RealityToken publish would re-fire
     // its handle_input, fail the cast, and null out pending_image_).
-    instance_->bus()->publish("host.video." + std::string(modality.utf8().get_data()), f);
+    pub("host.video." + std::string(modality.utf8().get_data()), f);
 }
 
 // ---------------------------------------------------------------------------
@@ -648,6 +694,8 @@ Dictionary OgmaBrain::get_module_metrics() const {
                     d["tle"]          = double(rt->tle);
                     d["is_novel"]     = rt->is_novel;
                     d["winner_id"]    = rt->winner_id;
+                    d["quant_error"]  = double(rt->quant_error);       // the dual TLE's two parts (learning-rate reads, 2026-11-15)
+                    d["transition_surp"] = double(rt->transition_surp);
                     d["mitosis_count"]= rt->mitosis_count;
                     // v5.4.L Phase 2a — emit the EPM's latest published
                     // latent as a flattened double array.  Enables
@@ -830,6 +878,33 @@ Dictionary OgmaBrain::get_module_metrics() const {
             }
         }
         // --- HeadingController (learned heading-following locomotor) ---
+        // S3 of the MicroDuck port: the small loop modules expose their diag_snapshot scalars
+        // as-is, so the body's JSONL can carry prox slots, the avoid bearing and the intent
+        // without a per-type block each (the keys are the modules' own diag names).
+        else if (type == "ProxMemory" || type == "TofAvoidLoop" || type == "BearingToIntent" ||
+                 type == "StuckSense" || type == "StuckEscape" || type == "LoadPhaseGait" ||
+                 type == "TouchMemory" || type == "EncounterFeatures" || type == "Tof8Range" || type == "TerrainMemory" || type == "FootholdShaper" || type == "SupportModel" || type == "PoseSequencer" ||
+                 type == "BeliefFilter" || type == "StanceFeatures" || type == "StepSensitivity" ||   // the stance belief (learned stepper Phase 3, 2026-11-15)
+                 type == "WalkerCompetence" || type == "WalkerSelect" || type == "WalkerOutage" ||   // the walker selection in shadow (learned stepper 9.6, 2026-11-19)
+                 type == "AheadFeatures" || type == "AheadField") {   // the ground ahead (learned stepper 9.7, 2026-11-20)
+            const nlohmann::json dj = m->diag_snapshot();   // a named object: items() of a temporary dangles
+            for (auto const& [k, v] : dj.items()) {
+                if (v.is_boolean())     d[String(k.c_str())] = v.get<bool>();
+                else if (v.is_number()) d[String(k.c_str())] = v.get<double>();
+                else if (v.is_array()) {                      // a per-leg vector (LoadPhaseGait's phases) ...
+                    Array arr;
+                    for (auto const& e : v) {
+                        if (e.is_number()) arr.push_back(e.get<double>());
+                        else if (e.is_array()) {              // ... or rows (TouchMemory's voxels, 2026-11-01)
+                            Array row;
+                            for (auto const& x : e) if (x.is_number()) row.push_back(x.get<double>());
+                            arr.push_back(row);
+                        }
+                    }
+                    d[String(k.c_str())] = arr;
+                }
+            }
+        }
         else if (type == "HeadingController") {
             if (auto const* hc = dynamic_cast<const ogma::HeadingController*>(m)) {
                 d["bearing"]      = double(hc->last_bearing());   // egocentric, 0=facing
@@ -1800,6 +1875,65 @@ Array OgmaBrain::get_sensor_registry() const {
 // Snapshot / restore (Phase 6.5.4)
 // ---------------------------------------------------------------------------
 
+namespace {
+// The first leaf at which two JSON values differ, as a path; "" when equal.
+std::string first_diff(nlohmann::json const& a, nlohmann::json const& b, std::string const& at, nlohmann::json& va, nlohmann::json& vb) {
+    if (a.type() != b.type()) { va = a; vb = b; return at.empty() ? "/" : at; }
+    if (a.is_object()) {
+        for (auto it = a.begin(); it != a.end(); ++it) {
+            auto jt = b.find(it.key());
+            if (jt == b.end()) { va = it.value(); vb = nullptr; return at + "/" + it.key(); }
+            std::string d = first_diff(it.value(), *jt, at + "/" + it.key(), va, vb);
+            if (!d.empty()) return d;
+        }
+        for (auto jt = b.begin(); jt != b.end(); ++jt)
+            if (!a.contains(jt.key())) { va = nullptr; vb = jt.value(); return at + "/" + jt.key(); }
+        return "";
+    }
+    if (a.is_array()) {
+        if (a.size() != b.size()) { va = a.size(); vb = b.size(); return at + "/#size"; }
+        for (size_t i = 0; i < a.size(); ++i) {
+            std::string d = first_diff(a[i], b[i], at + "/" + std::to_string(i), va, vb);
+            if (!d.empty()) return d;
+        }
+        return "";
+    }
+    if (a != b) { va = a; vb = b; return at.empty() ? "/" : at; }
+    return "";
+}
+}  // namespace
+
+void OgmaBrain::pub(std::string const& topic, std::shared_ptr<const ogma::Message> m) {
+    instance_->bus()->publish(topic, m);
+    if (shadow_) shadow_->bus()->publish(topic, m);
+}
+
+void OgmaBrain::shadow_check() {
+    nlohmann::json diff_state = nlohmann::json::array(), diff_diag = nlohmann::json::array(), first = nlohmann::json::object();
+    size_t n = 0;
+    for (auto* m : instance_->modules()) {
+        auto* c = shadow_->module(std::string(m->id()));
+        if (!c) { diff_state.push_back(std::string(m->id()) + " (missing)"); continue; }
+        ++n;
+        for (int which = 0; which < 2; ++which) {
+            nlohmann::json a = which ? m->diag_snapshot() : m->snapshot_state();
+            nlohmann::json b = which ? c->diag_snapshot() : c->snapshot_state();
+            nlohmann::json va, vb;
+            std::string d = first_diff(a, b, "", va, vb);
+            if (d.empty()) continue;
+            (which ? diff_diag : diff_state).push_back(std::string(m->id()));
+            std::string sa = va.dump(), sb = vb.dump();
+            if (sa.size() > 120) sa = sa.substr(0, 120) + "...";
+            if (sb.size() > 120) sb = sb.substr(0, 120) + "...";
+            first[std::string(m->id()) + (which ? ".diag" : ".state")] =
+                {{"type", std::string(m->type_name())}, {"path", d}, {"src", sa}, {"clone", sb}};
+        }
+    }
+    UtilityFunctions::print(String(nlohmann::json{{"shadow_check", {
+        {"tick", instance_->tick_count()}, {"since", shadow_n_}, {"modules", n}, {"patched", shadow_patched_},
+        {"diff_state", diff_state}, {"diff_diag", diff_diag}, {"paths", first}}}}.dump().c_str()));
+}
+
 String OgmaBrain::snapshot_state() {
     if (!instance_) return String();
     nlohmann::json snap = instance_->snapshot_state();
@@ -2093,6 +2227,7 @@ Dictionary OgmaBrain::apply_patch(Dictionary const& patch) {
             std::lock_guard<std::recursive_mutex> lk(instance_mtx_);
             if (live_graph_) batch_id = live_graph_->apply(std::move(batch)).value("batch_id", int64_t(0));
             else             batch_id = int64_t(instance_->enqueue_hot_patch(std::move(batch)));
+            if (shadow_) shadow_patched_ = true;
         }
         result["success"]  = true;
         result["batch_id"] = batch_id;

@@ -407,6 +407,28 @@ func _process(_delta: float) -> void:
 		swap_pip, swap_total,
 		escape_pip, escape_total,
 	])
+	# THE SEQUENCER (2026-11-08): its phase and leg, the blend, the steps, the landings and their error, and the support
+	# model's margin, so the fundamentals can be checked by eye against the toe-target markers in the view.
+	if brain != null and brain.has_method("get_module_metrics") and brain.has_method("is_brain_ready") and brain.is_brain_ready():
+		var mm3: Dictionary = brain.get_module_metrics()
+		if mm3.has("pose_sequencer"):
+			var ps: Dictionary = mm3["pose_sequencer"]
+			var leg_names: Array = ["FL", "FR", "RL", "RR"]
+			var lg: int = _as_int(ps.get("leg", -1))
+			var st: Array = ps.get("steps", [])
+			var sm_str: String = ""
+			if mm3.has("support_model"):
+				var smd: Dictionary = mm3["support_model"]
+				sm_str = "   margin=%+.3f n=%d" % [_as_float(smd.get("margin", 0.0)), _as_int(smd.get("n_support", 0))]
+			var wg_v: Variant = body.get("handover_walker_gain") if body != null else null   # the walker's amplitude gain: it winds under the stepper unless homeo_pose_hold is on
+			if wg_v != null and _as_float(wg_v) >= 0.0:
+				sm_str += "   walker_gain=%.2f" % _as_float(wg_v)
+			if _as_float(ps.get("crouch", 0.0)) > 0.0005:   # the crouch lever acting (crouch_max_m > 0): how far the body has come down, mm
+				sm_str += "   crouch=%.0fmm" % (1000.0 * _as_float(ps.get("crouch", 0.0)))
+			lines.append("seq:        %s %s   engage=%.2f   steps=%s   land=%d miss=%d err=%.3f   blocked=%d passed=%d obstacle=%d resets=%d yaw_err=%+.2f%s" % [
+				String(ps.get("phase", "idle")), (leg_names[lg] if lg >= 0 and lg < 4 else "-"), _as_float(ps.get("engage", 0.0)),
+				str(st), _as_int(ps.get("landings", 0)), _as_int(ps.get("missed", 0)), _as_float(ps.get("land_err", 0.0)),
+				_as_int(ps.get("shift_blocked", 0)), _as_int(ps.get("turns_passed", 0)), _as_int(ps.get("obstacle_hits", 0)), _as_int(ps.get("resets_seen", 0)), _as_float(ps.get("yaw_err", 0.0)), sm_str])
 
 	# Curriculum stage + last-advance indicator.  Currently CurriculumManager
 	# is an autoload; emit even when no curriculum loaded so column shape is
@@ -465,7 +487,7 @@ func _process(_delta: float) -> void:
 	if gym_v != null:
 		var gm: String = str(gym_v)
 		if gm == "" or gm == "donut": gm = "arena"
-		gym_hint = "   [1/2] gym: %s" % gm
+		gym_hint = "   [1/2/5/6] gym: %s" % gm
 	# 2026-07-23 — [P] walking-path trail (red X every metre travelled, both gyms).
 	var trail_v: Variant = body.get("_walking_trail")
 	var path_hint: String = ""
@@ -479,6 +501,14 @@ func _process(_delta: float) -> void:
 	# 2026-07-26 — EVERY bound hotkey is listed, split across two lines: run/mode controls
 	# then view toggles.  Keys that carry live state show it, so the hint doubles as a
 	# status readout.  If a binding is added to picrawler_body._handle_key, add it here too.
+	# 2026-11-18 -- [L] who owns the legs, and the alternating timer's countdown when it runs.
+	var legs_hint: String = ""
+	var he_v: Variant = body.get("handover_engage")
+	if he_v != null and _as_float(he_v) >= 0.0:
+		legs_hint = "   [L] legs: %s" % ("STEPPER" if _as_float(he_v) > 0.5 else "WALKER")
+		var hev: float = _as_float(body.get("handover_every_s"))
+		if hev > 0.0:
+			legs_hint += " (every %.0f s, next in %.0f s)" % [hev, maxf(0.0, float(_as_int(body.get("_handover_next_tick")) - _as_int(body.get("tick_counter"))) / 50.0)]
 	var mpanel_hint: String = ""
 	var mpanel: Node = get_tree().get_root().find_child("MotorEpmPanel", true, false)
 	if mpanel != null and mpanel is Control:
@@ -542,7 +572,7 @@ func _process(_delta: float) -> void:
 	var imu_hint: String = ""
 	if _imu_scope != null:
 		imu_hint = "   [I] imu: %s" % ("ON" if _imu_scope.visible else "hidden")
-	# Remaining body toggles that were never surfaced: place-mode, ray overlay, vision panel.
+	# Remaining body toggles: place-mode, the clouds and the field, the vision panel.
 	var place_v: Variant = body.get("_place_mode")
 	var place_hint: String = ""
 	if place_v != null:
@@ -555,10 +585,26 @@ func _process(_delta: float) -> void:
 			var pt_v: Variant = body.get("_place_target")
 			if pt_v is Vector3:
 				place_hint += "  target(%.2f, %.2f, %.2f)" % [pt_v.x, pt_v.y, pt_v.z]
-	var rays_v: Variant = body.get("_ray_overlay_on")
-	var rays_hint: String = ""
-	if rays_v != null:
-		rays_hint = "   [V] rays: %s" % ("ON" if _as_bool(rays_v) else "off")
+	# 2026-11-07 — the clouds of touches and the forward 8x8 field: [X] hides every cloud (purple touches, lavender
+	# brain touches, green/yellow field), [Y] turns the field on and then its rays on/off, [7/8] pitch it, [9/0] move
+	# its mount; the mount reads back so the values can be copied into a config's body_env.
+	var clouds_v: Variant = body.get("_touch_show")
+	var clouds_hint: String = ""
+	if clouds_v != null:
+		clouds_hint = "   [X] clouds: %s" % ("ON" if _as_bool(clouds_v) else "hidden")
+	var tof8_v: Variant = body.get("tof8_model")
+	var tof8_hint: String = ""
+	if tof8_v != null:
+		if not _as_bool(tof8_v):
+			tof8_hint = "   [Y] tof8: off"
+		else:
+			var rays_on: bool = _as_bool(body.get("_tof8_show"))
+			var mount_s: String = ""
+			var tof8_obj: Variant = body.get("_tof8")
+			if tof8_obj != null:
+				mount_s = "  [7/8] pitch %.0f°  [9/0] mount %.0f mm" % [float(tof8_obj.pitch_deg), float(tof8_obj.height_above_bottom_m) * 1000.0]
+			var rays_s: String = "ON" if rays_on else "hidden"
+			tof8_hint = "   [Y] tof8 rays: %s%s" % [rays_s, mount_s]
 	var vis_v: Variant = body.get("_vision_panel_on")
 	var vis_hint: String = ""
 	if vis_v != null:
@@ -583,10 +629,10 @@ func _process(_delta: float) -> void:
 	var seed_hint: String = "   seed: %s" % (str(_as_int(seed_v)) if seed_v != null and _as_int(seed_v) >= 0 else "cfg")
 	var hint_run: String = "%s%s%s%s%s   [3] hump%s%s%s%s" % [
 		space_hint, ragdoll_hint, calib_hint, mtest_hint, gym_hint, place_hint, trim_hint,
-		jb_hint + ts_hint, seed_hint]
-	var hint_view: String = "%s%s%s%s%s%s%s%s%s%s   [,/.] time  [/] 1x   [`] graph   [F1/F2] clip   [F5] save   [F9] load   [ESC] quit" % [
+		jb_hint + ts_hint, seed_hint + legs_hint]
+	var hint_view: String = "%s%s%s%s%s%s%s%s%s%s%s   [,/.] time  [/] 1x   [`] graph   [F1/F2] clip   [F5] save   [F9] load   [ESC] quit" % [
 		panels_hint, mpanel_hint, abl_hint, cc_hint, imu_hint, hud_hint, path_hint, plan_hint,
-		rays_hint, vis_hint]
+		clouds_hint, tof8_hint, vis_hint]
 	var hint_line: String = hint_run + "\n" + hint_view
 	if hud_is_hidden:
 		# Hidden mode: render ONLY the hint line so the user keeps the

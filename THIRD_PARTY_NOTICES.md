@@ -31,6 +31,14 @@ Vendored header:
 |---|---|---|
 | `sha256.h` | Public domain | `cpp_core/third_party/sha256.h` — minimal single-header SHA-256 (FIPS 180-4); self-attests public domain in its own header comment |
 
+## PiCrawler host (`pi_host/`)
+
+Fetched at build time via CMake `FetchContent`:
+
+| Component | Version | License | Source |
+|---|---|---|---|
+| ST VL53L5CX library (API source and the sensor firmware image, compiled into `ogma_tof8`) | 1.2.3, commit `e904f76` | BSD-3-Clause | https://github.com/stm32duino/VL53L5CX |
+
 ## Godot host (`godot_host/`)
 
 | Component | License | Source |

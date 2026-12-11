@@ -60,6 +60,12 @@ public:
     nlohmann::json diag_snapshot() const override;
 
 private:
+    // The derived "module" block snapshot_state and diag_snapshot share (split out 2026-11-28 so the
+    // diag stream does not serialise the "persist" block every call).
+    nlohmann::json module_json() const;
+public:
+
+private:
     static constexpr int   kMaxBins   = 16;
     static constexpr int   kNumProbes = 7;
     static constexpr std::array<int, kNumProbes> kProbes{1, 3, 5, 8, 13, 21, 34};

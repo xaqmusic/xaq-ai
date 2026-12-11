@@ -1,0 +1,21 @@
+{
+ "config": "the_picrawler_motor_epm_embed_corridor_v3base__ga__bodypose__m1auth__planpull__native_measured__tofboom__fsrleg__honest__nohomeo__room_senses__s3a_stuckinst__hip2p030__lpgn_r05_e0d0_ref300__robot_p1_presskin_lz_sgk_hk0_cs_pf_sl0__2w__fc20__lts__ths.json",
+ "walker": "stepper",
+ "duration_s": 120,
+ "scene": "the start mark: robot folded on the floor, square to block 2, the front toes ~9 cm from the sheet's marked ledge and ~16 cm from block 2's face (standing brings them a few cm closer); bench supply ~8.2 V with 3 x 2200 uF at the HAT input, the Pi on its own supply",
+ "abort": [
+  "cmd_frozen",
+  "at_limit",
+  "hat_reset",
+  "gap",
+  "zone_dead"
+ ],
+ "note": "the remembered path alone (2026-11-25): stepper_block_120s with lift_path 1 (the lift clears the remembered ground sampled every 3 cm along the whole swing, not only under the toe and at the landing); yank off. Simulator blk35: 12/12 past vs control 9/12. Control: mission_20261124_150444_run1125 e01-e03.",
+ "params": [
+  [
+   "pose_sequencer",
+   "lift_path",
+   1.0
+  ]
+ ]
+}

@@ -29,9 +29,13 @@
 #include "ogma/hw/Ina219.hpp"
 #include "ogma/hw/Vl53l0x.hpp"
 #include "ogma/hw/TofRecovery.hpp"
+#include "ogma/hw/TofPair.hpp"
+#include "ogma/hw/Vl53l5cx.hpp"
 #include "ogma/hw/RailGuard.hpp"
 #include "ogma/body/StrideOdometry.hpp"   // ground_clearance_boom
 #include "ogma/hw/Icm20948.hpp"
+#include "ogma/hw/PowerWatch.hpp"
+#include "ogma/hw/HttpGet.hpp"
 #include "ogma/hw/SensorCalib.hpp"
 
 #include <nlohmann/json.hpp>
@@ -39,6 +43,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <deque>
 #include <memory>
 #include <chrono>
 #include <csignal>
@@ -53,6 +59,7 @@
 #include <vector>
 #include <string>
 #include <thread>
+#include <unistd.h>
 
 using json = nlohmann::json;
 using namespace ogma::hw;
@@ -131,6 +138,14 @@ bool   g_tof_override = false;
 // belly's 0-56 mm range clears the part's unreliable short end, and only a tape measure
 // knows by how much.  0 = flush, which is the pre-bench default and not a fitted value.
 double g_tof_offset_mm = 0.0;
+// The belly part's XSHUT line (TofPair.hpp): HAT D0 = GPIO17.  -1 = not wired, and the
+// daemon then never touches a GPIO or the 8x8's address.
+int    g_tof_xshut_gpio = 17;
+// The 8x8 (Vl53l5cx.hpp): frames per second read by tof8_thread, 0 = the part is never
+// spoken to after the address split.  Read in BENCH mode only: under a brain its bus
+// traffic would change the conditions of every run, and it is not an admitted channel.
+int    g_tof8_hz = 0;
+std::string g_i2c_dev = "/dev/i2c-1";
 // Boom geometry (BOM §9.1 "as built").  ⚠ sensor-above-belly is the SAME fitted number as
 // the mount offset -- expressing the offset from the belly plane is what removes the need
 // for a third constant the robot has never measured (see ground_clearance_boom).
@@ -176,6 +191,17 @@ ogma::hw::brain::RunMode g_start_mode = ogma::hw::brain::RunMode::Bench;
 // 0 = off, the default: byte-identical.  --servo-lag-alpha.  The sim's unloaded joint fits
 // 0.22-0.28 per tick; the brain's own servo forward model is 0.2.
 double g_lag_alpha = 0.0;
+// ---- THE STUCK-CURRENT POWER CUT (2026-12-05; ogma/hw/PowerWatch.hpp) -----------------------------------------
+// OFF unless --power-cut-url is given: with it empty there is no watchdog object, no frame key, no record line and no
+// change to any path below (power_move_until_ms stays 0, which every comparison against it passes).  With it set,
+// benchd watches for a jam it is holding (not running, no move, current over --power-stuck-a for --power-stuck-ms),
+// tries the stand pose, then the rescue pose, and then GETs the URL -- the smart plug on the bench supply's mains
+// (Shelly Gen2: http://<plug>/rpc/Switch.Set?id=0&on=false), which cuts the whole robot, this Pi included.
+// --power-cut-dry 1 runs the same sequence, moves included, and records the cut instead of calling the URL.
+std::string g_power_cut_url;
+PowerWatchConfig g_power_cfg;
+std::string g_power_stand_pose = "stand";
+bool g_power_cut_dry = false;
 constexpr int     CAL_STREAM_MAX       = 30;
 constexpr int64_t CAL_STREAM_WINDOW_MS = 1000;
 // ⚠ DO NOT fsync() THE RECORD FROM record().  It was tried 2026-09-08 and MEASURED: at a
@@ -257,6 +283,12 @@ struct State {
     double  vbat_dip_min      = 99.0;
     std::string rescue_name = "rescue";      // the pose that stands in for limp on this HAT
     int64_t rescue_until_ms = 0;              // while set, the tick keeps feeding the driver
+    // The power watchdog (null unless --power-cut-url): its own moves hold the bench deadman off, as a rescue does,
+    // until they have landed and settled -- else a stand in bench mode with no client is a rescue a second later.
+    std::unique_ptr<PowerWatch> power_watch;
+    int64_t power_move_until_ms = 0;
+    std::atomic<bool> power_cut_busy{false};
+    std::thread power_cut_thr;
     std::vector<std::pair<int,int>> pose_queue;  // (ch, us) still to start, in order
     int pose_stagger_left = 0;
     bool pose_move_active = false;
@@ -308,7 +340,6 @@ struct State {
     double   ext5v          = 0.0;       // the Pi's OWN measure of the rail the HAT feeds
     int64_t  ext5v_ms       = 0;
     int64_t throttled_next_ms = 0;   // deadlines, so the rate is OURS and not the client's
-    int64_t ext5v_next_ms     = 0;
     int64_t adc_fast_next_ms  = 0;   // fast ADC deadline; the rate is ours, not the client's
     // Whole-robot bus current (BOM 3).  Instrument only -- nothing here consumes it.
     // null when the part is absent, and benchd then behaves exactly as it did before.
@@ -342,6 +373,30 @@ struct State {
     // Belly clearance (BOM 2 #4).  Instrument only -- nothing in this daemon steers on
     // it.  null when the part is absent, and benchd then behaves exactly as before.
     std::unique_ptr<Vl53l0x> tof;
+    // ---- the 8x8 on the same bus (TofPair.hpp, 2026-12-05) ---------------------------
+    std::unique_ptr<GpioOut> tof_xshut;    // null: line not wired or not available
+    std::string tof_pair   = "off";        // outcome of the last split()
+    bool    tof8_present   = false;        // the 8x8 answered at its moved address
+    int     tof_pair_splits = 0;           // times the 8x8 had to be moved (1 = power-on)
+    int     tof8_lost      = 0;            // times its address went silent afterwards
+    int64_t tof8_check_ms  = 0;
+    // ---- the 8x8's frames (tof8_thread writes, frame() reads; tof8_m guards) ----------
+    std::mutex tof8_m;
+    Vl53l5cx::Frame tof8_frame{};
+    std::string tof8_state = "off";        // off | init | ranging | paused | fault
+    uint64_t tof8_seq      = 0;
+    int64_t tof8_frame_ms  = 0;
+    double  tof8_hz_meas   = 0.0;
+    double  tof8_read_ms   = 0.0;          // bus time of the last frame read
+    int     tof8_inits     = 0;
+    int     tof8_errors    = 0;
+    std::string tof8_last_error;
+    // The hand-off for an 8x8 that stopped answering: the thread raises the request and
+    // goes quiet; the tick thread runs the address split (it owns the belly part and the
+    // XSHUT line) and bumps the generation; the thread then re-initialises.
+    std::atomic<bool> tof8_thread_on{false};
+    std::atomic<bool> tof8_split_wanted{false};
+    std::atomic<int>  tof8_split_gen{0};
     bool    tof_ok        = false;
     uint16_t tof_raw_mm   = 0;        // as the chip reported it, before the offset
     double  tof_m         = 0.0;      // belly clearance, m -- raw minus the mount offset
@@ -397,6 +452,36 @@ struct State {
     json poses = json::object();                 // name -> {us:[12], saved_at}
     std::string poses_path;
     std::ofstream log;
+    // The record's own lock (2026-10-26).  record() is called with S.m held from many places, and once WITHOUT it — the
+    // telemetry thread's 10 Hz line — so the stream needs a lock of its own.  See the telemetry loop for why.
+    std::mutex log_m;
+    // ⚠ NO THREAD WAITS ON THE SD CARD (2026-10-26, second half).  Taking the telemetry write out of S.m was not enough:
+    // record() is still called with S.m held from a dozen places, and while any thread sat in log.flush() on a stalled
+    // card the next record() under S.m waited for log_m — so the servo tick waited too.  record() now only queues the
+    // line; log_thread writes it.  A stalled card delays the record, never the servos.
+    std::condition_variable log_cv;
+    std::deque<std::string> log_q;
+    bool log_stop = false;
+    long log_dropped = 0;                               // lines refused because the queue was full (the card is gone)
+    static constexpr size_t LOG_Q_MAX = 50000;
+    std::atomic<int64_t> log_busy_since{-1};            // mono ms the writer entered write+flush; -1 = idle
+    // ⚠ THE VIDEOCORE MAILBOX IS POLLED OFF THE LOCK (2026-10-26).  frame() ran `vcgencmd get_throttled` (10 Hz) and
+    // `vcgencmd pmic_read_adc` (1 Hz) through popen with S.m held; a mailbox call has wedged before (2026-09-25, under a
+    // second sampler), and the robot runs now share the VideoCore with the camera.  vc_thread polls; frame() reads
+    // the latest value.  The rail guard's detection bound is unchanged: the same 100 ms poll, now on its own thread.
+    std::mutex vc_m;
+    std::string vc_throttled = "0x0";
+    double  vc_ext5v = 0.0;
+    int64_t vc_ext5v_ms = 0, ext5v_seen_ms = 0;
+    std::atomic<int64_t> vc_busy_since{-1};             // mono ms the poller entered popen; -1 = idle
+    std::atomic<int> vc_busy_what{0};                   // 1 get_throttled, 2 pmic_read_adc
+    long vc_calls = 0, vc_slow = 0; double vc_max_ms = 0.0;   // under vc_m
+    // THE STALL WITNESS.  When the servo tick runs more than STALL_MS late (at wake or at the lock) it records how late,
+    // where the time went, and what the VideoCore poller and the log writer were doing at that moment.  If neither was
+    // busy and the lock was free, the whole process was descheduled — a different fault, and the record says which.
+    static constexpr double STALL_MS = 80.0;
+    long stalls = 0, ticks_dropped = 0; double stall_max_ms = 0.0;
+    std::thread log_thr;                                // started in the constructor, drained and joined in the destructor
 
     State(const std::string& dev, const std::string& body_, const std::string& map_path_, const std::string& poses_path_, const std::string& log_path)
         : bus(dev), hat(bus), driver(hat, ServoDriverConfig{40, int(TICK_HZ / 2), TICK_HZ}),
@@ -405,13 +490,37 @@ struct State {
         if (!poses.is_object()) poses = json::object();
         for (int c = 0; c < ServoDriver::N; ++c) driver.set_limits(c, {OPER_MIN_US, OPER_MAX_US});
         map = {{"version", 1}, {"body", body}, {"servos", json::array()}};
+        log_thr = std::thread([this]{ log_writer(); });
+    }
+    ~State() {
+        if (power_cut_thr.joinable()) power_cut_thr.join();
+        { std::lock_guard<std::mutex> lk(log_m); log_stop = true; }   // the writer drains the queue, then exits
+        log_cv.notify_one();
+        if (log_thr.joinable()) log_thr.join();
     }
 
     void record(const char* kind, const json& j) {
-        if (!log) return;
-        json line = {{"t_mono_ms", mono_ms()}, {"kind", kind}, {"data", j}};
-        log << line.dump() << '\n';
-        log.flush();
+        std::string line = json{{"t_mono_ms", mono_ms()}, {"kind", kind}, {"data", j}}.dump();
+        { std::lock_guard<std::mutex> lk(log_m);
+          if (log_q.size() >= LOG_Q_MAX) { ++log_dropped; return; }
+          log_q.push_back(std::move(line)); }
+        log_cv.notify_one();
+    }
+    // The writer: drains the queue in batches, writing with no lock held.  Runs until log_stop and the queue is empty.
+    void log_writer() {
+        std::deque<std::string> batch;
+        for (;;) {
+            { std::unique_lock<std::mutex> lk(log_m);
+              log_cv.wait(lk, [&]{ return log_stop || !log_q.empty(); });
+              if (log_q.empty() && log_stop) return;
+              batch.swap(log_q); }
+            if (!log) { batch.clear(); continue; }
+            log_busy_since = mono_ms();
+            for (const auto& l : batch) log << l << '\n';
+            log.flush();
+            log_busy_since = -1;
+            batch.clear();
+        }
     }
 
     // ---- envelope bookkeeping (callers hold m) ----
@@ -498,6 +607,74 @@ struct State {
     // between restarts and reinits is diagnostic: if a cheap restart keeps working, the
     // part is losing its ranging state; if only a full init does, it is losing config.
     TofRecoveryPolicy tof_policy{};
+
+    // Separate the two parts.  Returns true when the belly part went through a hardware
+    // reset and therefore needs init() before it can range.
+    bool tof_split() {
+        if (!tof_xshut) return false;
+        const auto r = TofPair::split(bus, [this](bool h) { tof_xshut->set(h); });
+        tof_pair = TofPair::name(r.outcome);
+        tof8_present = r.outcome == TofPair::Outcome::Split || r.outcome == TofPair::Outcome::AlreadySplit;
+        if (r.outcome == TofPair::Outcome::Split) ++tof_pair_splits;
+        record("tof_pair", {{"outcome", tof_pair}, {"detail", r.detail},
+                            {"belly_reset", r.belly_was_reset}, {"splits", tof_pair_splits}});
+        return r.belly_was_reset;
+    }
+
+    // An 8x8 that reset is back at 0x29 on top of the belly part, and the belly readings
+    // are then two chips answering at once -- a confound that looks like a reading.  One
+    // two-byte write every 2 s asks whether it is still where it was put.
+    void watch_tof8() {
+        if (tof8_thread_on && !brain_mode()) {
+            // In bench mode the thread speaks to the part all the time, so it is the
+            // liveness check, and a probe from here would move the part's read index under
+            // it.  Under a brain the thread is quiet and the probe below runs as before.
+            if (!tof8_split_wanted) return;
+            ++tof8_lost;
+            record("tof8_lost", {{"count", tof8_lost}, {"by", "tof8_thread"}});
+            const bool reset = tof_split();
+            if (reset && tof) {
+                try { tof->init(); tof->start_continuous(); ++tof_reinits; }
+                catch (const std::exception& e) { ++tof_errors; record("tof_recover_failed", {{"what", e.what()}, {"after", "tof8_lost"}}); }
+            }
+            tof8_split_wanted = false;
+            ++tof8_split_gen;
+            return;
+        }
+        if (!tof8_present) return;
+        const int64_t now = mono_ms();
+        if (now - tof8_check_ms < 2000) return;
+        tof8_check_ms = now;
+        bool there = true;
+        try { bus.write(TofPair::ADDR_8X8, {0x00, 0x00}); } catch (const std::exception&) { there = false; }
+        if (there) return;
+        ++tof8_lost;
+        record("tof8_lost", {{"count", tof8_lost}});
+        const bool belly_reset = tof_split();
+        if (belly_reset && tof) {
+            try { tof->init(); tof->start_continuous(); ++tof_reinits; }
+            catch (const std::exception& e) { ++tof_errors; record("tof_recover_failed", {{"what", e.what()}, {"after", "tof8_lost"}}); }
+        }
+    }
+
+    // The 8x8's latest frame.  mm is ST's distance per zone, row-major as the part
+    // reports it; ok[z] is the usable test (a target, status 5 or 9).  A zone that is not
+    // ok still carries a number, and that number means nothing.
+    json tof8_json(int64_t now) {
+        if (g_tof8_hz <= 0) return json(nullptr);
+        std::lock_guard<std::mutex> lk(tof8_m);
+        json j{{"state", tof8_state}, {"seq", tof8_seq}, {"hz", tof8_hz_meas}, {"read_ms", tof8_read_ms},
+               {"age_ms", tof8_frame_ms ? std::max<int64_t>(0, now - tof8_frame_ms) : -1},
+               {"inits", tof8_inits}, {"errors", tof8_errors}, {"last_error", tof8_last_error}};
+        if (tof8_seq > 0) {
+            json mm = json::array(), st = json::array(), ok = json::array();
+            for (int z = 0; z < Vl53l5cx::ZONES; ++z) {
+                mm.push_back(tof8_frame.distance_mm[z]); st.push_back(tof8_frame.status[z]); ok.push_back(tof8_frame.valid[z] ? 1 : 0);
+            }
+            j["mm"] = std::move(mm); j["status"] = std::move(st); j["ok"] = std::move(ok);
+        }
+        return j;
+    }
 
     void tof_recover(int64_t age_ms, bool full) {
         const int64_t t0 = mono_ms();
@@ -826,15 +1003,24 @@ struct State {
     void limp_all(const char* why) { rescue(why); }
     // Record the pulses last written to the HAT (caller holds m).  Atomic (write + rename),
     // and only on change, so the 10 Hz telemetry thread costs a tmpfs write at most.
-    void save_known_pulses() {
+    // The pulses to persist, read under S.m; write_known_pulses() then does the file I/O WITHOUT it (see the telemetry
+    // loop).  Returns null when nothing changed since the last write.
+    json known_pulses_snapshot() const {
         json us = json::array();
         for (int c = 0; c < ServoDriver::N; ++c) us.push_back(driver.last_sent_us(c));
-        if (us == last_saved_pulses) return;
+        if (us == last_saved_pulses) return json();
+        return us;
+    }
+    // Called by the telemetry thread only, without S.m.  last_saved_pulses is that thread's own (save_known_pulses,
+    // the locked form, is kept for the rare callers outside the loop and also runs on that thread or before it starts).
+    void write_known_pulses(const json& us) {
+        if (us.is_null()) return;
         const json f = {{"boot_id", read_boot_id()}, {"t_mono_ms", mono_ms()}, {"us", us}};
         const std::string tmp = std::string(kPulseStatePath) + ".tmp";
         { std::ofstream o(tmp); if (!o) return; o << f.dump(); }
         if (std::rename(tmp.c_str(), kPulseStatePath) == 0) last_saved_pulses = us;
     }
+    void save_known_pulses() { write_known_pulses(known_pulses_snapshot()); }
 
     // Begin a staggered, gentle move of many channels.  Channels are ordered by distance
     // to travel (shortest first) so the big swings start last, one every stagger period.
@@ -918,6 +1104,7 @@ struct State {
             if (bus_errors % 50 == 1) record("bus_error", {{"where", "adc"}, {"what", e.what()}, {"count", bus_errors}});
         }
         sample_ina();
+        watch_tof8();
         sample_tof();
         const double vbat = adc[4].get<int>() * RobotHat::ADC_VREF / RobotHat::ADC_MAX * RobotHat::VBAT_DIV;
         // SPEC 4.6 — low-voltage auto-safe.  The HAT powers the Pi too, so a dying pack
@@ -950,39 +1137,16 @@ struct State {
         }
         if (now >= throttled_next_ms) {
             throttled_next_ms = now + THROTTLE_POLL_MS;
-            // EXT5V is the Pi's own reading of the 5 V input the HAT feeds — the rail that
-            // actually fails.  INSTRUMENT ONLY for now: published so its behaviour under
-            // load can be watched before any threshold is chosen from it, which is the
-            // same admission rule every other sensor here is under.
-            //
-            // ⚠ Its own, SLOWER deadline.  Nothing reacts to it, so there is no latency
-            // requirement — and it costs 2.9 ms against get_throttled's 1.5 ms.  (An
-            // earlier note here said this call "runs at ~8 Hz".  That was the sample
-            // spacing of the operator's logging script, not the cost of the call; the
-            // call is 2.9 ms and would run at ~340 Hz.  See bom §3.8.8.4.)
-            if (now >= ext5v_next_ms) {
-                ext5v_next_ms = now + g_ext5v_poll_ms;
-                if (FILE* f = popen("vcgencmd pmic_read_adc EXT5V_V 2>/dev/null", "r")) {
-                    char b[128] = {0};
-                    if (fgets(b, sizeof b, f)) {
-                        std::string t(b); auto eq = t.find('=');
-                        if (eq != std::string::npos) {
-                            try { ext5v = std::stod(t.substr(eq + 1)); ext5v_ms = mono_ms(); }
-                            catch (...) { /* a malformed line is not worth a tick */ }
-                        }
-                    }
-                    pclose(f);
-                }
-                // In fast mode the 10 Hz telemetry frame is too coarse to be the record,
-                // so each sample gets its own line.  Gated on the rate so normal running
-                // does not grow the log by 10x for a channel nothing acts on.
-                if (g_ext5v_poll_ms < 500)
-                    record("ext5v", {{"v", ext5v}, {"vbat", vbat}, {"i_a", ina_i}});
-            }
-            if (FILE* f = popen("vcgencmd get_throttled 2>/dev/null", "r")) {
-                char b[64] = {0}; if (fgets(b, sizeof b, f)) { std::string t(b); auto eq = t.find('='); if (eq != std::string::npos) { pi_throttled = t.substr(eq + 1); while (!pi_throttled.empty() && (pi_throttled.back() == '\n' || pi_throttled.back() == '\r')) pi_throttled.pop_back(); } }
-                pclose(f);
-            }
+            // The values come from vc_thread (see State::vc_m and vc_thread for the two polls and their rates): no
+            // mailbox call is made here, under the lock.
+            { std::lock_guard<std::mutex> vl(vc_m);
+              pi_throttled = vc_throttled;
+              if (vc_ext5v_ms != ext5v_seen_ms) {
+                  ext5v = vc_ext5v; ext5v_ms = vc_ext5v_ms; ext5v_seen_ms = vc_ext5v_ms;
+                  // In fast mode the 10 Hz telemetry frame is too coarse to be the record, so each sample gets its
+                  // own line.  Gated on the rate so normal running does not grow the log by 10x.
+                  if (g_ext5v_poll_ms < 500) record("ext5v", {{"v", ext5v}, {"vbat", vbat}, {"i_a", ina_i}});
+              } }
             // ---- the guard proper -------------------------------------------------
             unsigned thr = 0;
             try { thr = unsigned(std::stoul(pi_throttled, nullptr, 0)); } catch (...) { thr = 0; }
@@ -1025,7 +1189,7 @@ struct State {
                      {"clamped_mask", cmd_clamped}, {"last_us", cmd_last_us},
                      {"hold_after_ms", pol.hold_after_ms}, {"rescue_after_ms", pol.rescue_after_ms}};
         }
-        return {{"seq", ++seq}, {"t_mono_ms", now}, {"uptime_s", (now - t0_ms) / 1000.0},
+        json f = {{"seq", ++seq}, {"t_mono_ms", now}, {"uptime_s", (now - t0_ms) / 1000.0},
                 {"mode", ogma::hw::brain::mode_name(mode)},
                 {"stopped", stopped}, {"stop_why", stopped ? json(stop_why) : json(nullptr)},
                 {"stopped_ms", stopped ? now - stopped_at_ms : 0}, {"stops", stops},
@@ -1051,6 +1215,7 @@ struct State {
                 {"cal_ms_left", cal_ch >= 0 ? std::max<int64_t>(0, cal_until_ms - now) : 0},
                 {"deadman_ms_left", dm}, {"watchdog_trips", watchdog_trips}, {"tick_hz", tick_hz_meas},
                 {"overruns", overruns}, {"bus_errors", bus_errors},
+                {"stalls", stalls}, {"stall_max_ms", stall_max_ms}, {"ticks_dropped", ticks_dropped},
                 {"tick_split", {{"servo", sp_servo.out()}, {"adc4", sp_adc.out()}, {"tof", sp_tof.out()},
                                 {"lock_wait", sp_lock.out()}, {"feed_total", sp_feed.out()},
                                 {"wake_to_feed", sp_pre.out()}, {"tick_total", sp_total.out()}}},
@@ -1109,6 +1274,9 @@ struct State {
                                    {"age_ms", tof_fresh_ms ? std::max<int64_t>(0, now - tof_fresh_ms) : -1},
                                    {"errors", tof_errors}}
                              : json(nullptr)},
+                {"tof_pair", {{"outcome", tof_pair}, {"present_8x8", tof8_present},
+                              {"splits", tof_pair_splits}, {"lost", tof8_lost}}},
+                {"tof8", tof8_json(now)},
                 // Attitude.  ⚠ There is NO ground truth on hardware, so the honest health
                 // reading is disagree_deg -- accelerometer-only gravity-up against the
                 // fused estimate, both computable on-robot.  When the filter is working
@@ -1149,6 +1317,112 @@ struct State {
                          {"avail_mb", host.mem_avail_mb}, {"majflt", host.majflt},
                          {"growth_mb_min", host.rss_growth_mb_per_min}}},
                 {"servos", servos}};
+        if (power_watch) f["power_watch"] = power_watch_json(now);
+        return f;
+    }
+
+    // ---- the power watchdog (only ever called when power_watch exists) ----------------------------------------
+    json power_watch_json(int64_t now) const {
+        const auto& c = power_watch->config();
+        return {{"on", true}, {"state", power_watch->state_name()}, {"dry", g_power_cut_dry},
+                {"stuck_a", c.stuck_a}, {"stuck_ms", c.stuck_ms}, {"settle_ms", c.settle_ms},
+                {"stand_pose", g_power_stand_pose}, {"over_ms", power_watch->over_ms(now)},
+                {"cuts", power_watch->cuts()}, {"note", power_watch->note()},
+                {"cut_busy", power_cut_busy.load()}};
+    }
+    bool pose_targets(const std::string& name, std::vector<std::pair<int,int>>& out) const {
+        out.clear();
+        if (name.empty() || !poses.contains(name) || !poses[name].contains("us") || !poses[name]["us"].is_array()
+            || poses[name]["us"].size() != size_t(ServoDriver::N)) return false;
+        for (int c = 0; c < ServoDriver::N; ++c) {
+            const json& v = poses[name]["us"][size_t(c)];
+            if (v.is_number() && v.get<int>() >= FULL_MIN_US && v.get<int>() <= FULL_MAX_US) out.push_back({c, v.get<int>()});
+        }
+        return !out.empty();
+    }
+    // Per telemetry frame (10 Hz), caller holds m.  NOT in frame(): frame() also answers every status RPC, and a
+    // watchdog stepped from there would run faster whenever somebody watched (see THROTTLE_POLL_MS).
+    void service_power_watch() {
+        const int64_t now = mono_ms();
+        std::vector<std::pair<int,int>> stand;
+        PowerWatchInput in;
+        in.now_ms = now;
+        // Bench mode counts as running while a client holds the servos (pinging, armed): the person at the
+        // dashboard owns the body, and the bench tools stall servos on purpose (stall_probe.py, palpate.py).
+        bool any_armed = false; for (int c = 0; c < ServoDriver::N; ++c) any_armed |= driver.armed(c);
+        const bool client_holds = any_armed && now - last_client_ms <= DEADMAN_MS;
+        in.not_running = brain_mode() ? stopped : (cal_ch < 0 && !client_holds);
+        in.moving = pose_move_active || now < rescue_until_ms || recovering || hat_outage;
+        in.have_i = ina && ina_ok;
+        in.i_a = ina_i;
+        in.can_stand = pose_targets(g_power_stand_pose, stand);
+        const auto prev = power_watch->state();
+        const auto a = power_watch->step(in);
+        if (a == PowerAction::None) return;
+        json base = {{"i_a", ina_i}, {"mode", ogma::hw::brain::mode_name(mode)}, {"stopped", stopped},
+                     {"stop_why", stopped ? json(stop_why) : json(nullptr)}, {"low_battery", low_battery},
+                     {"note", power_watch->note()}, {"judged_i", power_watch->judged_i()}};
+        if (prev == PowerWatch::State::Watch && (a == PowerAction::Stand || a == PowerAction::Rescue)) {
+            json d = base; d["held_ms"] = power_watch->held_ms(); d["stuck_a"] = power_watch->config().stuck_a;
+            record("power_stuck", d);
+        }
+        const int64_t settle = power_watch->config().settle_ms;
+        switch (a) {
+        case PowerAction::Stand: {
+            begin_pose_move(stand);
+            power_move_until_ms = now + 3000 + int64_t(stand.size()) * g_pose_stagger_ticks * 20 + 4000 + settle;
+            json d = base; d["pose"] = g_power_stand_pose; record("power_try", d);
+            break;
+        }
+        case PowerAction::Rescue: {
+            json d = base; d["pose"] = rescue_name; record("power_try", d);
+            rescue("power watchdog");
+            power_move_until_ms = std::max(now, rescue_until_ms) + settle;
+            break;
+        }
+        case PowerAction::Cut: {
+            json d = base; d["url"] = g_power_cut_url; d["dry"] = g_power_cut_dry; d["cuts"] = power_watch->cuts();
+            record("power_cut", d);
+            if (g_power_cut_dry) record("power_cut_dry", {{"note", "dry run: the plug was not called"}});
+            else launch_power_cut();
+            break;
+        }
+        case PowerAction::Cleared: {
+            json d = base; d["by"] = power_watch->cleared_by(); record("power_unstuck", d);
+            power_move_until_ms = 0;
+            break;
+        }
+        case PowerAction::Abandoned:
+            record("power_abandoned", base);
+            power_move_until_ms = 0;
+            break;
+        case PowerAction::None: break;
+        }
+    }
+    // Off the lock, on its own thread: let the record reach the card, sync, then the plug (three tries, 2 s each).
+    // The request that works is the last thing this Pi does.
+    void launch_power_cut() {
+        if (power_cut_busy.exchange(true)) return;
+        if (power_cut_thr.joinable()) power_cut_thr.join();      // the previous one has finished (busy was false)
+        power_cut_thr = std::thread([this] {
+            const auto t_end = std::chrono::steady_clock::now() + std::chrono::milliseconds(500);
+            while (std::chrono::steady_clock::now() < t_end) {    // the power_cut line onto the card first
+                bool idle; { std::lock_guard<std::mutex> lk(log_m); idle = log_q.empty() && log_busy_since.load() < 0; }
+                if (idle) break;
+                std::this_thread::sleep_for(std::chrono::milliseconds(10));
+            }
+            ::sync();
+            HttpResult r;
+            int tries = 0;
+            for (; tries < 3 && !r.ok; ++tries) {
+                r = http_get(g_power_cut_url, 2000);
+                if (!r.ok) std::this_thread::sleep_for(std::chrono::milliseconds(300));
+            }
+            // Only reached if the plug did not cut us (or answered before the relay opened).
+            record("power_cut_result", {{"ok", r.ok}, {"status", r.status}, {"error", r.error}, {"tries", tries},
+                                        {"body", r.body.substr(0, 200)}});
+            power_cut_busy = false;
+        });
     }
 };
 
@@ -1202,9 +1476,31 @@ void tick_thread(State& S) {
             } else if (n >= 0) cmd_unparsed = true;
         }
         std::lock_guard<std::mutex> lk(S.m);
+        double lock_us = 0.0;
         { timespec lk1; clock_gettime(CLOCK_MONOTONIC, &lk1);
-          S.sp_lock_w.add((lk1.tv_sec - now.tv_sec) * 1e6 + (lk1.tv_nsec - now.tv_nsec) / 1e3); }
+          lock_us = (lk1.tv_sec - now.tv_sec) * 1e6 + (lk1.tv_nsec - now.tv_nsec) / 1e3;
+          S.sp_lock_w.add(lock_us); }
         if (late_ns > period_ns) ++S.overruns;
+        // THE STALL WITNESS (see State::STALL_MS).  Late at wake = this thread was not run; late at the lock = a holder.
+        const double late_ms = late_ns / 1e6, lock_ms = lock_us / 1e3;
+        if (late_ms > State::STALL_MS || lock_ms > State::STALL_MS) {
+            const int64_t wn = mono_ms();
+            const int64_t vb = S.vc_busy_since.load(), lb = S.log_busy_since.load();
+            size_t q = 0; { std::lock_guard<std::mutex> ql(S.log_m); q = S.log_q.size(); }
+            ++S.stalls; S.stall_max_ms = std::max(S.stall_max_ms, late_ms + lock_ms);
+            S.record("stall", {{"late_ms", late_ms}, {"lock_ms", lock_ms},
+                               {"vc_busy_ms", vb >= 0 ? json(wn - vb) : json(nullptr)},
+                               {"vc_what", S.vc_busy_what.load() == 1 ? "get_throttled" : S.vc_busy_what.load() == 2 ? "pmic_read_adc" : ""},
+                               {"log_busy_ms", lb >= 0 ? json(wn - lb) : json(nullptr)}, {"log_q", q}});
+        }
+        // ⚠ MISSED TICKS ARE DROPPED, NOT REPLAYED (2026-10-26).  `next` advances one period per pass, so after a stall
+        // the deadline lies in the past and clock_nanosleep returns at once: the loop used to run every missed tick
+        // back to back, each one slewing the servos a full tick's step — a 1 s stall became ~50 slew steps in a burst,
+        // the servos racing to the brain's target.  More than two periods behind: re-anchor on now.
+        if (late_ns > 2 * period_ns) {
+            S.ticks_dropped += late_ns / period_ns;
+            next = now;
+        }
         const int64_t ms = mono_ms();
         try {
             S.service_pose_move();
@@ -1280,7 +1576,8 @@ void tick_thread(State& S) {
             const bool client_fresh = ms - S.last_client_ms <= DEADMAN_MS;
             // The deadman is the CALIBRATION channel's (SPEC §4.2): in a brain mode the
             // dashboard is a viewer and closing it must not touch the robot.
-            if (!S.brain_mode() && any_armed && !client_fresh && !S.deadman_tripped && ms >= S.rescue_until_ms) {
+            if (!S.brain_mode() && any_armed && !client_fresh && !S.deadman_tripped && ms >= S.rescue_until_ms
+                && ms >= S.power_move_until_ms) {
                 S.deadman_tripped = true; ++S.watchdog_trips;
                 S.record("deadman", {{"trips", S.watchdog_trips}});
                 S.rescue("deadman");                                       // the safe action, once
@@ -1288,7 +1585,7 @@ void tick_thread(State& S) {
             if (client_fresh) S.deadman_tripped = false;
             // keeps the driver watchdog fed.  In a brain mode the daemon itself holds authority,
             // so armed channels are always fed — a STOPPED robot holds where it froze.
-            if (S.brain_mode() || client_fresh || ms < S.rescue_until_ms || S.pose_move_active)
+            if (S.brain_mode() || client_fresh || ms < S.rescue_until_ms || S.pose_move_active || ms < S.power_move_until_ms)
                 for (int c = 0; c < ServoDriver::N; ++c)
                     if (S.driver.armed(c)) S.driver.command(c, S.driver.target_us(c));
             if (S.cal_ch >= 0 && ms > S.cal_until_ms) S.end_cal("timeout");
@@ -1363,10 +1660,17 @@ void tick_thread(State& S) {
                 }
                 clock_gettime(CLOCK_MONOTONIC, &r1);
                 S.sp_adc_w.add((r1.tv_sec - r0.tv_sec) * 1e6 + (r1.tv_nsec - r0.tv_nsec) / 1e3);
-                if (want_fast)
-                    S.record("adc_fast", {{"a", a},
+                if (want_fast) {
+                    // The twelve servos' CURRENT pulses ride with each fast sample (2026-11-01): a touch
+                    // onset is read from these rows, and the pose at that onset was otherwise only in the
+                    // 10 Hz telemetry frame before it -- at the 300-1900 us/s a tapping servo moves, that
+                    // frame is 5-30 mm of toe height (palpation session 1).  `us` stays the read's cost.
+                    std::vector<int> pulse; pulse.reserve(12);
+                    for (int c = 0; c < 12; ++c) pulse.push_back(S.driver.current_us(c));
+                    S.record("adc_fast", {{"a", a}, {"pulse", pulse},
                                           {"us", (r1.tv_sec - r0.tv_sec) * 1000000L
                                                  + (r1.tv_nsec - r0.tv_nsec) / 1000L}});
+                }
             } catch (const std::exception& e) {
                 fsr_ok = false;
                 S.note_bus_error();
@@ -1397,6 +1701,9 @@ void tick_thread(State& S) {
                                 {"i_a", S.ina_ok ? json(S.ina_i) : json(nullptr)}, {"ina_window_ms", 68},
                                 {"a4", tick_a4}, {"rail_v", tick_rail > 0 ? json(std::round(tick_rail * 1000) / 1000) : json(nullptr)},
                                 {"mode", ogma::hw::brain::mode_name(S.mode)}, {"stopped", S.stopped},
+                                // The supply's outages, for the brain (2026-11-20): the count since benchd started and the
+                                // number inside the 60 s window that decides whether a recovery is still automatic (<= 3).
+                                {"hat_resets", S.hat_resets}, {"outages_60s", S.outages_last_60s(ms)},
                                 {"fsr", fsr}, {"fsr_ok", fsr_ok},
                                 {"tof_m", S.tof_m}, {"tof_valid", S.tof_ok && S.tof_valid},
                                 {"tof_ms", S.tof_last_ms}};
@@ -1441,6 +1748,52 @@ void imu_thread(State& S) {
     }
 }
 
+// The VideoCore poller (see State::vc_m).  get_throttled every THROTTLE_POLL_MS for the rail guard; EXT5V — the Pi's
+// own reading of the 5 V input the HAT feeds, INSTRUMENT ONLY — on its own, slower deadline (g_ext5v_poll_ms): nothing
+// reacts to it, and it costs 2.9 ms against get_throttled's 1.5 ms (bom §3.8.8.4).  A call over 50 ms is recorded.
+void vc_thread(State& S) {
+    auto poll = [&](const char* cmd, int what) -> std::string {
+        const int64_t t0 = mono_ms();
+        S.vc_busy_what = what; S.vc_busy_since = t0;
+        std::string out;
+        if (FILE* f = popen(cmd, "r")) {
+            char b[128] = {0};
+            if (fgets(b, sizeof b, f)) out = b;
+            pclose(f);
+        }
+        S.vc_busy_since = -1; S.vc_busy_what = 0;
+        const double ms = double(mono_ms() - t0);
+        bool slow = false;
+        { std::lock_guard<std::mutex> vl(S.vc_m);
+          ++S.vc_calls; S.vc_max_ms = std::max(S.vc_max_ms, ms);
+          if (ms > 50.0) { ++S.vc_slow; slow = true; } }
+        if (slow) S.record("vc_slow", {{"cmd", cmd}, {"ms", ms}});
+        return out;
+    };
+    int64_t ext5v_next_ms = 0;
+    while (g_run) {
+        const int64_t now = mono_ms();
+        if (now >= ext5v_next_ms) {
+            ext5v_next_ms = now + g_ext5v_poll_ms;
+            const std::string t = poll("vcgencmd pmic_read_adc EXT5V_V 2>/dev/null", 2);
+            const auto eq = t.find('=');
+            if (eq != std::string::npos) {
+                try { const double v = std::stod(t.substr(eq + 1));
+                      std::lock_guard<std::mutex> vl(S.vc_m); S.vc_ext5v = v; S.vc_ext5v_ms = mono_ms(); }
+                catch (...) { /* a malformed line is not worth a sample */ }
+            }
+        }
+        std::string t = poll("vcgencmd get_throttled 2>/dev/null", 1);
+        const auto eq = t.find('=');
+        if (eq != std::string::npos) {
+            t = t.substr(eq + 1);
+            while (!t.empty() && (t.back() == '\n' || t.back() == '\r')) t.pop_back();
+            std::lock_guard<std::mutex> vl(S.vc_m); S.vc_throttled = t;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(THROTTLE_POLL_MS));
+    }
+}
+
 void telemetry_thread(State& S, void* pub) {
     HostStats hs;
     int host_poll = 0;
@@ -1450,13 +1803,78 @@ void telemetry_thread(State& S, void* pub) {
         // tick thread waits would make the instrument a cause of what it measures.
         HostSample fresh; bool have_fresh = false;
         if (++host_poll >= 10) { host_poll = 0; fresh = hs.sample(); have_fresh = fresh.ok; }
+        // ⚠ NO DISK I/O UNDER S.m (2026-10-26).  The 50 Hz servo tick needs S.m.  This loop used to append the telemetry
+        // line AND rewrite the pulse-state file (create + rename) while holding it, 10 times a second; on the SD card a
+        // write or a rename can block for 0.1 s to seconds (journal commits, writeback behind the run's audio file), and
+        // the servo tick waited the whole time — the servos froze, then slewed flat out to catch the brain's target
+        // (robot runs 2026-10-26: benchd's state feed paused 0.62, 1.17 and 5.55 s with its seq advancing by 1 — benchd
+        // itself stopped — and ~20 pauses of 115-130 ms per run, no bus errors).  Snapshot under the lock, write after.
         std::string body;
+        json frame, pulses;
         { std::lock_guard<std::mutex> lk(S.m); if (have_fresh) S.host = fresh;
-          json f = S.frame(); body = f.dump(); S.record("telemetry", f); S.save_known_pulses(); }
+          frame = S.frame(); pulses = S.known_pulses_snapshot();
+          if (S.power_watch) S.service_power_watch(); }
+        body = frame.dump();
+        S.record("telemetry", frame);
+        S.write_known_pulses(pulses);
         // ONE frame: "bench " + JSON.  ZMQ_CONFLATE on the subscriber does not support
         // multi-part messages, and SUB filtering is a prefix match, so the topic rides in-band.
         const std::string msg = "bench " + body;
         zmq_send(pub, msg.data(), msg.size(), ZMQ_DONTWAIT);
+    }
+}
+
+// The 8x8 ToF, on its own thread and its own bus handle (Vl53l5cx.hpp).  A frame is ~700
+// bytes; read here in 64-byte transactions (~1.6 ms each at 400 kHz) with a 2 ms pause
+// between them, so the servo tick's own transactions get through in the pauses.  The handle is a second,
+// unclaimed one: this thread only ever addresses 0x2A, and nothing else in the daemon
+// does while it runs (watch_tof8 stands down), so the two handles cannot cross.
+// BENCH MODE ONLY: under a brain the part is left ranging and is not read.
+void tof8_thread(State& S) {
+    using clk = std::chrono::steady_clock;
+    auto set_state = [&](const char* st) { std::lock_guard<std::mutex> lk(S.tof8_m); S.tof8_state = st; };
+    auto nap = [](int ms) { for (int i = 0; i < ms / 20 && g_run; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20)); };
+    int failures = 0;
+    while (g_run) {
+        try {
+            set_state("init");
+            LinuxI2cBus bus(g_i2c_dev, false);
+            Vl53l5cx dev(bus);
+            dev.set_chunk(64, 2);
+            dev.init();
+            dev.start(g_tof8_hz);
+            { std::lock_guard<std::mutex> lk(S.tof8_m); ++S.tof8_inits; S.tof8_state = "ranging"; }
+            S.record("tof8_init", {{"hz", g_tof8_hz}});
+            failures = 0;
+            const int poll_ms = std::max(5, 1000 / g_tof8_hz / 4);
+            auto last = clk::now();
+            bool paused = false;
+            while (g_run) {
+                bool brain; { std::lock_guard<std::mutex> lk(S.m); brain = S.brain_mode(); }
+                if (brain != paused) { paused = brain; set_state(paused ? "paused" : "ranging"); }
+                if (paused) { std::this_thread::sleep_for(std::chrono::milliseconds(100)); continue; }
+                Vl53l5cx::Frame f;
+                const auto t0 = clk::now();
+                if (!dev.read_ready(f)) { std::this_thread::sleep_for(std::chrono::milliseconds(poll_ms)); continue; }
+                const auto t1 = clk::now();
+                const double dt = std::chrono::duration<double>(t1 - last).count();
+                last = t1;
+                std::lock_guard<std::mutex> lk(S.tof8_m);
+                S.tof8_frame = f; ++S.tof8_seq; S.tof8_frame_ms = mono_ms();
+                S.tof8_read_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
+                if (dt > 0.0 && dt < 2.0) S.tof8_hz_meas += 0.2 * (1.0 / dt - S.tof8_hz_meas);
+            }
+            try { dev.stop(); } catch (const std::exception&) {}
+        } catch (const std::exception& e) {
+            { std::lock_guard<std::mutex> lk(S.tof8_m); ++S.tof8_errors; S.tof8_last_error = e.what(); S.tof8_state = "fault"; }
+            S.record("tof8_fault", {{"what", e.what()}, {"failures", failures + 1}});
+            // Most likely the part reset and is back at 0x29 on top of the belly part: ask
+            // the tick thread for the address split and wait for it before trying again.
+            const int gen = S.tof8_split_gen;
+            S.tof8_split_wanted = true;
+            for (int i = 0; i < 150 && g_run && S.tof8_split_gen == gen; ++i) std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            nap(++failures <= 3 ? 1000 : 30000);
+        }
     }
 }
 
@@ -1657,6 +2075,26 @@ json handle(State& S, const json& req) {   // caller holds m
         catch (const std::exception& e) { return err(std::string("stop_continuous: ") + e.what()); }
         S.record("tof_stall_injected", {{"by", "verb"}});
         return ok();
+    }
+    if (verb == "slew.set") {
+        // LIVE servo speed during a brain run (operator, 2026-10-23: "make that limit a tuneable
+        // parameter at runtime").  limits.set stays refused in the brain modes -- it also moves the
+        // pose slew and the stagger -- so this verb touches ONLY the slew the brain's commands ride,
+        // inside a fixed band, and every change is recorded.  20..60 us/tick = 1.8..5.5 rad/s at
+        // the measured 545.2 us/rad; the ceiling is the speed the ledger holds back until the
+        // servo rail's hardware fix (bulk capacitor or separate supply).
+        constexpr int kLiveSlewMin = 20, kLiveSlewMax = 60;
+        if (!req.value("confirm", false))
+            return err("slew.set needs confirm=true — the slew is a brownout lever");
+        if (!req.contains("slew_us")) return ok({{"slew_us", g_normal_slew_us}, {"min", kLiveSlewMin}, {"max", kLiveSlewMax}});
+        const int v = req.value("slew_us", g_normal_slew_us);
+        if (v < kLiveSlewMin || v > kLiveSlewMax)
+            return err("slew.set: slew_us out of " + std::to_string(kLiveSlewMin) + "-" + std::to_string(kLiveSlewMax));
+        const int was = g_normal_slew_us;
+        g_normal_slew_us = v;
+        S.driver.set_slew_us_per_tick(v);
+        S.record("slew.set", {{"slew_us", v}, {"was", was}, {"mode", ogma::hw::brain::mode_name(S.mode)}});
+        return ok({{"slew_us", v}, {"was", was}, {"min", kLiveSlewMin}, {"max", kLiveSlewMax}});
     }
     if (verb == "limits.set") {
         // Bench-only: slew and pose stagger at runtime, so a ceiling sweep does not need a
@@ -1953,7 +2391,7 @@ int main(int argc, char** argv) {
     int rep_port = 5590, pub_port = 5591; std::string rescue_name_arg = "rescue";
     for (int i = 1; i + 1 < argc; i += 2) {
         std::string a = argv[i];
-        if (a == "--body") body = argv[i + 1]; else if (a == "--i2c") dev = argv[i + 1];
+        if (a == "--body") body = argv[i + 1]; else if (a == "--i2c") { dev = argv[i + 1]; g_i2c_dev = dev; }
         else if (a == "--rep") rep_port = std::atoi(argv[i + 1]); else if (a == "--pub") pub_port = std::atoi(argv[i + 1]);
         else if (a == "--log-dir") log_dir = argv[i + 1]; else if (a == "--map") map_path = argv[i + 1];
         else if (a == "--poses") poses_path = argv[i + 1]; else if (a == "--rescue") rescue_name_arg = argv[i + 1];
@@ -1961,12 +2399,20 @@ int main(int argc, char** argv) {
         else if (a == "--pose-stagger-ms") g_pose_stagger_ticks = std::max(0, std::atoi(argv[i + 1]) / 20);
         else if (a == "--r-shunt") { g_r_shunt = std::atof(argv[i + 1]); g_r_shunt_override = true; }
         else if (a == "--tof-offset") { g_tof_offset_mm = std::atof(argv[i + 1]); g_tof_override = true; }
+        else if (a == "--tof-xshut-gpio") g_tof_xshut_gpio = std::atoi(argv[i + 1]);
+        else if (a == "--tof8-hz") g_tof8_hz = std::clamp(std::atoi(argv[i + 1]), 0, 15);
         else if (a == "--normal-slew") g_normal_slew_us = std::max(1, std::atoi(argv[i + 1]));
         else if (a == "--state-pub") g_state_pub_port = std::max(0, std::atoi(argv[i + 1]));
         else if (a == "--vbat-sustain-ms") g_vbat_sustain_ms = std::max(0, std::atoi(argv[i + 1]));
         else if (a == "--cmd-port") g_cmd_port = std::max(0, std::atoi(argv[i + 1]));
         else if (a == "--servo-lag-alpha") g_lag_alpha = std::clamp(std::atof(argv[i + 1]), 0.0, 1.0);
         else if (a == "--ctl-port") g_ctl_port = std::max(0, std::atoi(argv[i + 1]));
+        else if (a == "--power-cut-url") g_power_cut_url = argv[i + 1];
+        else if (a == "--power-stuck-a") g_power_cfg.stuck_a = std::max(0.3, std::atof(argv[i + 1]));
+        else if (a == "--power-stuck-ms") g_power_cfg.stuck_ms = std::max<int64_t>(500, std::atoll(argv[i + 1]));
+        else if (a == "--power-settle-ms") g_power_cfg.settle_ms = std::max<int64_t>(200, std::atoll(argv[i + 1]));
+        else if (a == "--power-stand-pose") g_power_stand_pose = argv[i + 1];
+        else if (a == "--power-cut-dry") g_power_cut_dry = std::atoi(argv[i + 1]) != 0;
         else if (a == "--mode") {
             if (!ogma::hw::brain::parse_mode(argv[i + 1], g_start_mode)) { std::fprintf(stderr, "--mode must be bench, dev or autonomous\n"); return 2; }
         }
@@ -2013,6 +2459,17 @@ int main(int argc, char** argv) {
         S.ina.reset();
         std::fprintf(stderr, "benchd: no INA219 (%s) — current telemetry disabled\n", e.what());
     }
+    // Before either ToF is spoken to: the 8x8 powers up at the belly part's address.
+    if (g_tof_xshut_gpio >= 0) {
+        try {
+            S.tof_xshut = std::make_unique<GpioOut>(unsigned(g_tof_xshut_gpio), true, "ogma_benchd ToF XSHUT");
+            S.tof_split();
+            std::printf("ogma_benchd: ToF pair %s (XSHUT on GPIO%d; 8x8 %s)\n", S.tof_pair.c_str(),
+                        g_tof_xshut_gpio, S.tof8_present ? "at 0x2A" : "absent");
+        } catch (const std::exception& e) {
+            std::fprintf(stderr, "benchd: no ToF XSHUT line (%s) — the 8x8, if fitted, stays at 0x29\n", e.what());
+        }
+    }
     // Same contract: instrument only, absent part => "tof": null and nothing else moves.
     // init() is the whole ~80-write boot sequence; it either completes or throws, because
     // a half-configured VL53L0X ranges and is quietly wrong.
@@ -2054,6 +2511,20 @@ int main(int argc, char** argv) {
             std::fprintf(stderr, "benchd: no ICM-20948 (%s) — attitude telemetry disabled\n",
                          why.c_str());
         }
+    }
+    if (!g_power_cut_url.empty()) {
+        HttpUrl u;
+        if (!parse_http_url(g_power_cut_url, u)) { std::fprintf(stderr, "--power-cut-url must be http://host[:port]/path\n"); return 2; }
+        S.power_watch = std::make_unique<PowerWatch>(g_power_cfg);
+        std::vector<std::pair<int,int>> st;
+        std::printf("ogma_benchd: POWER WATCHDOG ON%s — stuck above %.2f A for %lld ms while not running: stand ('%s'%s), "
+                    "rescue, then GET %s\n", g_power_cut_dry ? " (DRY: records the cut, never calls the plug)" : "",
+                    g_power_cfg.stuck_a, (long long)g_power_cfg.stuck_ms, g_power_stand_pose.c_str(),
+                    S.pose_targets(g_power_stand_pose, st) ? "" : ", NOT SAVED: skipped", g_power_cut_url.c_str());
+        if (!S.ina) std::printf("ogma_benchd: ⚠ power watchdog has no INA219 — it can never see a jam\n");
+        S.record("power_watch", {{"url", g_power_cut_url}, {"dry", g_power_cut_dry}, {"stuck_a", g_power_cfg.stuck_a},
+                                 {"stuck_ms", g_power_cfg.stuck_ms}, {"settle_ms", g_power_cfg.settle_ms},
+                                 {"stand_pose", g_power_stand_pose}});
     }
     if (!S.log) std::fprintf(stderr, "benchd: cannot open %s (continuing without the record)\n", log_path.c_str());
     { std::string why; if (load_map(S, map_path, why)) std::printf("ogma_benchd: loaded map %s (%zu servos)\n", map_path.c_str(), S.map["servos"].size()); else std::printf("ogma_benchd: no map loaded (%s)\n", why.c_str()); }
@@ -2152,6 +2623,16 @@ int main(int argc, char** argv) {
     std::thread tl(telemetry_thread, std::ref(S), pub);
     std::thread ti(imu_thread, std::ref(S));
     std::thread tc(ina_capture_thread, std::ref(S));
+    std::thread tv(vc_thread, std::ref(S));
+    std::thread t8;
+    if (g_tof8_hz > 0 && S.tof8_present) {
+        S.tof8_thread_on = true;
+        t8 = std::thread(tof8_thread, std::ref(S));
+        std::printf("ogma_benchd: 8x8 ToF thread ON  %d Hz, bench mode only, telemetry `tof8`\n", g_tof8_hz);
+    } else if (g_tof8_hz > 0) {
+        std::printf("ogma_benchd: --tof8-hz given but no 8x8 at 0x2A — not started\n");
+    }
+    std::fflush(stdout);
     while (g_run) {
         zmq_pollitem_t items[] = {{rep, 0, ZMQ_POLLIN, 0}, {ctl, 0, ZMQ_POLLIN, 0}};
         if (zmq_poll(items, ctl ? 2 : 1, 100) <= 0) continue;
@@ -2178,7 +2659,8 @@ int main(int argc, char** argv) {
             zmq_send(sock, out.data(), out.size(), 0);
         }
     }
-    tt.join(); tl.join(); ti.join(); tc.join();
+    tt.join(); tl.join(); ti.join(); tc.join(); tv.join();
+    if (t8.joinable()) t8.join();
     {
         std::lock_guard<std::mutex> lk(S.m);
         // Leave the ToF stopped rather than free-running after we are gone: the part

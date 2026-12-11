@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <sstream>
 #include <stdexcept>
 #include <typeindex>
 
@@ -507,13 +508,25 @@ nlohmann::json KeyframeGait::snapshot_state() const {
         bj["count"] = bin_count_[b];
         bins.push_back(std::move(bj));
     }
+    // Brain persistence (2026-11-28).  Not saved: phi_, phi_seen_, posture_, vel_, posture_seen_, upright_,
+    // n_contact_ -- latest copies of input messages, refilled by the clone's bus replay before restore_state.
+    nlohmann::json persist;
+    persist["last_drive_w"]      = last_drive_w_;
+    persist["last_lr_imbalance"] = last_lr_imbalance_;
+    persist["bake_valid_diag"]   = bake_valid_diag_;
+    {
+        std::ostringstream os;
+        os << rng_;
+        persist["rng"] = os.str();
+    }
     return nlohmann::json{{"version", 2}, {"n_bins", n_bins_},
                           {"keyframe_tle", keyframe_tle_ema_},
                           {"vel_keyframe_tle", vel_keyframe_tle_ema_},
                           {"all_off_ticks", all_off_ticks_},
                           {"reset_mask_ticks", reset_mask_ticks_},
                           {"bake_suppress_count", bake_suppress_count_},
-                          {"bins", bins}};
+                          {"bins", bins},
+                          {"persist", persist}};
 }
 
 void KeyframeGait::restore_state(nlohmann::json const& s) {
@@ -536,6 +549,16 @@ void KeyframeGait::restore_state(nlohmann::json const& s) {
         }
         bin_dev_ema_[b] = bj.value("dev", bin_dev_ema_[b]);
         bin_count_[b]   = bj.value("count", bin_count_[b]);
+    }
+    if (s.contains("persist") && s["persist"].is_object()) {
+        auto const& p = s["persist"];
+        last_drive_w_      = p.value("last_drive_w", last_drive_w_);
+        last_lr_imbalance_ = p.value("last_lr_imbalance", last_lr_imbalance_);
+        bake_valid_diag_   = p.value("bake_valid_diag", bake_valid_diag_);
+        if (p.contains("rng")) {
+            std::istringstream is(p["rng"].get<std::string>());
+            is >> rng_;
+        }
     }
 }
 

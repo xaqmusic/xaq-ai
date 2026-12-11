@@ -51,6 +51,10 @@ public:
     // for the inspector (2026-10-02): per joint [position, action, delta] and the trailing sense slots.  Diagnostic only.
     nlohmann::json diag_snapshot() const override;
 
+    // Brain persistence (2026-11-28): everything a tick carries forward, under "persist".
+    nlohmann::json snapshot_state() const override;
+    void           restore_state(nlohmann::json const& s) override;
+
 private:
     void handle_proprio(MessagePtr payload);
     void handle_action(int joint_idx, MessagePtr payload);

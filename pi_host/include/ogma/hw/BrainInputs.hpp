@@ -22,6 +22,7 @@
 #include <array>
 #include <cmath>
 #include <fstream>
+#include <map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -31,6 +32,7 @@
 #include "ogma/body/LegKinematics.hpp"
 #include "ogma/body/StrideOdometry.hpp"
 #include "ogma/body/Distress.hpp"
+#include "ogma/body/DeadReckon.hpp"
 #include <algorithm>
 
 namespace ogma::hw::brain {
@@ -186,6 +188,37 @@ struct BodyCalib {
     }
 };
 
+// The per-leg floor calibration of the toe tip (pi_host/tools/toe_floor_calib.py, pi_host/calib/toe_height_calib.json):
+// y_true = y_fk + a + b*knee + c*hip1, fitted on palpate floor passes against the belly-on-floor anchor.  Physical legs
+// in the file; SIM order here (sim fl = physical FR).  Absent = zeros = the raw toe.
+struct ToeCalib {
+    std::array<double, 4> a{}, b{}, c{};   // metres, metres/rad of knee, metres/rad of hip1, sim leg order
+    bool   loaded = false;
+    std::string why;
+    double apply(int sim_leg, double hip1, double knee) const {
+        return a[size_t(sim_leg)] + b[size_t(sim_leg)] * knee + c[size_t(sim_leg)] * hip1;
+    }
+    static ToeCalib from_json(const nlohmann::json& j) {
+        ToeCalib t;
+        static const std::map<std::string, int> sim_of = {{"FR", 0}, {"FL", 1}, {"RR", 2}, {"RL", 3}};
+        try {
+            for (auto const& [ph, e] : j.at("legs").items()) {
+                auto it = sim_of.find(ph); if (it == sim_of.end()) continue;
+                t.a[size_t(it->second)] = e.value("a_mm", 0.0) / 1000.0;
+                t.b[size_t(it->second)] = e.value("b_mm_per_rad_knee", 0.0) / 1000.0;
+                t.c[size_t(it->second)] = e.value("c_mm_per_rad_hip1", 0.0) / 1000.0;
+            }
+            t.loaded = true;
+        } catch (const std::exception& e) { t.why = e.what(); }
+        return t;
+    }
+    static ToeCalib load(const std::string& path) {
+        std::ifstream f(path);
+        if (!f) { ToeCalib t; t.why = "cannot read " + path; return t; }
+        try { return from_json(nlohmann::json::parse(f)); } catch (const std::exception& e) { ToeCalib t; t.why = e.what(); return t; }
+    }
+};
+
 // The sim's `joints` normalisation (picrawler_body.gd, the honest_joints branch), from
 // angles indexed leg*3 + joint to the topic's joint-major order.  Clamped to ±1, as the
 // sim clamps.  Note the knee saturates above KNEE_REST + 1 rad, exactly as in the sim.
@@ -208,6 +241,44 @@ inline std::array<float, 4> feet_y_gravity_zero_pose(const BodyCalib& b, const o
     std::array<float, 4> out{};
     for (int i = 0; i < 4; ++i)
         out[size_t(i)] = float(ogma::body::feet_y_gravity(b.foot_b_zero[size_t(i)], up, b.l3));
+    return out;
+}
+
+// `feet_y_gravity_cmd_imu` from the COMMANDED pose — the sim's CMD_FK_SOURCE=1 form
+// (picrawler_body.gd: foot_b = rest_inv * _fk_leg(i, d1, d2, d3)[2].origin on the slew-limited
+// targets, then feet_y_gravity along the fused up).  `cmd` is hinge_angles_from_us of the
+// pulse on the line, which IS the slewed target here (benchd slews before it writes).  Same
+// shared fk_leg and same half-shank offset as the zero-pose form, so the two differ only by
+// the angles: at all-zero angles this equals feet_y_gravity_zero_pose exactly (tested).
+// Gait audit 2026-10-13: the corner sensor the planted-leg rule and the swing clearance read.
+inline std::array<float, 4> feet_y_gravity_cmd_fk(const BodyCalib& b, const std::array<double, 12>& cmd,
+                                                  const ogma::body::Vec3f& up) {
+    std::array<float, 4> out{};
+    for (int i = 0; i < 4; ++i) {
+        const ogma::body::LegPose p = ogma::body::fk_leg(b.anchors[size_t(i)], cmd[size_t(i * 3 + 0)],
+                                                         cmd[size_t(i * 3 + 1)], cmd[size_t(i * 3 + 2)], 0.0);
+        out[size_t(i)] = float(ogma::body::feet_y_gravity(b.rest_inv(p.lower.origin), up, b.l3));
+    }
+    return out;
+}
+
+// Each leg's LIFT GAIN at the commanded pose: metres of foot depth below the body (along gravity) per radian of hip2 and
+// per radian of knee, by finite difference on the same FK as feet_y_gravity_cmd_fk — [g_hip2, g_knee] x 4, sim leg
+// order.  The kinematics-aware press reads it (MotorEPMv2 press_kin; operator 2026-10-26): a leg folded under the body
+// has a negative knee gain, and pressing it the fixed way folds it further.  The sim computes the same numbers.
+inline std::array<float, 8> feet_lift_gain(const BodyCalib& b, const std::array<double, 12>& cmd,
+                                           const ogma::body::Vec3f& up, double eps = 0.01) {
+    std::array<float, 8> out{};
+    auto depth = [&](int i, double t1, double t2, double t3) {
+        const ogma::body::LegPose p = ogma::body::fk_leg(b.anchors[size_t(i)], t1, t2, t3, 0.0);
+        return -ogma::body::feet_y_gravity(b.rest_inv(p.lower.origin), up, b.l3);
+    };
+    for (int i = 0; i < 4; ++i) {
+        const double t1 = cmd[size_t(i * 3)], t2 = cmd[size_t(i * 3 + 1)], t3 = cmd[size_t(i * 3 + 2)];
+        const double d0 = depth(i, t1, t2, t3);
+        out[size_t(2 * i)]     = float((depth(i, t1, t2 + eps, t3) - d0) / eps);
+        out[size_t(2 * i + 1)] = float((depth(i, t1, t2, t3 + eps) - d0) / eps);
+    }
     return out;
 }
 
@@ -291,9 +362,23 @@ struct BrainTopics {
     std::array<float, 4>  foot_load{};
     std::array<float, 12> joint_torque{};   // zeros: hobby servos report no torque
     std::array<float, 4>  feet_y_gravity_cmd_imu{};
+    std::array<float, 8>  feet_jac{};          // feet_lift_gain at the commanded pose (published with --feet-jac)
+    std::array<float, 8>  feet_xz{};           // each toe's [x, z] in the chassis rest frame, commanded pose (--feet-xz)
+    // The TOE TIP's height along the fused up vector, body origin 0, commanded pose, with the per-leg floor calibration
+    // applied (--toe-y).  This is NOT feet_y_gravity_cmd_imu: that channel is the sim-parity "foot" (the shank's centre
+    // minus half a shank, StrideOdometry::feet_y_gravity), which sits below the real toe by a pose-dependent amount of up
+    // to l3/2 (43 mm) -- right for the gait's planted-leg rule, wrong for a touch's height.  Touch consumers read this one.
+    std::array<float, 4>  toe_y{};
     float distress = 0.0f;
     float upright  = 1.0f;
+    std::array<float, 3>  up_body{0.0f, 1.0f, 0.0f};   // the fused gravity-up in the body frame (published with --toe-y)
     bool  fsr_stale = false;                // fsr_ok was false: foot values are the last good ones
+    // S1 of the MicroDuck port (opt-in at the host: --odom / --vel-ego).  Same layouts as
+    // the sim publishes them (picrawler_body.gd: ego_heading, odom, place_in, vel_ego).
+    float                ego_heading = 0.0f;  // the gyro's yaw, integrated, UNWRAPPED (rad)
+    std::array<float, 3> odom{};              // [x m, y m, yaw rad] in the body frame at the last odom reset
+    std::array<float, 4> place_in{};          // [x/L, y/L, cos yaw, sin yaw], the place map's input
+    std::array<float, 2> vel_ego{};           // [stride_v.x, stride_v.y]: the honest form
 };
 
 class BrainInputBuilder {
@@ -319,6 +404,7 @@ public:
 
         // 1. Ego heading: dead-reckoned yaw about the body's up axis (sim: _ego_heading).
         ego_heading_ = wrap_pi(ego_heading_ + double(gyro.y) * in.dt);
+        yaw_unwrapped_ += double(gyro.y) * in.dt;     // the sim's _ego_heading never wraps; nor does this
 
         // 2. Joints: commanded pulse -> hinge angle -> servo forward model -> sim normalisation.
         const std::array<double, 12> cmd = hinge_angles_from_us(in.us, map_, us_per_rad_);
@@ -343,7 +429,23 @@ public:
 
         // 5. The zero-pose swing-detector input and the fused upright.
         t.feet_y_gravity_cmd_imu = feet_y_gravity_zero_pose(body_, up);
+        // 5. The swing-detector / corner-sensor input and the fused upright.  Zero pose by
+        //    default (parity with P-e as validated); the commanded FK when the config asks
+        //    for it (CMD_FK_SOURCE=1 -> --cmd-fk), which is what the corner integrator and the
+        //    swing clearance read in the sim.
+        t.feet_y_gravity_cmd_imu = cmd_fk_ ? feet_y_gravity_cmd_fk(body_, cmd, up)
+                                           : feet_y_gravity_zero_pose(body_, up);
+        t.feet_jac = feet_lift_gain(body_, cmd, up);
+        // The toes' horizontal positions at the same commanded pose: the support polygon for LoadPhaseGait's lift-off
+        // gate (the sim's reality.proprio.feet_xz: rest_inv * (lower * toe_off_c)).
+        for (int i = 0; i < 4; ++i) {
+            const Vec3f toe_c = body_.toe_body(i, cmd[size_t(i * 3 + 0)], cmd[size_t(i * 3 + 1)], cmd[size_t(i * 3 + 2)]);
+            t.feet_xz[size_t(2 * i)] = toe_c.x; t.feet_xz[size_t(2 * i + 1)] = toe_c.z;
+            // The toe tip along gravity, calibrated (BrainTopics::toe_y) -- the frame the floor calibration was fitted in.
+            t.toe_y[size_t(i)] = float(double(toe_c.dot(up)) + toe_calib_.apply(i, cmd[size_t(i * 3 + 0)], cmd[size_t(i * 3 + 2)]));
+        }
         t.upright = up.y;
+        t.up_body = {up.x, up.y, up.z};
 
         // 6. Foot sensors.  A failed read holds the last good values and says so.
         if (in.fsr_ok) last_fsr_ = in.fsr;
@@ -372,8 +474,27 @@ public:
         t.stride_v = {sv_.est().x, sv_.est().y};
         sv_prev_x_ = sv_.est().x;
         sv_prev_y_ = sv_.est().y;
+
+        // 8. Odometry (ogma::body::DeadReckon, the sim's integrator): stride_v under the
+        //    unwrapped heading, anchored at the last odom reset.  And vel_ego's honest form.
+        odom_.step(double(sv_.est().x), double(sv_.est().y), yaw_unwrapped_ - yaw_anchor_, in.dt);
+        t.ego_heading = float(yaw_unwrapped_);
+        t.odom = {float(odom_.x()), float(odom_.y()), float(odom_.yaw())};
+        auto cl11 = [](double v) { return float(v < -1.1 ? -1.1 : (v > 1.1 ? 1.1 : v)); };
+        t.place_in = {cl11(odom_.x() / odom_scale_), cl11(odom_.y() / odom_scale_),
+                      float(std::cos(odom_.yaw())), float(std::sin(odom_.yaw()))};
+        t.vel_ego = {sv_.est().x, sv_.est().y};
         return t;
     }
+
+    // place_in's x/y normaliser (the room's half-size plus a margin; the sim's odom_scale_m).
+    void set_cmd_fk(bool on) { cmd_fk_ = on; }
+    bool cmd_fk() const { return cmd_fk_; }
+    void set_toe_calib(const ToeCalib& c) { toe_calib_ = c; }
+    const ToeCalib& toe_calib() const { return toe_calib_; }
+        void set_odom_scale(double s) { odom_scale_ = s > 0.1 ? s : 0.1; }
+    // Re-anchor the odom frame at the current pose (the sim does this on a hard reset).
+    void reset_odom() { odom_.reset(); yaw_anchor_ = yaw_unwrapped_; }
 
     double ego_heading() const { return ego_heading_; }
 
@@ -388,10 +509,14 @@ private:
     ServoMapping map_;
     FsrModel     fsr_;
     double       us_per_rad_;
+    bool         cmd_fk_ = false;
+    ToeCalib     toe_calib_;          // zeros unless the host loads one (--toe-y)
     ogma::body::ServoForwardModel   lag_;
     ogma::body::StrideV             sv_;
     ogma::body::DistressAccumulator dist_;
     double ego_heading_ = 0.0, sv_prev_x_ = 0.0, sv_prev_y_ = 0.0;
+    double yaw_unwrapped_ = 0.0, yaw_anchor_ = 0.0, odom_scale_ = 2.0;
+    ogma::body::DeadReckon odom_;
     std::array<int, 4> last_fsr_{};
     std::array<ogma::body::Vec3f, 4> prev_toe_{};
     std::array<bool, 4> prev_loaded_{};
