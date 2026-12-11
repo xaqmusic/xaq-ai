@@ -287,10 +287,10 @@ here.
 ## 10. Open decisions
 
 1. **Branch base.** *Settled 2026-12-10:* the work is cut from `picrawler-dev`, which has the filter.
-2. **How the hidden velocity enters the vocabulary.** *Reopened 2026-12-10 by the truth reading (§11.3).* The path state was
-   agreed as primary and reads the rate too coarsely for balance. Proposed instead: nodes name the regime and each carries
-   a small continuous linear model over the last two readings and the command (the earlier option (b), merged with P3's
-   action-conditioned model); the path stays as the direction signal and as a measured arm. Awaiting the operator.
+2. **How the hidden velocity enters the vocabulary.** *Settled 2026-12-10 (operator, after §11.3; measured in §11.4):* the
+   EPM's nodes name the regime, and each carries a small linear head over the last change and the command, outside the EPM
+   and keyed by its winner. The rate lives in the head as a continuous number. The path and the history states were kept as
+   measured arms and lost.
 3. **How the planning horizon is reached.** Tick-level rollouts of ~50 steps through the local models, or planning over node
    visits (a few steps, each a dwell). Recommended: tick-level first (simple, cheap on this body), node-level as the arm that
    would transfer to the picrawler.
@@ -313,8 +313,9 @@ here.
 | P0, bench half | **built, gates pass.** The rig is `cpp_core/include/ogma/body/PendulumCart.hpp` (header-only); the bench is `cpp_core/bench/pendulum_cart_bench.cpp` (`--gate`, `--run`). 14 gates: energy to 2e-10 over 10 min (limit 1e-4), hanging period 1.0989 s (0.02 %), fall time constant 0.1749 s, command sign, speed limit, clipping, hard stop, limit switch, encoder and step count to half a count, determinism, friction only removes energy. Compiled standalone with g++; the CMake target is added and not yet built through CMake | 2026-12-10 |
 | P0, Godot half | **built**: `godot_host/src/PendulumCart.{hpp,cpp}` binds the session, `scenes/the_pendulum_cart.tscn` and `scripts/pendulum_cart_body.gd` draw it. The bench and the scene step one C++ session (`PendulumCartSession`), and their observation-trace hashes are compared (`pendulum_cart_bench --hash` against the scene's `RUN_END` line) | 2026-12-10 |
 | P1 | **built, gates pass** (§11.1). 50 Hz is enough; the drive's limits are enough; "upright" is fixed at ±10° and 1.0 rad/s | 2026-12-10 |
-| P2, truth reading | **done; it changes the design** (§11.3). The path state reads the rate too coarsely for balance; a node that selects a small linear read does it with 18 nodes. The three-arm filter build is on hold for the operator's call | 2026-12-10 |
-| P2 filter build, P3–P9 | not started | |
+| P2, truth reading | **done; it changed the design** (§11.3) | 2026-12-10 |
+| P2 (merged with P3) | **built, instrument only** (§11.4): a real EPM, the BeliefFilter and five readers under random commands. Node + linear head: 0.15° one tick ahead against a floor of 0.08°, rate 0.086 rad/s against 0.042 (differencing 0.26). Path and history arms lose to constant-rate extrapolation. The BeliefFilter's NIS is 0.49, outside its gate | 2026-12-10 |
+| P4–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
 velocity reading is the path state (decision 2, §4.1). Rig choices made in P0 that the plan had left unsaid: the drive clips a
@@ -450,3 +451,73 @@ different design.
 3. The BeliefFilter runs over the nodes as built. The came-from node is kept as a cheap second arm for the regime
    (direction of travel), where the truth reading says it earns its place.
 4. The three-arm comparison stays, with the arms now: node + linear model (primary), path state, history state.
+
+### 11.4 P2 results: the readers on a real EPM (2026-12-10; n = 20 × 600 s, graded on the last 120 s)
+
+`pendulum_cart_p2 [--disturbance D] [--min_insertion_error E]` (`cpp_core/bench/pendulum_cart_p2.cpp`). The rig is moved by
+random commands. A real EPM (identity encoder, `(sin θ, cos θ)` of the encoder reading, defaults) earns its nodes; five
+readers learn online, from the encoder and the command only, to predict the next reading. A reader is a key that picks a
+head each tick and the head's form; the heads sit outside the EPM, keyed by its winner, as the BeliefFilter's do. Multi-tick
+predictions roll the reader forward through the vocabulary (nearest prototype) under the commands in fact held, as the
+true-model filter is given them. Seeds: jostle 500+s, commands 700+s, disturbance 1100+s, s = 0..19.
+
+**Vocabulary** (disturbance 0.3): 31.7 ± 3.2 nodes, 30.8 baked, the winner changing 28 times a second. The second EPM, over
+the angle and the last change, grows 124 nodes and bakes 42.
+
+**Prediction of the angle, RMS degrees** (disturbance 0.3):
+
+| Reader | Heads | 1 tick | 5 ticks | 25 ticks | NIS | 1 tick, first minute |
+|---|---|---|---|---|---|---|
+| true-model filter (floor) | | 0.080 | 0.40 | 3.9 | | |
+| **node + linear** (primary) | 53 | **0.152 ± 0.044** | **1.03 ± 0.65** | **10.4 ± 5.6** | 0.93 | 0.48 |
+| node, came-from + linear | 292 | 0.195 | 1.40 | 16.2 | 0.81 | 0.81 |
+| history state, constant head | 2 461 | 1.80 | 12.0 | 118 | 1.02 | 4.30 |
+| path state, constant head | 2 957 | 2.34 | 12.6 | 122 | 1.03 | 2.20 |
+| node, constant head (control) | 235 | 9.82 | 48.6 | 229 | 1.00 | 9.04 |
+| constant rate from two readings | | 0.58 | 8.3 | 127 | | |
+| persistence | | 9.80 | 48.8 | 231 | | |
+
+**Inferred rate, RMS rad/s** (the reader's `(this change + predicted next change) / 2 ticks` against the truth):
+
+| Reader | All ticks | Upright |
+|---|---|---|
+| true-model filter (floor) | 0.042 | 0.032 |
+| **node + linear** | **0.086 ± 0.016** | 0.083 |
+| node, came-from + linear | 0.102 | 0.081 |
+| history state | 0.79 | 0.60 |
+| path state | 1.02 | 0.47 |
+| differencing two readings | 0.258 | 0.165 |
+
+Quiet rig (disturbance 0): node + linear 0.134° / 0.85° / 9.5° and 0.077 rad/s; floor 0.025° / 0.039° / 0.15° and 0.003 rad/s.
+Vocabulary width (disturbance 0.3): 17 nodes (`min_insertion_error` 0.08) give 0.147° / 0.91° / 10.3°; 57 nodes (0.005) give
+0.162° / 1.36° / 13.7°. The primary reader is flat across a threefold change in node count.
+
+**Gates** (§7, P2 and P3 merged):
+
+- *The vocabulary bakes:* yes, 31 of 32 nodes. That it stops growing was not measured separately.
+- *The inferred rate beats differencing:* yes, threefold (0.086 against 0.258), and it is twice the true-model floor.
+- *Prediction beats persistence at 1, 5 and 25 ticks and is read against the floor:* yes for node + linear, at 1.9×, 2.5×
+  and 2.6× the floor on the disturbed rig. Loud: it is 4× better than constant-rate extrapolation at one tick and 12× at 25,
+  and most of it is learned inside the first minute.
+- *Prediction given the command beats the same model blind to it* (P3's gate): not run as its own arm. The control (node,
+  constant head) is given the command bin and reads nothing; the linear head's command coefficient was not ablated.
+- *NIS in 0.7–1.4:* the primary reader's own, 0.93, passes. **The BeliefFilter's fails: 0.49** (its heads alone 0.48),
+  and its MAP node agrees with the EPM's winner 84 % of the time. Its Gaussian heads over a node's arc of the circle state
+  more spread than the readings have. Nothing consumes it yet; it is recorded as failing here and not tuned.
+
+**Verdicts.**
+
+- *Node + linear head:* **WORKING** as an instrument, in this context (random commands, the encoder channel, 20 seeds).
+  Not yet a finding: no perturbation stage, and nothing acts on it.
+- *Path state and history state as the carrier of the next reading:* **REFUTED in this context** (real EPM nodes,
+  command-binned constant heads, 10 minutes of learning). Both are worse than extrapolating the last change, at every
+  horizon. This is the full arm of §4.1 as a predictor, command included, so it stands beside §11.3's reading. Re-use
+  context as in §11.3.
+- *Came-from as a second key for the linear head:* **REFUTED in this context.** Five times the heads and a worse
+  prediction; the direction of travel is already in the head's own input (the last change).
+
+**What is not good enough yet.** At half a second the primary reader is 10° off (± 5.6° across seeds), and on the quiet rig
+that is sixty times the floor: the error there is the reader's own, not the rig's. A one-second swing-up horizon is 50
+ticks. Stage P4 (balance, a few ticks of horizon) can start on this; P5 will need a better long roll-out or a planner that
+does not need one. Candidates, none tried: growth where the head's error stays high (P9), a head that predicts in `(sin,
+cos)` instead of the raw change, and re-anchoring the roll-out on the belief.

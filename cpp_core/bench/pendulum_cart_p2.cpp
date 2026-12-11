@@ -1,0 +1,334 @@
+// =============================================================================
+// pendulum_cart_p2.cpp — stage P2 of the pendulum-cart bench: the brain's first parts, watching only
+// =============================================================================
+//
+// Plan: docs/plans-and-designs/pendulum_cart_bench_plan.md (§4.1, §11.3).  The rig is moved by random commands; a real EPM
+// earns its nodes over the pole's angle; and several READERS learn, online and from the brain's own sensors only, to
+// predict the next encoder reading.  Nothing here acts on the rig.  The truth (the simulator's angle and rate) grades.
+//
+// A reader is: a KEY that picks a head each tick, and the head's FORM.
+//
+//   node, constant        key (node, command bin)                  head: the mean next change            [control]
+//   node + linear         key  node                                head: change' ~ a + b*change + c*command   [primary]
+//   node, came + linear   key (node, came-from node)               head: the same linear form
+//   path, constant        key (node, came-from, pace, command bin) head: the mean next change            [the path arm]
+//   history, constant     key (node of a second EPM over angle and the last change, command bin)         [the history arm]
+//
+// "change" is this tick's encoder reading minus the last; "command" is the acceleration about to be held.  A linear head
+// is recursive least squares, graded by its own error.  The node names the regime; in the linear readers the pole's rate
+// lives as a continuous number inside the head.  The heads sit OUTSIDE the EPM, keyed by its winner, as the
+// BeliefFilter's decode heads do; the EPM is not changed.
+//
+// Graded (on the last --grade seconds of each run, after learning on all of it up to then):
+//   the angle 1, 5 and 25 ticks ahead, given the commands that were in fact held (as the true-model filter is given them);
+//   the consistency of the one-tick prediction (NIS: squared error over the head's own stated variance; 1 is honest);
+//   the rate the reader implies, (this change + the predicted next change) / 2 ticks, against the true rate.
+//
+//   pendulum_cart_p2 [--seeds 20] [--seconds 600] [--grade 120] [--disturbance 0] [--min_insertion_error 0.02]
+//
+// An instrument: nothing consumes these readers yet.
+
+#include <Eigen/Dense>
+
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <map>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "ogma/InProcessBus.hpp"
+#include "ogma/Topics.hpp"
+#include "ogma/modules/BeliefFilter.hpp"
+#include "ogma/modules/EPM.hpp"
+
+#include "ogma/body/PendulumCartReference.hpp"
+
+using namespace ogma::body;
+
+namespace {
+
+// ---- a head: recursive least squares on up to 3 features, with the variance of its own prior errors ------------------
+struct Head {
+    int d = 1;
+    double w[3] = {0, 0, 0}, P[3][3] = {{1e4, 0, 0}, {0, 1e4, 0}, {0, 0, 1e4}};
+    double n = 0, se = 0;                    // prior squared errors, for the stated variance
+    double predict(const double* x) const { double y = 0; for (int i = 0; i < d; ++i) y += w[i] * x[i]; return y; }
+    double variance(double fallback) const { return n >= 8 ? se / n : fallback; }
+    void update(const double* x, double y) {
+        const double e = y - predict(x);
+        if (n >= 1) { se += e * e; }
+        double Px[3] = {0, 0, 0}, xPx = 1.0;
+        for (int i = 0; i < d; ++i) for (int j = 0; j < d; ++j) Px[i] += P[i][j] * x[j];
+        for (int i = 0; i < d; ++i) xPx += x[i] * Px[i];
+        for (int i = 0; i < d; ++i) w[i] += Px[i] * e / xPx;
+        for (int i = 0; i < d; ++i) for (int j = 0; j < d; ++j) P[i][j] -= Px[i] * Px[j] / xPx;
+        if (n >= 1) n += 1; else n = 1;
+    }
+};
+
+int command_bin(double u) { return u < -6 ? 0 : u < -2 ? 1 : u <= 2 ? 2 : u <= 6 ? 3 : 4; }
+int pace_bucket(int d) { return d <= 1 ? 0 : d == 2 ? 1 : d <= 4 ? 2 : d <= 8 ? 3 : d <= 16 ? 4 : 5; }
+
+// ---- the path a winner takes: came-from and pace -------------------------------------------------------------------
+struct Path {
+    int node = -1, came = -1, d_prev = 0, d_now = 0;
+    void step(int winner) {
+        if (winner != node) { came = node; d_prev = d_now; d_now = 0; node = winner; }
+        ++d_now;
+    }
+    int pace() const { return pace_bucket(std::max(d_prev, d_now)); }
+};
+
+enum class Kind { NodeConst, NodeLinear, CameLinear, PathConst, HistConst };
+
+struct Reader {
+    const char* name; Kind kind;
+    std::unordered_map<int64_t, Head> heads;
+    double g_se = 0, g_n = 0;                               // global prior variance, the fallback
+    bool linear() const { return kind == Kind::NodeLinear || kind == Kind::CameLinear; }
+    int64_t key(Path const& pole, int hist_node, double u_next) const {
+        const int64_t b = command_bin(u_next);
+        switch (kind) {
+            case Kind::NodeConst:  return static_cast<int64_t>(pole.node + 1) * 8 + b;
+            case Kind::NodeLinear: return pole.node + 1;
+            case Kind::CameLinear: return static_cast<int64_t>(pole.node + 1) * 100003 + (pole.came + 1);
+            case Kind::PathConst:  return ((static_cast<int64_t>(pole.node + 1) * 100003 + (pole.came + 1)) * 8 + pole.pace()) * 8 + b;
+            case Kind::HistConst:  return static_cast<int64_t>(hist_node + 1) * 8 + b;
+        }
+        return 0;
+    }
+    // Predicted next change of the reading.  `var` is the head's stated variance for it.
+    double predict(int64_t k, double change, double u_next, double* var = nullptr) const {
+        auto it = heads.find(k);
+        const double x[3] = {1.0, change, u_next};
+        const double fb = g_n > 0 ? g_se / g_n : 1.0;
+        if (it == heads.end()) { if (var) *var = fb; return change; }      // an unseen state: the rate carries on
+        if (var) *var = it->second.variance(fb);
+        return it->second.predict(x);
+    }
+    void learn(int64_t k, double change, double u_next, double next_change) {
+        const double x[3] = {1.0, change, u_next};
+        Head& h = heads[k];
+        if (h.n == 0) { h.d = linear() ? 3 : 1; if (!linear()) h.w[0] = next_change; else { h.w[1] = 1.0; } }
+        const double e = next_change - h.predict(x);
+        g_se += e * e; g_n += 1;
+        h.update(x, next_change);
+    }
+};
+
+// ---- nearest known prototype, for rolling a prediction forward through the vocabulary ---------------------------------
+struct Protos {
+    std::vector<int> ids; std::vector<Eigen::VectorXf> ps; std::unordered_map<int, int> at;
+    void set(int id, Eigen::VectorXf const& p) {
+        auto it = at.find(id);
+        if (it == at.end()) { at[id] = static_cast<int>(ids.size()); ids.push_back(id); ps.push_back(p); } else ps[it->second] = p;
+    }
+    void drop(int id) {
+        auto it = at.find(id); if (it == at.end()) return;
+        const int i = it->second, last = static_cast<int>(ids.size()) - 1;
+        ids[i] = ids[last]; ps[i] = ps[last]; at[ids[i]] = i; ids.pop_back(); ps.pop_back(); at.erase(id);
+    }
+    int nearest(Eigen::VectorXf const& x) const {
+        int best = -1; float bd = 1e30f;
+        for (size_t i = 0; i < ps.size(); ++i) { const float d = (ps[i] - x).squaredNorm(); if (d < bd) { bd = d; best = ids[i]; } }
+        return best;
+    }
+};
+
+struct Sums { double se = 0, n = 0; void add(double e) { se += e * e; ++n; } double rms() const { return n > 0 ? std::sqrt(se / n) : 0.0; } };
+struct Stat {
+    std::vector<double> v; void add(double x) { v.push_back(x); }
+    double mean() const { double s = 0; for (double x : v) s += x; return v.empty() ? 0.0 : s / v.size(); }
+    double sd() const { if (v.size() < 2) return 0.0; const double m = mean(); double s = 0; for (double x : v) s += (x - m) * (x - m); return std::sqrt(s / (v.size() - 1)); }
+};
+
+std::shared_ptr<ogma::ConsensusToken> make_obs(Eigen::VectorXf const& v, uint64_t t) {
+    auto c = std::make_shared<ogma::ConsensusToken>();
+    c->tick_id = t; c->producer_id = "bench"; c->fused_embedding = v;
+    return c;
+}
+
+ogma::ParamMap epm_params(const char* modality, const char* topic, int dim, double min_insertion_error) {
+    return ogma::ParamMap{
+        {"modality_group", std::string("pcart")}, {"modality_name", std::string(modality)},
+        {"encoder_kind", std::string("identity")}, {"input_topic", std::string(topic)},
+        {"projection_dim", int64_t{dim}}, {"subtract_descending_prediction", false},
+        {"baking_threshold", int64_t{50}}, {"min_insertion_error", min_insertion_error},
+    };
+}
+
+const int KS[3] = {1, 5, 25};
+const int N_READERS = 5;
+
+struct Result {
+    Stat pred[N_READERS][3], nis[N_READERS], rate[N_READERS], rate_up[N_READERS], heads[N_READERS];
+    Stat ekf[3], pers[3], lin[3], ekf_rate, diff_rate, ekf_rate_up, diff_rate_up;
+    Stat nodes, baked, hnodes, hbaked, switches, bf_nis, bf_head_nis, bf_agree;
+    Stat early[N_READERS];                                 // one-tick error in the first minute, for the learning curve
+};
+
+void run_seed(int seed, double seconds, double grade, double disturbance, double mie, Result& R) {
+    PendulumCartParams p; p.disturbance = disturbance;
+    const int hz = static_cast<int>(std::lround(1.0 / p.tick_dt));
+    const int T = static_cast<int>(seconds * hz), g0 = T - static_cast<int>(grade * hz), eval_every = 5;
+    const double per = 2.0 * M_PI / p.encoder_counts, dt = p.tick_dt, deg = 180.0 / M_PI;
+
+    // Pass 1: the rig under random commands.  Everything the readers may use (encoder, command) and the grading truth.
+    PendulumCartSession ses; ses.configure(p, PendulumCartController::Random, false, static_cast<uint64_t>(seed));
+    std::vector<int64_t> enc(T); std::vector<double> us(T), th(T), om(T);
+    std::vector<PendulumCartEkf> snaps; snaps.reserve(T / eval_every + 2);
+    for (int t = 0; t < T; ++t) {
+        us[t] = ses.tick(); enc[t] = ses.rig().observe().encoder; th[t] = ses.rig().truth().theta; om[t] = ses.rig().truth().omega;
+        if (t % eval_every == 0) snaps.push_back(ses.ekf());
+    }
+
+    // Pass 2: the brain's parts, in order, causally.
+    ogma::InProcessBus bus;
+    ogma::EPM epm; epm.set_id("epm_pole");
+    epm.on_setup(&bus, epm_params("pole", "obs.pole", 2, mie));
+    ogma::EPM epmh; epmh.set_id("epm_polehist");
+    epmh.on_setup(&bus, epm_params("polehist", "obs.polehist", 3, mie));
+    ogma::BeliefFilter bf; bf.set_id("bf");
+    bf.on_setup(&bus, ogma::ParamMap{{"reality_topic", std::string("reality.pcart.pole")}, {"obs_topic", std::string("obs.raw")},
+                                     {"head_update", std::string("own")}});
+    Reader readers[N_READERS] = {{"node, constant", Kind::NodeConst, {}}, {"node + linear", Kind::NodeLinear, {}},
+                                 {"node, came + linear", Kind::CameLinear, {}}, {"path, constant", Kind::PathConst, {}},
+                                 {"history, constant", Kind::HistConst, {}}};
+    Protos protos, hprotos; Path path; int hist_node = -1;
+    // the last change, scaled for the history EPM by its own running spread (frozen once it has varied: an adaptive
+    // normaliser is part of the encoder)
+    double d_ss = 0; int d_n = 0; double d_scale = 0.0;
+    int64_t switches = 0; int last_winner = -1;
+    Sums s_pred[N_READERS][3], s_nis[N_READERS], s_rate[N_READERS], s_rate_up[N_READERS], s_early[N_READERS];
+    Sums s_ekf[3], s_pers[3], s_lin[3], s_ekf_rate, s_diff_rate, s_ekf_rate_up, s_diff_rate_up;
+    int64_t pending_key[N_READERS]; bool pending = false; double pend_change = 0, pend_u = 0, pend_pred[N_READERS], pend_var[N_READERS];
+
+    for (int t = 1; t + 1 < T; ++t) {
+        const double theta = M_PI + enc[t] * per, change = (enc[t] - enc[t - 1]) * per;
+        // learn from the reading that just arrived
+        if (pending) for (int r = 0; r < N_READERS; ++r) {
+            const double e = change - pend_pred[r];
+            if (t >= g0) { s_pred[r][0].add(e * deg); s_nis[r].add(e / std::sqrt(std::max(pend_var[r], 1e-18))); }
+            if (t >= hz && t < 61 * hz) s_early[r].add(e * deg);
+            readers[r].learn(pending_key[r], pend_change, pend_u, change);
+        }
+        if (d_scale == 0.0) { d_ss += change * change; if (++d_n >= 500) d_scale = 0.7 / std::max(1e-9, std::sqrt(d_ss / d_n)); }
+
+        bus.begin_tick(static_cast<uint64_t>(t));
+        Eigen::VectorXf o2(2); o2 << static_cast<float>(std::sin(theta)), static_cast<float>(std::cos(theta));
+        Eigen::VectorXf o3(3); o3 << o2(0), o2(1), static_cast<float>(change * d_scale);
+        bus.publish("obs.pole", make_obs(o2, static_cast<uint64_t>(t)));
+        bus.publish("obs.polehist", make_obs(o3, static_cast<uint64_t>(t)));
+        epm.tick(static_cast<uint64_t>(t)); epmh.tick(static_cast<uint64_t>(t));
+        auto raw = std::make_shared<ogma::ProprioToken>();
+        raw->tick_id = static_cast<uint64_t>(t); raw->producer_id = "bench"; raw->values = o2;
+        bus.publish("obs.raw", raw);
+        bf.tick(static_cast<uint64_t>(t));
+        bus.end_tick();
+        auto tok = std::dynamic_pointer_cast<const ogma::RealityToken>(bus.last_value("reality.pcart.pole"));
+        auto tokh = std::dynamic_pointer_cast<const ogma::RealityToken>(bus.last_value("reality.pcart.polehist"));
+        if (tok) { for (int id : tok->pruned_ids) protos.drop(id); if (tok->winner_prototype.size() == 2) protos.set(tok->winner_id, tok->winner_prototype);
+                   if (tok->winner_id != last_winner) { ++switches; last_winner = tok->winner_id; } path.step(tok->winner_id); }
+        if (tokh) { for (int id : tokh->pruned_ids) hprotos.drop(id); if (tokh->winner_prototype.size() == 3) hprotos.set(tokh->winner_id, tokh->winner_prototype); hist_node = tokh->winner_id; }
+
+        // predict the next reading, given the command about to be held
+        const double u_next = us[t + 1];
+        for (int r = 0; r < N_READERS; ++r) {
+            pending_key[r] = readers[r].key(path, hist_node, u_next);
+            pend_pred[r] = readers[r].predict(pending_key[r], change, u_next, &pend_var[r]);
+        }
+        pending = true; pend_change = change; pend_u = u_next;
+
+        if (t < g0) continue;
+        const double th_w = wrap_pi(th[t]); const bool up = std::abs(th_w) < 10.0 * M_PI / 180.0 && std::abs(om[t]) < 1.0;
+        for (int r = 0; r < N_READERS; ++r) {
+            const double rate = (change + pend_pred[r]) / (2.0 * dt);
+            s_rate[r].add(rate - om[t]); if (up) s_rate_up[r].add(rate - om[t]);
+        }
+        s_diff_rate.add(change / dt - om[t]); if (up) s_diff_rate_up.add(change / dt - om[t]);
+        if (t % eval_every != 0) continue;
+        PendulumCartEkf const& e = snaps[t / eval_every];
+        s_ekf_rate.add(e.omega() - om[t]); if (up) s_ekf_rate_up.add(e.omega() - om[t]);
+        // references on the same ticks
+        for (int i = 0; i < 3; ++i) {
+            const int k = KS[i]; if (t + k >= T) continue;
+            s_ekf[i].add((e.predict_theta(&us[t + 1], k) - th[t + k]) * deg);
+            s_pers[i].add((theta - th[t + k]) * deg);
+            s_lin[i].add((theta + change * k - th[t + k]) * deg);
+        }
+        // each reader rolled forward through the vocabulary, 5 and 25 ticks
+        for (int r = 0; r < N_READERS; ++r) {
+            Path pp = path; int hn = hist_node; double a = theta, c = change;
+            for (int k = 1; k <= 25 && t + k < T; ++k) {
+                const double un = us[t + k];
+                const double nc = readers[r].predict(readers[r].key(pp, hn, un), c, un);
+                a += nc; c = nc;
+                if (k == 5)  s_pred[r][1].add((a - th[t + k]) * deg);
+                if (k == 25) s_pred[r][2].add((a - th[t + k]) * deg);
+                if (k == 25) break;
+                Eigen::VectorXf q2(2); q2 << static_cast<float>(std::sin(a)), static_cast<float>(std::cos(a));
+                if (readers[r].kind == Kind::HistConst) { Eigen::VectorXf q3(3); q3 << q2(0), q2(1), static_cast<float>(c * d_scale); hn = hprotos.nearest(q3); }
+                else pp.step(protos.nearest(q2));
+            }
+        }
+    }
+    for (int r = 0; r < N_READERS; ++r) {
+        for (int i = 0; i < 3; ++i) R.pred[r][i].add(s_pred[r][i].rms());
+        R.nis[r].add(s_nis[r].n > 0 ? s_nis[r].se / s_nis[r].n : 0.0);
+        R.rate[r].add(s_rate[r].rms()); R.rate_up[r].add(s_rate_up[r].rms()); R.heads[r].add(static_cast<double>(readers[r].heads.size()));
+        R.early[r].add(s_early[r].rms());
+    }
+    for (int i = 0; i < 3; ++i) { R.ekf[i].add(s_ekf[i].rms()); R.pers[i].add(s_pers[i].rms()); R.lin[i].add(s_lin[i].rms()); }
+    R.ekf_rate.add(s_ekf_rate.rms()); R.diff_rate.add(s_diff_rate.rms()); R.ekf_rate_up.add(s_ekf_rate_up.rms()); R.diff_rate_up.add(s_diff_rate_up.rms());
+    R.nodes.add(epm.node_count()); R.baked.add(epm.baked_count()); R.hnodes.add(epmh.node_count()); R.hbaked.add(epmh.baked_count());
+    R.switches.add(switches / seconds);
+    R.bf_nis.add(bf.nis_mean()); R.bf_head_nis.add(bf.head_nis_mean());
+    auto d = bf.diag_snapshot();
+    R.bf_agree.add(d.contains("agree_with_epm") ? d["agree_with_epm"].get<double>() : -1.0);
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    int seeds = 20; double seconds = 600, grade = 120, disturbance = 0.0, mie = 0.02;
+    for (int i = 1; i < argc; ++i) {
+        std::string a = argv[i];
+        auto val = [&]() -> const char* { if (i + 1 >= argc) { std::fprintf(stderr, "%s needs a value\n", a.c_str()); std::exit(2); } return argv[++i]; };
+        if      (a == "--seeds") seeds = std::atoi(val());
+        else if (a == "--seconds") seconds = std::atof(val());
+        else if (a == "--grade") grade = std::atof(val());
+        else if (a == "--disturbance") disturbance = std::atof(val());
+        else if (a == "--min_insertion_error") mie = std::atof(val());
+        else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
+    }
+    Result R;
+    for (int s = 0; s < seeds; ++s) run_seed(s, seconds, grade, disturbance, mie, R);
+    std::printf("P2  %d seeds x %.0f s of random commands at 50 Hz, disturbance %.2f; graded on the last %.0f s\n", seeds, seconds, disturbance, grade);
+    std::printf("  seeds: jostle 500+s, commands 700+s, disturbance 1100+s, s = 0..%d\n", seeds - 1);
+    std::printf("\nVOCABULARY (the EPM, min_insertion_error %.3f)\n", mie);
+    std::printf("  pole angle EPM          nodes %.1f +- %.1f   baked %.1f   winner changes %.1f per s\n", R.nodes.mean(), R.nodes.sd(), R.baked.mean(), R.switches.mean());
+    std::printf("  angle + last change EPM nodes %.1f +- %.1f   baked %.1f\n", R.hnodes.mean(), R.hnodes.sd(), R.hbaked.mean());
+    std::printf("  belief filter over the pole EPM: NIS %.3f   its heads alone %.3f   MAP agrees with the winner %.3f\n", R.bf_nis.mean(), R.bf_head_nis.mean(), R.bf_agree.mean());
+    std::printf("\nPREDICTION of the angle, RMS degrees                 1 tick      5 ticks     25 ticks      NIS   heads   1 tick, first minute\n");
+    std::printf("  %-34s %14.4f %12.3f %12.2f\n", "true-model filter (floor)", R.ekf[0].mean(), R.ekf[1].mean(), R.ekf[2].mean());
+    for (int r = 0; r < N_READERS; ++r) {
+        static const char* names[N_READERS] = {"node, constant", "node + linear", "node, came + linear", "path, constant", "history, constant"};
+        std::printf("  %-34s %8.4f+-%.4f %6.3f+-%.3f %7.2f+-%.2f %8.2f %7.0f %10.4f\n", names[r], R.pred[r][0].mean(), R.pred[r][0].sd(),
+                    R.pred[r][1].mean(), R.pred[r][1].sd(), R.pred[r][2].mean(), R.pred[r][2].sd(), R.nis[r].mean(), R.heads[r].mean(), R.early[r].mean());
+    }
+    std::printf("  %-34s %14.4f %12.3f %12.2f\n", "constant rate from two readings", R.lin[0].mean(), R.lin[1].mean(), R.lin[2].mean());
+    std::printf("  %-34s %14.4f %12.3f %12.2f\n", "persistence", R.pers[0].mean(), R.pers[1].mean(), R.pers[2].mean());
+    std::printf("\nINFERRED RATE, RMS rad/s                       all ticks      upright (within 10 deg, below 1 rad/s)\n");
+    std::printf("  %-34s %12.4f %12.4f\n", "true-model filter (floor)", R.ekf_rate.mean(), R.ekf_rate_up.mean());
+    for (int r = 0; r < N_READERS; ++r) {
+        static const char* names[N_READERS] = {"node, constant", "node + linear", "node, came + linear", "path, constant", "history, constant"};
+        std::printf("  %-34s %7.4f+-%.4f %12.4f\n", names[r], R.rate[r].mean(), R.rate[r].sd(), R.rate_up[r].mean());
+    }
+    std::printf("  %-34s %12.4f %12.4f\n", "differencing two readings", R.diff_rate.mean(), R.diff_rate_up.mean());
+    return 0;
+}
