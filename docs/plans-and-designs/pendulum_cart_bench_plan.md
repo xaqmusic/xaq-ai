@@ -1,0 +1,299 @@
+# The pendulum cart — a small bench for the growing Bayesian filter as a driver
+
+*Plan, 2026-12-10 (operator + Claude). Nothing here is built. The companion explainer for an outside reader is
+[`docs/reports/pendulum_cart_bench.html`](../reports/pendulum_cart_bench.html), published as an Artifact and updated as
+stages land. Parent threads: [`generator_and_belief_filter.md`](generator_and_belief_filter.md) (the filter's primitives, G1–G5),
+[`stepper_body_motion_filter_plan.md`](stepper_body_motion_filter_plan.md) (the same idea on the picrawler's stepper), the
+[Kalman charter](epm_kalman_lessons_plan.md). The first two live on `picrawler-dev`.*
+
+---
+
+## 0. Why
+
+**The operator, 2026-12-10:** progress with the growing Bayesian filter on the picrawler's stepping is slow, and the stepper is
+too complex a paradigm to verify that the approach works. Go back to a cart and pole with the filter as the driver. Not the
+Gym task (which resets when the pole passes 12°): the continuous embodiment, a cart on a belt with a pole that rotates freely
+about one end and carries a weight at the other. The brain's error is the time the pole is not vertical. Sensory inputs mimic
+a real rig as closely as possible and pose a useful robotics problem.
+
+**What the stepper bench cannot give and this one can:**
+
+| | picrawler stepper | pendulum cart |
+|---|---|---|
+| true state | 18 joints, contacts, terrain; unknown on the robot | 4 numbers, known exactly in the simulator |
+| optimum | none known | closed form: an extended Kalman filter with the true model (estimation), LQR plus energy pumping (control) |
+| a fatal event | falls, jams, a burned servo | none: a fallen pole is another state |
+| run cost | ~52 ticks/s in Godot | an ODE: thousands of ticks/s headless |
+| scaffold under the learner | a frozen hand-written planner | none |
+| what the filter must supply | a residual on a kinematic prior | everything: state, velocity, the effect of action, a plan |
+
+**What it tests that is still missing in the substrate.** The generator note's table lists the Kalman elements: the measurement
+model (Generator, `WORKING`), the belief (BeliefFilter, `WORKING` on the bench, an instrument on the body), and **control B —
+the effect of an action — `not built`** (its G4). The BeliefFilter's transitions are `T(i → j)`: they carry no action, and
+nothing consumes its output. The pendulum cart cannot be driven without both. It is the smallest body on which the filter has to
+close the loop.
+
+## 1. The rig being mimicked
+
+The common hobby and teaching build. Every number below is a default for the simulator and a parameter, not a tuned constant.
+
+| Part | Real rig | Simulator default |
+|---|---|---|
+| Rail | linear rail or V-slot, 0.8–1.0 m | travel ±0.40 m between the limit switches, hard stops 2 cm beyond |
+| Drive | toothed belt looped over two pulleys, the cart clamped to it, a stepper on one pulley | the cart is moved **kinematically**: the action is a commanded acceleration |
+| Stepper limits | torque falls with speed; beyond the envelope it skips steps | `|a| ≤ 15 m/s²`, `|v| ≤ 1.5 m/s`; skipped steps are a later perturbation, off at first |
+| Cart position | the step count (200 steps × 16 microsteps on a 40 mm/rev pulley = 12.5 µm) | exact unless steps are skipped; homed on a limit switch at start |
+| Limit switches | one at each end, also used for homing | two binary channels |
+| Pole | a rod on a bearing, a weight at the free end, rotates through 360° | effective length `L` = 0.30 m, small viscous and Coulomb pivot friction |
+| Pole angle | incremental optical encoder on the pivot shaft, 600 lines → 2400 counts/rev (0.15°) | counts, zeroed where the pole hangs at rest at power-on; no absolute reference, no velocity |
+| Loop rate | 200 Hz–1 kHz on a microcontroller | the brain at 50 Hz (the repo's tick), physics at 1 kHz with the command held between ticks |
+
+**Dynamics** (θ from upright, positive toward +x; the cart's acceleration `u` is the command after the stepper's limits):
+
+```
+L · θ̈ = g · sin θ − u · cos θ − friction(θ̇)        ẍ = u
+```
+
+One free degree of freedom. Hanging period 2π√(L/g) = 1.10 s; time constant of the fall from upright √(L/g) = 0.175 s, or
+8.7 brain ticks. At 1 rad/s the encoder moves 7.6 counts a tick, so a velocity taken by differencing has a resolution of
+0.13 rad/s: velocity must be inferred.
+
+**The existing Gym body stays as it is.** `cart_body.gd` and its configs are the pre-doctrine CartPole-v1 bridge (bang-bang
+force, the angle divided by 12°, `hit`/`miss` reward events into a dopamine and Q-table path). It is an interesting artifact and
+a possible baseline; the new body is a new script and scene.
+
+## 2. The error (rewrite rule)
+
+The behaviour wanted is "swing the pole up and hold it there". The error it minimises:
+
+- **A prior over what the brain senses, not a reward.** The brain expects to sense the weight above the pivot and still, and
+  the cart away from the rail's ends. In encoder terms the reference is the one the rig gives for free: the pole hangs at rest
+  at power-on, and upright is half a turn from there.
+- **Per tick:** the surprise of the current observation under that prior. With the encoder: `1 − cos θ`, the inferred angular
+  rate, and the limit switches. Each term is scaled by its own running spread (CLAUDE.md §5.5), never by a constant.
+- **Channel check (rewrite rule step 2):** the encoder carries θ directly; the rate is not sensed and is the filter's to infer;
+  the rail's ends are sensed only at the switches, and the step count carries position between them. No hidden state is without a
+  channel.
+- **"Time vertical" is the metric the operator reads, not the signal the brain descends** (§6).
+
+## 3. Sensor progression (agreed 2026-12-10)
+
+| Order | Channel | Robotics problem | Notes |
+|---|---|---|---|
+| 1 | step count, limit switches, pivot encoder | quantisation; no velocity; an incremental zero | the base, cheapest to grade against the simulator's truth |
+| 2 | IMU on the pole (gyro + accelerometer) | gyro bias and drift; an accelerometer that mixes gravity with motion | how a balancing robot or a legged trunk senses tilt; fusion with channel 1; then lesion the encoder |
+| 3 | camera on the frame | pose from pixels, a frame or two of latency, blur on a fast swing | the visual EPM path; fusion; lesion test |
+
+**A property of the pole IMU that the build must respect.** For an accelerometer at distance `r` from the pivot of a freely
+pivoting pole, the dynamics above give
+
+```
+tangential:  f_t = (r/L − 1) · (g · sin θ − u · cos θ)
+radial:      f_r = g · cos θ + u · sin θ − r · θ̇²
+```
+
+- Mounted at the weight (`r = L`, the centre of percussion), the tangential axis reads **zero at every angle**: the pole falls
+  as fast as gravity pulls that point, so the sensor feels no tilt. Only pivot friction shows.
+- The radial axis carries `cos θ`, which is flat at upright (insensitive exactly where balance happens) and mixed with the
+  centripetal term.
+- Mounted near the pivot (`r` small) the tangential axis reads `−(g sin θ − u cos θ)`: tilt, mixed with the cart's own commanded
+  acceleration, which the brain knows.
+- So the mount position is a design choice of the channel (open decision 4), the gyro is the workhorse, and the tilt reference
+  has to come from the model: this is a harder and more useful fusion problem than a trunk IMU, where the body is held against
+  gravity by its legs.
+
+## 4. The architecture under test
+
+```
+ step count, switches, encoder counts            last command u
+              │                                        │
+              ▼                                        │
+   observation (sin, cos, x, switches)                 │
+              │                                        │
+              ▼                                        │
+   EPM  ─── nodes earned over the pole's states ───┐   │
+              │ winner, TLE                        │   │
+              ▼                                    ▼   ▼
+   BeliefFilter: belief over path states  action-conditioned model, per node:
+   (predict, correct, NIS)                next observation ≈ A_k · o + B_k · u   (RLS, graded by its own error)
+              │                                    │
+              └──────────────┬─────────────────────┘
+                             ▼
+        selection: expected free energy over a short horizon of candidate commands
+        (risk = predicted surprise under the prior of §2; epistemic = the model's own uncertainty)
+                             │
+                             ▼
+                 commanded cart acceleration → stepper limits → belt → cart → pole
+```
+
+Parts, with their state today:
+
+1. **Observation and conditioning.** `(sin θ, cos θ)` from the counts, the step count scaled by the rail, the switches. The
+   common mode is small here, but rule 2 of CLAUDE.md §0 still applies: the cart's position and the pole's angle have different
+   scales and rates. The hidden velocity enters through the path (§4.1).
+2. **EPM** (built). Its vocabulary grows over the cylinder of pole states. Diagnostics as on any body: nodes, baked, TLE.
+3. **BeliefFilter** (built on `picrawler-dev`, instrument). Used unchanged first; its consistency statistic (NIS ≈ 1) is the
+   first gate.
+4. **Action-conditioned model** (not built; generator note §3.3, G3/G4). Per node, a local linear model from the observation and
+   the command to the next observation, by the DescendingPredictor's true RLS (charter K6). Near upright this is a linear system
+   and the per-node model is exactly what a Kalman filter's F and B are; across the swing the nodes tile a nonlinear one.
+5. **Selection** (not built). Expected free energy over candidate command sequences rolled through 3 and 4. Balance needs a
+   horizon of a few ticks. **Swing-up needs about a second**, because from hanging the one-step change in the error is zero for
+   every command: this bench does not pass with the arbiter's one-step horizon
+   ([loop recipe](loop_and_arbitration_recipe.md)). How the horizon is reached is open decision 3.
+6. **Growth from generative failure** (generator note §3.4, G5, not built). Where the per-node model's error stays high after
+   baking, the node should split. The swing's fast region is where this would show.
+
+No reward, no teacher, no clusterer besides the EPM, no scripted swing-up. The reference controller of §5 is an instrument and
+never an input.
+
+### 4.1 Velocity from the path (agreed 2026-12-10, operator's proposal)
+
+The encoder reports angle and nothing else. The rate is read from **the path the winner takes through the EPM's graph**, not
+from differencing the encoder and not, at first, from a history in the EPM's input. The operator's earlier use of the path was
+a supervised classifier for audio events and binaural direction (private `ami-awen` repo; path plus nodes beat a kNN control).
+That result motivates the arm; the design below is derived for this problem, which differs in four ways: the estimate is needed
+now and not after the sequence ends, the brain's own command bends the path, the target is the next token and not a label, and
+the resolution needed changes across the state space.
+
+**What the path measures.** Entering node `j` from node `i` after `d` ticks in `i` is a measurement of latent velocity:
+`(c_j − c_i) / (d · dt)`, with `c` the node centres. Three pieces of evidence, all already in the RealityToken stream:
+
+1. *Came-from*: the last different winner. It gives the sign of the rate.
+2. *Pace*: the ticks the last crossing took. It gives the size of the rate, to the resolution of the node's width.
+3. *Not having left yet*: staying in `j` longer than the last crossing took means the pole has slowed. Absence of a crossing is
+   an observation, and it arrives every tick.
+
+**The state the filter believes over.** `s = (j, i, p)`: the current node, the came-from node, and a pace bucket
+`p = bucket(max(d_prev, d_now))` on a log scale (1, 2, 3–4, 5–8, 9–16, 17+ ticks). Only pairs `(i, j)` that have occurred
+exist, so the table is sparse; on this pole's ring it is about nodes × 2 directions × 6 paces. A fast pole that jumps a node per
+tick appears as a pair that is not a graph edge, and the hop is its pace.
+
+**What is learned.** Per tick, counted with the BeliefFilter's Dirichlet smoothing: `P(s' | s, u)`, where `s'` is either "still
+in `j`" with the pace advanced, or "entered `k` from `j`". This is a duration model per node (a semi-Markov chain) made
+tick-level so the command can act inside a dwell. A node entered counts once however long the dwell
+(memory: *a dwell is one observation*); the per-tick stay/leave counts are the hazard, not repeated sightings.
+
+**Reversals and flicker.** A pole at the top of its swing enters `j` from `i`, slows, and returns to `i`: that reversal is real
+and is the most informative event on the path. A pole resting on a node boundary dithers between two winners with the encoder's
+last count: that is not. The winner changes only when the challenger wins by a margin of one encoder count.
+
+**The cart.** The pole's motion depends on the command and not on where the cart is or how fast it moves, so the path is taken
+over a pole-only vocabulary. The cart's position is the step count and enters selection through the rail term of the prior.
+Whether the cart gets its own EPM or stays a raw term is open decision 8.
+
+**Where it is expected to be enough, and where not.**
+
+- *Swing-up*: the energy-pumping reference needs only the sign of `θ̇ · cos θ`, which is (node, came-from). Expected sufficient.
+- *Balance*: at 0.2 rad/s a 5° node takes ~22 ticks to cross and the fall's time constant is 8.7 ticks. Reading that rate
+  within two ticks needs nodes of ~0.5° (three encoder counts) near upright. The vocabulary must be fine there and coarse
+  elsewhere, which is growth where prediction keeps failing (G5, stage P9) and not a hand-set grid.
+- *Risk*: slow passes near upright are rare under random commands, so those states fill slowly until swing-up starts
+  delivering the pole there with little energy left.
+
+**How it is settled (stage P2).** Three arms on the same recorded runs, graded on 1-, 5- and 25-tick prediction against the EKF
+floor: node only (control, expected to fail); path state (primary); two-reading history in the EPM's input (comparison). First,
+before any learning, an instrument reading from the simulator's truth: the spread of the true rate within each node, within
+each path state, and the floor's, swept over node width. It says what node width the path needs near upright.
+
+**Guard.** A `state` option on the BeliefFilter (`node` default, `path`); with `node` the module is byte-identical.
+
+## 5. Instruments and references
+
+Built in stage P1, before any learner is graded:
+
+- **Estimation floor:** an extended Kalman filter given the true model and noise, on the same observations. Every prediction
+  the learned filter makes is read against it and against persistence.
+- **Control ceiling:** energy pumping for the swing-up handing to LQR near upright, with the true state. It answers "what does
+  a solved rig score on this metric with these stepper limits".
+- **Control floors:** zero command, random commands, and a one-step greedy descent of §2's error (expected to fail the
+  swing-up; it is the control that shows the horizon matters).
+- **Truth** (θ, θ̇ from the simulator) is used for grading only and is never published to the brain.
+
+## 6. Metrics
+
+| Metric | Blind to | Read with |
+|---|---|---|
+| **upright share**: ticks with the pole within ±10° of upright **and** below a rate threshold | a slow drift through the band | longest hold |
+| raw share within the band (no rate condition) | a spinning pole, which crosses upright every turn | reported only to show the gap |
+| **longest continuous hold**, and the distribution of holds | one lucky hold | upright share, count of holds |
+| **time to first hold** from hanging, and after each fall | a rig that never falls | catches per fall |
+| cart: RMS position, limit-switch hits, time against a stop | — | a hold that pins the cart at an end is not a hold |
+| command: RMS acceleration, share of ticks at the stepper's limit | — | the same balance bought with a saturated drive is worse |
+| filter: NIS, k-step prediction error against the floor and persistence, inferred-rate error against truth | — | per node where counts allow |
+| vocabulary: nodes, baked, TLE, growth after a perturbation | — | liveness, as on the Cell |
+
+The unit for a rare outcome is the event (a fall, a catch), not the run (memory: *a rare outcome needs events, not runs*). A
+hold counts once however long it lasts (*a dwell is one observation*).
+
+## 7. Stages and gates
+
+One lever at a time, every stage off by default, seed-averaged. n = 6 is a signal; a finding needs n ≥ 20 varied seeds and the
+perturbation stage.
+
+| Stage | Build | Gate (measured) |
+|---|---|---|
+| P0 | **The rig**: the dynamics, stepper limits, encoder counts, switches, as one small C++ body used by a headless bench and by a Godot scene for watching | zero command and zero friction conserve energy to 1e-4 over 10 min; hanging period within 1 % of 1.10 s; the same command sequence gives the same trace in the bench and in Godot; hitting a stop does not blow up |
+| P1 | **Instruments and references** (§5) and the metric script (§6) | the EKF's NIS ≈ 1; the reference controller swings up and holds within the stepper's limits, or the limits are wrong for this pole and are revisited; the floors score as predicted |
+| P2 | **The filter as an instrument** under random commands: EPM + BeliefFilter over channel 1, in three arms (§4.1): node only, path state, two-reading history | first the truth reading of rate spread per state against node width; then: the vocabulary bakes and stops growing; NIS in 0.7–1.4; the path arm's inferred rate beats differencing and the node-only arm; 1-, 5- and 25-tick prediction beats persistence and is read against the EKF floor |
+| P3 | **The action-conditioned model**, instrument | prediction given the command beats the same model blind to it at every horizon; its error concentrates in nameable nodes (the fast swing); frozen, it predicts a held-out run |
+| P4 | **Balance**: selection on, the pole placed near upright at start (as a hand does on a real rig), no reset when it falls | upright share and longest hold against the floors and the ceiling; a loud result is minutes of hold within the first minutes, on every seed |
+| P5 | **Swing-up** from hanging | time to first hold; catches per fall; the one-step greedy floor fails where the horizon succeeds |
+| P6 | **Perturbation (d)**: a tap on the pole, a weight added to the end mid-run, skipped steps, an encoder dropout | the belief's surprise spikes, the vocabulary or the local models adapt, the hold returns; recovery time reported |
+| P7 | **Pole IMU** as a second channel, then the encoder lesioned mid-run | fusion beats either channel; the hold survives the lesion |
+| P8 | **Camera** as a third channel | the visual vocabulary separates pole angles (conditioning first); the hold survives on vision alone at some stated cost |
+| P9 | **Growth from generative failure** (G5), if P3 shows persistent local error | split nodes lower the model's error where they split |
+
+A real rig (a stepper, a belt, an encoder, a microcontroller) is within reach if the simulator stages pass; it is not planned
+here.
+
+## 8. Where it lives
+
+- `cpp_core`: the rig body and the references in a bench beside `epm_kalman_bench` (the fast path, n = 20 in seconds).
+- `godot_host`: a new scene and body script that step the same C++ body and publish the same topics, for watching in the
+  inspector. The Gym cart-pole scene is untouched.
+- Topics: `reality.proprio.*` for the step count, switches and encoder; `action.out` for the command.
+- **Branch base:** the BeliefFilter, the Generator and the bench scenarios S7–S10 are on `picrawler-dev`, not on `master`. The
+  work branches from `picrawler-dev` (open decision 1).
+
+## 9. Doctrine checks
+
+- **Rewrite rule:** §2. No swing-up or balance behaviour is written; both are the descent of one prior's surprise.
+- **EPM first:** the only vocabulary is the EPM's. The filter and the local models read its nodes.
+- **No reward:** the reward events of the Gym body are not used. The prior is a homeostatic set point on sensed quantities.
+- **Markov blanket:** counts, switches, the brain's own command; later a gyro, an accelerometer, a camera on the frame. The
+  simulator's θ and θ̇ are grading only.
+- **No oracle:** the reference controller and the EKF with the true model are instruments.
+- **Scaffolds named:** the `(sin, cos)` reduction of the counts; the homing move at start; placing the pole near upright in P4.
+- **Never tune to a scale:** every term of the surprise and every noise level comes from running statistics.
+
+## 10. Open decisions
+
+1. **Branch base.** *Settled 2026-12-10:* the work is cut from `picrawler-dev`, which has the filter.
+2. **How the hidden velocity enters the vocabulary.** *Settled 2026-12-10:* through the path state of §4.1, rebuilt for this
+   problem. A two-reading history in the EPM's input is the comparison arm at P2. A small continuous state per node (a
+   switching linear filter, as in the stepper's body-motion filter) is held back unless both fall short near upright.
+3. **How the planning horizon is reached.** Tick-level rollouts of ~50 steps through the local models, or planning over node
+   visits (a few steps, each a dwell). Recommended: tick-level first (simple, cheap on this body), node-level as the arm that
+   would transfer to the picrawler.
+4. **The command set.** A handful of fixed accelerations, or a continuous value. Recommended: a small symmetric set first.
+5. **The pole IMU's mount** (§3): near the pivot (tilt readable), at the weight (tilt unreadable from the accelerometer, gyro
+   only), or both as arms. Recommended: mid-pole, with the weight-mounted case as the hard arm.
+6. **Loop rate.** 50 Hz as the rest of the repo, or 100 Hz as an arm if P1's reference controller is marginal at 50.
+7. **The rate threshold and band of "upright"** in §6: fixed by P1 from what the reference controller holds, before any learner
+   is scored.
+8. **The cart's vocabulary** (§4.1): its own EPM over the step count, or the raw step count in the prior's rail term.
+   Recommended: raw first; the cart's state is commanded and counted, so there is nothing hidden to infer.
+
+## 11. Status
+
+| Stage | State | Date |
+|---|---|---|
+| P0, bench half | **built, gates pass.** The rig is `cpp_core/include/ogma/body/PendulumCart.hpp` (header-only); the bench is `cpp_core/bench/pendulum_cart_bench.cpp` (`--gate`, `--run`). 14 gates: energy to 2e-10 over 10 min (limit 1e-4), hanging period 1.0989 s (0.02 %), fall time constant 0.1749 s, command sign, speed limit, clipping, hard stop, limit switch, encoder and step count to half a count, determinism, friction only removes energy. Compiled standalone with g++; the CMake target is added and not yet built through CMake | 2026-12-10 |
+| P0, Godot half | not started: the scene and body script stepping the same header, and the bench-against-Godot trace comparison | |
+| P1–P9 | not started | |
+
+Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
+velocity reading is the path state (decision 2, §4.1). Rig choices made in P0 that the plan had left unsaid: the drive clips a
+command to its envelope and does not skip steps (skipped steps are a P6 perturbation); the hard stop is inelastic and its
+impulse reaches the pole; pivot friction defaults to viscous 0.05 /s with dry friction off.

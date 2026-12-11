@@ -803,4 +803,8 @@ add_executable(encounter_replay bench/encounter_replay.cpp)
 target_include_directories(encounter_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../pi_host/include)
 target_link_libraries(encounter_replay PRIVATE ogma_core pthread)
 
+# pendulum_cart_bench — the pendulum-cart rig's own gates and trace emitter (docs/plans-and-designs/pendulum_cart_bench_plan.md, P0)
+add_executable(pendulum_cart_bench bench/pendulum_cart_bench.cpp)
+target_include_directories(pendulum_cart_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+
 endif() # OGMA_BUILD_TESTS
