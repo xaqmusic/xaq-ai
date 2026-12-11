@@ -19,7 +19,8 @@ class PendulumCartNode : public RefCounted {
 
 public:
     // controller: "external" (a brain supplies the command), "rest", "random", "greedy", "reference", "reference_encoder"
-    void   configure(const String& controller, bool placed, int64_t seed, int hz);
+    // disturbance: seeded random walk of the pole's rate, rad/s per sqrt(s); 0 = a perfectly quiet rig.
+    void   configure(const String& controller, bool placed, int64_t seed, int hz, double disturbance);
     double tick(double external);
     void   set_controller(const String& controller);
     void   place();
@@ -52,6 +53,7 @@ public:
     double pole_length() const;
     double tick_dt() const;
     double accel_max() const;
+    double disturbance() const;
 
     double upright_share() const;
     double band_share() const;

@@ -13,7 +13,9 @@ extends Node3D
 ##        OGMA_PCART_PLACED      1 = start with the pole placed near upright       (default 0: hanging, 1 s jostle)
 ##        OGMA_PCART_HZ          brain tick rate                                   (default 50)
 ##        OGMA_PCART_MAX_TICKS   stop after N ticks, print one JSON line with the trace hash and the metrics, quit
-##        OGMA_SEED              seed                                              (default 0)
+##        OGMA_PCART_DISTURBANCE random walk of the pole's rate, rad/s per sqrt(s)  (default 0: a quiet rig)
+##        OGMA_PCART_SEED        seed; falls back to OGMA_SEED                      (default 0)
+##        The launcher's "Pendulum cart" entry sets these same keys.  ESC opens the pause overlay (back to the launcher).
 
 const CONTROLLERS: Array[String] = ["rest", "random", "greedy", "reference", "reference_encoder"]
 const LABELS: Dictionary = {
@@ -47,12 +49,13 @@ func _ready() -> void:
 	controller = _env("OGMA_PCART_CONTROLLER", controller)
 	var placed: bool = _env("OGMA_PCART_PLACED", "0") == "1"
 	var hz: int = int(_env("OGMA_PCART_HZ", "50"))
-	var run_seed: int = int(_env("OGMA_SEED", "0"))
+	var run_seed: int = int(_env("OGMA_PCART_SEED", _env("OGMA_SEED", "0")))
+	var disturbance: float = float(_env("OGMA_PCART_DISTURBANCE", "0"))
 	_max_ticks = int(_env("OGMA_PCART_MAX_TICKS", "0"))
 	rig = PendulumCartNode.new()
-	rig.configure(controller, placed, run_seed, hz)
+	rig.configure(controller, placed, run_seed, hz, disturbance)
 	print(JSON.stringify({"event": "WORLD_READY", "scene": "the_pendulum_cart", "seed": run_seed,
-		"controller": controller, "placed": placed, "hz": hz, "max_ticks": _max_ticks}))
+		"controller": controller, "placed": placed, "hz": hz, "disturbance": disturbance, "max_ticks": _max_ticks}))
 	_build()
 	_draw()
 
@@ -194,7 +197,7 @@ func _draw() -> void:
 	var phase: String = "random jostle" if rig.jostling() else ("regulator holding" if rig.holding() else "")
 	_label.text = "\n".join([
 		"PENDULUM CART   %s" % LABELS.get(controller, controller),
-		"t = %.1f s   %s" % [rig.ticks() * rig.tick_dt(), phase],
+		"t = %.1f s   %s   disturbance %.2f rad/s per sqrt(s)" % [rig.ticks() * rig.tick_dt(), phase, rig.disturbance()],
 		"",
 		"brain may read:   steps %d   encoder %d   switches %s %s" % [rig.steps(), rig.encoder(),
 			"LO" if rig.switch_low() else "--", "HI" if rig.switch_high() else "--"],

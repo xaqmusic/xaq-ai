@@ -12,9 +12,10 @@
 //       one JSON line per tick: the observation the brain may read, and under "truth" what only grading may read.
 //       The random policy holds a uniform acceleration for 5-25 ticks at a time.
 //
-//   pendulum_cart_bench --p1 [--seeds 20] [--seconds 120] [--hz 50] [--ekf_q 0.15] [--trace_dir DIR]
+//   pendulum_cart_bench --p1 [--seeds 20] [--seconds 120] [--hz 50] [--ekf_q 0.15] [--disturbance 0] [--trace_dir DIR]
 //       stage P1: the estimation floor under random commands, then every reference controller and floor on the
-//       metric set of plan §6, mean and spread over seeds.  Every run starts from the power-on hang and a one-second
+//       metric set of plan §6, mean and spread over seeds.  --disturbance D gives the pole's rate a seeded random
+//       walk of D rad/s per sqrt(s) (0 = a perfectly quiet rig); it applies to --hash as well.  Every run starts from the power-on hang and a one-second
 //       random jostle drawn from the seed, so deterministic controllers differ across seeds.
 //
 //   pendulum_cart_bench --hash --controller rest|random|greedy|reference|reference_encoder [--placed] [--seconds 60]
@@ -218,8 +219,11 @@ struct Stat {
     double min() const { double m = 1e300; for (double x : v) m = std::min(m, x); return v.empty() ? 0.0 : m; }
 };
 
+double g_disturbance = 0.0;      // --disturbance: random walk of the pole's rate, rad/s per sqrt(s)
+
 PendulumCartParams params_at(int hz) {
     PendulumCartParams p;
+    p.disturbance = g_disturbance;
     p.tick_dt = 1.0 / hz; p.substeps = std::max(1, 1000 / hz);
     return p;
 }
@@ -232,6 +236,7 @@ void p1_estimator(int seeds, double seconds, int hz, double ekf_q) {
     Stat nis, e_om, e_diff, sw, e_ekf[3], e_pers[3], e_lin[3];
     for (int seed = 0; seed < seeds; ++seed) {
         PendulumCart rig(p); PendulumCartEkf ekf(p, ekf_q); PendulumCartRandom pol(1000 + seed, p.accel_max);
+        rig.seed_disturbance(2000 + seed);
         std::vector<double> us(ticks), th(ticks), meas(ticks), dif(ticks);
         std::vector<std::array<double, 3>> pred(ticks);
         std::vector<PendulumCartEkf> snap; snap.reserve(ticks);
@@ -261,6 +266,7 @@ void p1_estimator(int seeds, double seconds, int hz, double ekf_q) {
         for (int i = 0; i < 3; ++i) { e_ekf[i].add(deg * std::sqrt(se[i] / n[i])); e_pers[i].add(deg * std::sqrt(sp[i] / n[i])); e_lin[i].add(deg * std::sqrt(sl[i] / n[i])); }
     }
     std::printf("\nESTIMATION FLOOR  random commands, %d seeds x %.0f s at %d Hz, ekf_q = %.2f rad/s^2\n", seeds, seconds, hz, ekf_q);
+    std::printf("  disturbance on the pole          %.3f rad/s per sqrt(s)\n", g_disturbance);
     std::printf("  NIS (1 is consistent)            %.3f +- %.3f\n", nis.mean(), nis.sd());
     std::printf("  rate error, RMS rad/s            filter %.4f +- %.4f     differencing %.4f +- %.4f\n", e_om.mean(), e_om.sd(), e_diff.mean(), e_diff.sd());
     std::printf("  time on a limit switch           %.2f %%\n", sw.mean());
@@ -385,6 +391,7 @@ int main(int argc, char** argv) {
         else if (a == "--run")    do_run = true;
         else if (a == "--p1")     do_p1 = true;
         else if (a == "--hash")   do_hash = true;
+        else if (a == "--disturbance") g_disturbance = std::atof(val("--disturbance"));
         else if (a == "--placed") placed = true;
         else if (a == "--controller") policy_name = val("--controller");
         else if (a == "--seeds")  seeds = std::atoi(val("--seeds"));

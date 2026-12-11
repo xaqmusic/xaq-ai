@@ -29,13 +29,18 @@ namespace ogma::body {
 
 inline double wrap_pi(double a) { return std::atan2(std::sin(a), std::cos(a)); }
 
+// A model of the rig for prediction: the same body with its random disturbance left out.
+inline PendulumCartParams mean_model(PendulumCartParams p) { p.disturbance = 0.0; return p; }
+
 // ----------------------------------------------------------------------------------------------------------------------
 // Estimation floor
 // ----------------------------------------------------------------------------------------------------------------------
 class PendulumCartEkf {
 public:
     // q_acc: standard deviation of an unmodelled pole acceleration, rad/s^2 (the only free number; set so NIS reads ~1).
-    explicit PendulumCartEkf(PendulumCartParams const& p = {}, double q_acc = 0.15) : p_(p), shadow_(p), q_acc_(q_acc) {
+    // The rig's own disturbance is known to this filter, as the rest of the true model is, and is added to it.
+    explicit PendulumCartEkf(PendulumCartParams const& p = {}, double q_acc = 0.15) : p_(mean_model(p)), shadow_(mean_model(p)),
+          q_acc_(std::hypot(q_acc, p.disturbance / std::sqrt(p.tick_dt))) {
         const double per = 2.0 * M_PI / static_cast<double>(p_.encoder_counts);
         r_ = per * per / 12.0;            // a uniform quantisation error of one count
         reset();
@@ -199,7 +204,7 @@ private:
 // ----------------------------------------------------------------------------------------------------------------------
 class PendulumCartGreedy {
 public:
-    explicit PendulumCartGreedy(PendulumCartParams const& p = {}) : p_(p), shadow_(p) {}
+    explicit PendulumCartGreedy(PendulumCartParams const& p = {}) : p_(mean_model(p)), shadow_(mean_model(p)) {}
 
     // Surprise of a state under the prior "weight above the pivot and still, cart away from the rail's ends".
     // Fixed scales here; the brain's own version scales each term by its running spread.
@@ -274,18 +279,6 @@ struct PendulumCartMetrics {
 // ----------------------------------------------------------------------------------------------------------------------
 // Random commands (the same numbers on every platform and standard library)
 // ----------------------------------------------------------------------------------------------------------------------
-struct PendulumCartRng {
-    uint64_t s;
-    explicit PendulumCartRng(uint64_t seed = 0) : s(seed) {}
-    uint64_t next() {                               // splitmix64
-        uint64_t z = (s += 0x9E3779B97F4A7C15ull);
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-        return z ^ (z >> 31);
-    }
-    double uniform() { return static_cast<double>(next() >> 11) * (1.0 / 9007199254740992.0); }
-};
-
 // A uniform acceleration held for 5-25 ticks at a time.
 struct PendulumCartRandom {
     PendulumCartRng rng; double accel_max; int hold = 0; double u = 0.0;
@@ -322,7 +315,7 @@ public:
     // takes over (metrics start then).  placed = true: the pole is set near upright, as a hand does on a real rig.
     void configure(PendulumCartParams const& p, PendulumCartController c, bool placed, uint64_t seed, double ekf_q = 0.15) {
         p_ = p; ctl_ = c; seed_ = seed;
-        rig_ = PendulumCart(p); ekf_ = PendulumCartEkf(p, ekf_q); ref_ = PendulumCartReference(p); greedy_ = PendulumCartGreedy(p);
+        rig_ = PendulumCart(p); rig_.seed_disturbance(1100 + seed); ekf_ = PendulumCartEkf(p, ekf_q); ref_ = PendulumCartReference(p); greedy_ = PendulumCartGreedy(p);
         kick_ = PendulumCartRandom(500 + seed, p.accel_max); rnd_ = PendulumCartRandom(700 + seed, p.accel_max);
         metrics_ = PendulumCartMetrics{}; metrics_.mp.hold_min = static_cast<int>(std::lround(1.0 / p.tick_dt));
         jostle_ = placed ? 0 : metrics_.mp.hold_min;

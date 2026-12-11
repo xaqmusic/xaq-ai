@@ -19,6 +19,10 @@
 // incremental: it counts from wherever the pole was at power-on (hanging), and carries no velocity.
 // What only grading may read (Truth): x, v, theta, omega, the applied acceleration.
 //
+// Disturbance: off by default.  With `disturbance` > 0 the pole's rate takes a seeded random walk on top of the
+// dynamics (belt vibration, air, a table that is not still): each physics step adds disturbance * sqrt(h) * n, n ~ N(0,1),
+// so after one second the rate has wandered by `disturbance` rad/s.  At 0 the body is bit-identical to one without it.
+//
 // Rail ends: a limit switch reads true beyond +/- travel.  A hard stop sits stop_margin further out; the cart meets it
 // inelastically, and the sudden loss of cart speed kicks the pole (L * d_omega = -d_v * cos theta).
 
@@ -41,6 +45,24 @@ struct PendulumCartParams {
     double coulomb          = 0.0;       // rad/s^2, dry pivot friction
     double tick_dt          = 0.02;      // s, the brain's tick (50 Hz)
     int    substeps         = 20;        // physics steps per tick (1 kHz)
+    double disturbance      = 0.0;       // rad/s per sqrt(s): random walk of the pole's rate; 0 = none
+};
+
+// splitmix64 and a Box-Muller normal: the same numbers on every platform and standard library.
+struct PendulumCartRng {
+    uint64_t s;
+    explicit PendulumCartRng(uint64_t seed = 0) : s(seed) {}
+    uint64_t next() {
+        uint64_t z = (s += 0x9E3779B97F4A7C15ull);
+        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+        return z ^ (z >> 31);
+    }
+    double uniform() { return static_cast<double>(next() >> 11) * (1.0 / 9007199254740992.0); }
+    double normal() {
+        const double u1 = 1.0 - uniform(), u2 = uniform();          // u1 in (0, 1]
+        return std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * M_PI * u2);
+    }
 };
 
 struct PendulumCartObservation {
@@ -76,6 +98,9 @@ public:
         for (int i = 0; i < p_.substeps; ++i) substep(u_clip, h);
         ++ticks_;
     }
+
+    // Seeds the disturbance.  A reset does not rewind it: the room does not start over when the pole is re-hung.
+    void seed_disturbance(uint64_t seed) { noise_ = PendulumCartRng(seed); }
 
     // A tap on the pole: a sudden change of its rate that no command produced (perturbation tests; the watcher's key).
     void disturb(double d_omega) { t_.omega += d_omega; }
@@ -126,6 +151,8 @@ private:
         t_.theta += h / 6.0 * (k1t + 2.0 * k2t + 2.0 * k3t + k4t);
         t_.omega += h / 6.0 * (k1o + 2.0 * k2o + 2.0 * k3o + k4o);
 
+        if (p_.disturbance > 0.0) t_.omega += p_.disturbance * std::sqrt(h) * noise_.normal();
+
         // Cart: constant acceleration over the step (exact).
         t_.x += t_.v * h + 0.5 * a * h * h;
         t_.v  = std::clamp(t_.v + a * h, -p_.speed_max, p_.speed_max);
@@ -143,6 +170,7 @@ private:
 
     PendulumCartParams p_;
     PendulumCartTruth  t_;
+    PendulumCartRng    noise_{0};
     double   encoder_zero_  = M_PI;
     uint64_t ticks_         = 0;
     uint64_t stop_hits_     = 0;

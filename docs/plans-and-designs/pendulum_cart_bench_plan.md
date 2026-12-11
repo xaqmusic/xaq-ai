@@ -263,6 +263,8 @@ here.
   cd godot_host/project && godot4 --path . res://scenes/the_pendulum_cart.tscn
   #   keys: 1 rest  2 random  3 greedy  4 reference (true state)  5 reference (encoder)   H hang  P place  T tap  R restart metrics
   #   OGMA_PCART_CONTROLLER=greedy OGMA_PCART_PLACED=1 ... to start in another arm; OGMA_PCART_MAX_TICKS=N prints the trace hash
+  #   or from the launcher (godot4 --path .): environment "Pendulum cart", with mode, start, disturbance, tick rate and seed
+  #   OGMA_PCART_DISTURBANCE=0.3 OGMA_PCART_SEED=7 for a noisy rig on a chosen seed; the bench takes --disturbance 0.3
   ```
 - Topics: `reality.proprio.*` for the step count, switches and encoder; `action.out` for the command.
 - **Branch base:** the BeliefFilter, the Generator and the bench scenarios S7–S10 are on `picrawler-dev`, not on `master`. The
@@ -296,9 +298,8 @@ here.
    is scored.
 8. **The cart's vocabulary** (§4.1): its own EPM over the step count, or the raw step count in the prior's rail term.
    Recommended: raw first; the cart's state is commanded and counted, so there is nothing hidden to infer.
-9. **A disturbance on the simulated rig** (§11.1): none (as built), or a small random torque on the pole so the
-   estimation problem is not quantisation alone. Recommended: add it as a rig parameter defaulting to 0, and run P2 with
-   and without.
+9. **A disturbance on the simulated rig.** *Settled 2026-12-10:* built as a seeded rig parameter, default 0 (§11.2). P2 runs
+   at 0 and at 0.3.
 10. *Settled:* decision 6 (50 Hz) and decision 7 (±10°, 1.0 rad/s), by P1.
 
 ## 11. Status
@@ -364,3 +365,25 @@ What P1 settles:
   0.6°, so the threshold has wide room for a learner's rougher hold while still excluding a pass-through.
 - **The band a learner has to land in:** above 2 % upright share and 2.4 s of hold is beyond every floor; 98 % and a
   two-second swing-up is the ceiling.
+
+### 11.2 The disturbance (2026-12-10)
+
+`PendulumCartParams::disturbance`, in rad/s per √s: each physics step adds `disturbance · √h · n`, `n ~ N(0,1)`, to the
+pole's rate, from a generator seeded per run (`seed_disturbance`). After one second the rate has wandered by `disturbance`
+rad/s. At 0 the rig is bit-identical to before (P0 gates, P1 tables and the trace hashes unchanged). The same seed repeats
+the same trace, in the bench and in Godot, and the two agree with it on. The reference estimator is told the level, as it is
+told the rest of the true model; the floors and the reference predict with the disturbance left out.
+
+n = 20 × 120 s, 50 Hz (`--p1 --disturbance D`):
+
+| Disturbance | NIS | Filter rate error | Filter, 500 ms ahead | Reference (encoder): upright share | its longest hold | Command RMS |
+|---|---|---|---|---|---|---|
+| 0 | 0.91 | 0.003 rad/s | 0.16° | 98.3 % | 117 s | 0.80 m/s² |
+| 0.1 | 1.00 | 0.020 | 1.4° | 98.2 % | 117 s | 0.89 |
+| 0.3 | 1.03 | 0.042 | 3.9° | 98.2 % | 117 s | 1.25 |
+| 1.0 | 1.17 | 0.100 | 12.8° | 97.7 % | 20 ± 8 s | 3.22 |
+
+Differencing's rate error stays near 0.26 rad/s throughout, and the floors do not move. **0.3 is the working "on" level:** the
+estimation problem is no longer quantisation alone (a tenfold larger floor), and the reference still holds every run. At 1.0
+the reference keeps the pole inside the band 98 % of the time but the rate condition breaks its holds about every 6 s, so at
+that level the hold metric is measuring the disturbance and not the controller.

@@ -10,7 +10,7 @@ namespace godot {
 using namespace ogma::body;
 
 void PendulumCartNode::_bind_methods() {
-    ClassDB::bind_method(D_METHOD("configure", "controller", "placed", "seed", "hz"), &PendulumCartNode::configure);
+    ClassDB::bind_method(D_METHOD("configure", "controller", "placed", "seed", "hz", "disturbance"), &PendulumCartNode::configure);
     ClassDB::bind_method(D_METHOD("tick", "external"), &PendulumCartNode::tick);
     ClassDB::bind_method(D_METHOD("set_controller", "controller"), &PendulumCartNode::set_controller);
     ClassDB::bind_method(D_METHOD("place"), &PendulumCartNode::place);
@@ -21,14 +21,15 @@ void PendulumCartNode::_bind_methods() {
     PC_GET(steps); PC_GET(encoder); PC_GET(switch_low); PC_GET(switch_high);
     PC_GET(x); PC_GET(v); PC_GET(theta); PC_GET(omega); PC_GET(accel); PC_GET(est_theta); PC_GET(est_omega);
     PC_GET(holding); PC_GET(jostling); PC_GET(ticks); PC_GET(stop_hits); PC_GET(trace_hash);
-    PC_GET(travel); PC_GET(stop); PC_GET(pole_length); PC_GET(tick_dt); PC_GET(accel_max);
+    PC_GET(travel); PC_GET(stop); PC_GET(pole_length); PC_GET(tick_dt); PC_GET(accel_max); PC_GET(disturbance);
     PC_GET(upright_share); PC_GET(band_share); PC_GET(longest_hold_s); PC_GET(current_hold_s); PC_GET(first_hold_s);
     PC_GET(holds); PC_GET(falls); PC_GET(rms_x); PC_GET(rms_accel);
 #undef PC_GET
 }
 
-void PendulumCartNode::configure(const String& controller, bool placed, int64_t seed, int hz) {
+void PendulumCartNode::configure(const String& controller, bool placed, int64_t seed, int hz, double disturbance) {
     PendulumCartParams p;
+    p.disturbance = disturbance > 0.0 ? disturbance : 0.0;
     if (hz > 0) { p.tick_dt = 1.0 / hz; p.substeps = hz >= 1000 ? 1 : 1000 / hz; }
     s_.configure(p, controller_from_name(controller.utf8().get_data()), placed, static_cast<uint64_t>(seed));
 }
@@ -65,6 +66,7 @@ double PendulumCartNode::stop() const { return s_.params().travel + s_.params().
 double PendulumCartNode::pole_length() const { return s_.params().pole_length; }
 double PendulumCartNode::tick_dt() const { return s_.params().tick_dt; }
 double PendulumCartNode::accel_max() const { return s_.params().accel_max; }
+double PendulumCartNode::disturbance() const { return s_.params().disturbance; }
 
 double PendulumCartNode::upright_share() const { return s_.metrics().upright_share(); }
 double PendulumCartNode::band_share() const { return s_.metrics().band_share(); }
