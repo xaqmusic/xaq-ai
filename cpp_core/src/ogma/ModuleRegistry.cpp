@@ -20,6 +20,9 @@
 #include "ogma/modules/CylinderBuilder.hpp"
 #include "ogma/modules/PlaceVectorBuilder.hpp"
 #include "ogma/modules/LoopCompetence.hpp"
+#include "ogma/modules/LookLoop.hpp"
+#include "ogma/modules/ThingBelief.hpp"
+#include "ogma/modules/StalkLoop.hpp"
 #include "ogma/modules/TofAvoidLoop.hpp"
 #include "ogma/modules/ProxMemory.hpp"
 #include "ogma/modules/TouchMemory.hpp"
@@ -170,6 +173,9 @@ ModuleRegistry& ModuleRegistry::instance() {
         reg.register_type("CylinderBuilder",       [](){ return std::make_unique<CylinderBuilder>(); });
         reg.register_type("PlaceVectorBuilder",    [](){ return std::make_unique<PlaceVectorBuilder>(); });   // Cell round 2, lever A5
         reg.register_type("LoopCompetence",        [](){ return std::make_unique<LoopCompetence>(); });       // Cell round 4, register O21
+        reg.register_type("LookLoop",              [](){ return std::make_unique<LookLoop>(); });             // the duck: the stop-and-look as a loop (§17.112)
+        reg.register_type("ThingBelief",           [](){ return std::make_unique<ThingBelief>(); });          // the duck: what the targeted thing is doing (§17.113)
+        reg.register_type("StalkLoop",             [](){ return std::make_unique<StalkLoop>(); });            // the duck: the hunter's ambush (§17.113)
         reg.register_type("TofAvoidLoop",          [](){ return std::make_unique<TofAvoidLoop>(); });         // duck §17.6: avoidance as a loop with a bearing
         reg.register_type("ProxMemory",            [](){ return std::make_unique<ProxMemory>(); });           // picrawler S3: the duck's proximity slots from a single beam + odom
         reg.register_type("TouchMemory",           [](){ return std::make_unique<TouchMemory>(); });          // picrawler palpation (2026-11-01): the cloud of touches from the toes' FK, an instrument

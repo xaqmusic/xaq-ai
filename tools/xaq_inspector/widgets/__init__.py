@@ -47,6 +47,9 @@ from .motor_epm_v2_inspector       import MotorEpmV2Inspector
 from .motion_field_inspector       import MotionFieldInspector
 from .belief_filter_inspector      import BeliefFilterInspector
 from .pendulum_cart_brain_inspector import PendulumCartBrainInspector
+from .look_loop_inspector          import LookLoopInspector
+from .stalk_loop_inspector         import StalkLoopInspector
+from .thing_belief_inspector       import ThingBeliefInspector
 
 
 WIDGET_REGISTRY: dict[str, Type[QWidget]] = {
@@ -111,6 +114,10 @@ WIDGET_REGISTRY: dict[str, Type[QWidget]] = {
     "SkillOutcomeLoop":     SkillOutcomeInspector,
     "LoopCompetence":       LoopCompetenceInspector,
     "MotionField":          MotionFieldInspector,
+    # The duck's chase and stop loops (design doc §17.112-17.113): the look, the ambush, the target's presence.
+    "LookLoop":             LookLoopInspector,
+    "StalkLoop":            StalkLoopInspector,
+    "ThingBelief":          ThingBeliefInspector,
     "JointSensorimotorBridge": JointBridgeInspector,
     # THE PENDULUM CART and the Bayes elements (2026-12-11): the belief over an EPM's nodes (any BeliefFilter; the
     # belief view needs the module's diag_detail), the bench's stage P4 brain (its rules as beliefs over their weights,

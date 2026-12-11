@@ -135,6 +135,9 @@ public:
     float gain_planner() const { return gain_planner_; }
     float gain_play()    const { return gain_play_; }
     float gain_vision()  const { return gain_vision_; }
+    float gain_look()    const { return gain_look_; }
+    float G_look()       const { return G_look_; }
+    bool  look_active()  const { return look_active_; }
     float margin()       const { return margin_; }
     float hunger()       const { return hunger_; }
     float scent()        const { return scent_; }
@@ -298,7 +301,19 @@ private:
     float v_vision_ = 0.0f, g_prag_vision_ = 0.0f, G_vision_ = 0.0f;  // vision policy (loop #4)
     int   winner_      = 0;         // 0 = klino (incumbent at start), 1 = planner, 2 = play, 3 = vision
     float gain_klino_  = 1.0f, gain_planner_ = 0.0f, gain_play_ = 0.0f, gain_vision_ = 0.0f;
+    // §17.112 -- the look (the duck's stop-and-look as a loop): a fifth policy in precision mode, inert unless wired
+    std::string look_value_topic_ = "", look_gain_topic_ = "arbiter.gain.look", trust_key_look_ = "reality.loop.look", look_hold_topic_ = "", look_commit_topic_ = "";
+    float look_weight_ = 1.0f, look_need_ = 0.0f, look_hold_ = 0.0f, trust_look_ = 0.0f, G_look_ = 0.0f, gain_look_ = 0.0f;
+    bool  look_active_ = false, look_committed_ = false;
     float margin_      = 0.0f;
+
+    // The roster's display names (diag only; the race never reads them).  Each slot's name is its override when set,
+    // else in precision mode the last segment of its trust key (reality.loop.seek -> "seek"), else the slot name; the
+    // preference precision's name is its override, else the last segment of hunger_topic.  The inspector draws the
+    // policies this roster says are racing, under these names.
+    std::string name_klino_ = "", name_planner_ = "", name_play_ = "", name_vision_ = "", name_look_ = "", preference_name_ = "";
+    std::string policy_name(int slot) const;
+    bool        policy_racing(int slot) const;
 
     std::mt19937 rng_{11};
 };
