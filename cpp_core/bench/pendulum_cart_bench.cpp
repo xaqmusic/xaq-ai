@@ -18,6 +18,10 @@
 //       walk of D rad/s per sqrt(s) (0 = a perfectly quiet rig); it applies to --hash as well.  Every run starts from the power-on hang and a one-second
 //       random jostle drawn from the seed, so deterministic controllers differ across seeds.
 //
+//   pendulum_cart_bench --p2_truth [--seeds 20] [--seconds 120] [--disturbance 0]
+//       stage P2, first reading: how much of the pole's rate a node, a path state or a two-reading history pins down,
+//       against node width, read from the truth.  No learner.
+//
 //   pendulum_cart_bench --hash --controller rest|random|greedy|reference|reference_encoder [--placed] [--seconds 60]
 //       the observation-trace hash of seed 0 under one controller, for comparison with the Godot scene's.
 //
@@ -32,6 +36,7 @@
 #include <cstdlib>
 #include <cstdarg>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -349,6 +354,153 @@ int run_p1(int seeds, double seconds, int hz, double ekf_q, std::string const& t
     return 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Stage P2, the truth reading (plan §4.1): before any learning, how much of the pole's unsensed rate does each kind of
+// state pin down, as a function of node width?  The "nodes" here are a uniform grid over the encoder's angle: a ruler for
+// this one question, not a vocabulary any brain uses (the EPM's nodes take its place from the next step on).
+//
+//   node     the current node alone
+//   path     (node, came-from node, pace): pace = bucket(max(ticks the last crossing took, ticks here so far))
+//   history  (node, the last tick's change in angle), the change binned as coarsely, relative to its spread, as the angle is
+//   linear   the node chooses a small linear read of the rate from (the last tick's change, the command held over it):
+//            the node names the regime, and the rate is carried as a continuous number inside it
+//
+// Each state's mean rate is learned on half the seeds and read on the other half: the error is what a reader of that
+// state alone would make about the true rate.  A state unseen in training falls back to its node, then to the global mean.
+// ---------------------------------------------------------------------------------------------------------------------
+struct P2Tick { int64_t enc; double theta, omega, ekf_omega, u; };
+
+std::vector<std::vector<P2Tick>> p2_collect(Ctl ctl, int seeds, double seconds, int hz) {
+    const PendulumCartParams p = params_at(hz);
+    const int ticks = static_cast<int>(seconds * hz);
+    std::vector<std::vector<P2Tick>> runs;
+    for (int seed = 0; seed < seeds; ++seed) {
+        PendulumCartSession ses; ses.configure(p, ctl, false, static_cast<uint64_t>(seed));
+        std::vector<P2Tick> r; r.reserve(ticks);
+        for (int t = 0; t < ticks; ++t) {
+            const double u = ses.tick();
+            r.push_back({ses.rig().observe().encoder, ses.rig().truth().theta, ses.rig().truth().omega, ses.ekf().omega(), u});
+        }
+        runs.push_back(std::move(r));
+    }
+    return runs;
+}
+
+int pace_bucket(int d) { return d <= 1 ? 0 : d == 2 ? 1 : d <= 4 ? 2 : d <= 8 ? 3 : d <= 16 ? 4 : 5; }
+
+// rate ~ a + b * change + c * command, by least squares, per node
+struct Lin {
+    double A[3][3] = {}, y[3] = {}, c[3] = {0, 0, 0}; double n = 0; bool solved = false;
+    void add(double d, double u, double om) { const double x[3] = {1.0, d, u}; for (int i = 0; i < 3; ++i) { y[i] += x[i] * om; for (int j = 0; j < 3; ++j) A[i][j] += x[i] * x[j]; } ++n; }
+    void solve() {
+        solved = true; if (n < 8) return;
+        double M[3][4];
+        for (int i = 0; i < 3; ++i) { for (int j = 0; j < 3; ++j) M[i][j] = A[i][j] + (i == j ? 1e-9 * (1.0 + A[i][i]) : 0.0); M[i][3] = y[i]; }
+        for (int i = 0; i < 3; ++i) {
+            int piv = i; for (int r = i + 1; r < 3; ++r) if (std::abs(M[r][i]) > std::abs(M[piv][i])) piv = r;
+            for (int k = 0; k < 4; ++k) std::swap(M[i][k], M[piv][k]);
+            if (std::abs(M[i][i]) < 1e-300) return;
+            for (int r = 0; r < 3; ++r) if (r != i) { const double f = M[r][i] / M[i][i]; for (int k = i; k < 4; ++k) M[r][k] -= f * M[i][k]; }
+        }
+        for (int i = 0; i < 3; ++i) c[i] = M[i][3] / M[i][i];
+    }
+    bool ok() const { return n >= 8; }
+    double read(double d, double u) const { return c[0] + c[1] * d + c[2] * u; }
+};
+
+struct Acc { double s = 0, n = 0; double mean() const { return n > 0 ? s / n : 0.0; } };
+struct Err { double se[3] = {0, 0, 0}; double n[3] = {0, 0, 0};
+    void add(double e, bool band, bool slow) { se[0] += e * e; ++n[0]; if (band) { se[1] += e * e; ++n[1]; } if (slow) { se[2] += e * e; ++n[2]; } }
+    double rms(int i) const { return n[i] > 0 ? std::sqrt(se[i] / n[i]) : 0.0; } };
+
+void p2_truth_table(const char* title, std::vector<std::vector<P2Tick>> const& runs, int hz) {
+    const PendulumCartParams p = params_at(hz);
+    const double per = 2.0 * M_PI / p.encoder_counts, dt = p.tick_dt;
+    const int skip = hz;                                     // the jostle
+    // spread of the one-tick change, for the history arm's bin
+    double sd2 = 0; int64_t nd = 0;
+    for (auto const& r : runs) for (size_t t = skip + 1; t < r.size(); ++t) { const double d = (r[t].enc - r[t - 1].enc) * per; sd2 += d * d; ++nd; }
+    const double sd_delta = std::sqrt(sd2 / std::max<int64_t>(1, nd)), sd_theta = M_PI / std::sqrt(3.0);
+    Err e_ekf, e_diff;
+    for (size_t ri = runs.size() / 2; ri < runs.size(); ++ri) for (size_t t = skip + 1; t < runs[ri].size(); ++t) {
+        auto const& k = runs[ri][t]; const double th = wrap_pi(k.theta);
+        const bool band = std::abs(th) < 10.0 * M_PI / 180.0, slow = band && std::abs(k.omega) < 1.0;
+        e_ekf.add(k.ekf_omega - k.omega, band, slow);
+        e_diff.add((k.enc - runs[ri][t - 1].enc) * per / dt - k.omega, band, slow);
+    }
+    std::printf("\n%s\n", title);
+    std::printf("  test ticks: %.0f, of them within 10 deg of upright %.0f, and also below 1 rad/s %.0f\n", e_ekf.n[0], e_ekf.n[1], e_ekf.n[2]);
+    std::printf("  rate error, RMS rad/s          %8s %8s %8s %12s\n", "all", "in band", "upright", "states used");
+    std::printf("  %-30s %8.3f %8.3f %8.3f\n", "reference estimator (floor)", e_ekf.rms(0), e_ekf.rms(1), e_ekf.rms(2));
+    std::printf("  %-30s %8.3f %8.3f %8.3f\n", "differencing two readings", e_diff.rms(0), e_diff.rms(1), e_diff.rms(2));
+    const double widths[] = {20.0, 10.0, 5.0, 2.0, 1.0, 0.5};
+    for (double wdeg : widths) {
+        const int N = static_cast<int>(std::lround(360.0 / wdeg));
+        const double w = 2.0 * M_PI / N, wc = w / per;                         // node width in rad and in encoder counts
+        const double hbin = std::max(per, w * sd_delta / sd_theta);              // history bin for the one-tick change
+        std::map<int64_t, Acc> m_node, m_path, m_hist; Acc global;
+        std::map<int64_t, Lin> m_lin;
+        Err e_node, e_path, e_hist, e_lin;
+        for (size_t ri = 0; ri < runs.size(); ++ri) {
+            const bool train = ri < runs.size() / 2;
+            auto const& r = runs[ri];
+            int node = -1, came = -1, d_prev = 0, d_now = 0;
+            for (size_t t = 0; t < r.size(); ++t) {
+                // angle from upright in counts, on the ring [0, counts)
+                const double c = static_cast<double>(((r[t].enc + p.encoder_counts / 2) % p.encoder_counts + p.encoder_counts) % p.encoder_counts);
+                int cand = std::min(N - 1, static_cast<int>(c / wc));
+                if (node >= 0 && cand != node) {
+                    // hysteresis of one count: stay unless the reading is a full count past the node's edge
+                    const double lo = node * wc, hi = (node + 1) * wc;
+                    double past = c < lo ? lo - c : c >= hi ? c - hi + 1e-9 : 0.0;
+                    past = std::min(past, p.encoder_counts - past);
+                    if (past < 1.0) cand = node;
+                }
+                if (cand != node) { came = node; d_prev = d_now; d_now = 0; node = cand; }
+                ++d_now;
+                if (t < static_cast<size_t>(skip) + 1) continue;
+                const int pb = pace_bucket(std::max(d_prev, d_now));
+                const int64_t k_node = node;
+                const int64_t k_path = (static_cast<int64_t>(node) * (N + 1) + (came + 1)) * 6 + pb;
+                const int64_t dq = std::llround((r[t].enc - r[t - 1].enc) * per / hbin);
+                const int64_t k_hist = static_cast<int64_t>(node) * 100003 + (dq + 50000);
+                const double om = r[t].omega;
+                if (train) {
+                    auto add = [&](Acc& a) { a.s += om; a.n += 1; };
+                    add(m_node[k_node]); add(m_path[k_path]); add(m_hist[k_hist]); add(global);
+                    m_lin[k_node].add((r[t].enc - r[t - 1].enc) * per, r[t].u, om);
+                } else {
+                    const double th = wrap_pi(r[t].theta);
+                    const bool band = std::abs(th) < 10.0 * M_PI / 180.0, slow = band && std::abs(om) < 1.0;
+                    auto nd_it = m_node.find(k_node);
+                    const double base = nd_it != m_node.end() ? nd_it->second.mean() : global.mean();
+                    auto pt = m_path.find(k_path); auto ht = m_hist.find(k_hist);
+                    e_node.add(base - om, band, slow);
+                    e_path.add((pt != m_path.end() ? pt->second.mean() : base) - om, band, slow);
+                    e_hist.add((ht != m_hist.end() ? ht->second.mean() : base) - om, band, slow);
+                    auto lt = m_lin.find(k_node);
+                    if (lt != m_lin.end() && !lt->second.solved) lt->second.solve();
+                    e_lin.add((lt != m_lin.end() && lt->second.ok() ? lt->second.read((r[t].enc - r[t - 1].enc) * per, r[t].u) : base) - om, band, slow);
+                }
+            }
+        }
+        char lab[64];
+        std::snprintf(lab, sizeof lab, "%4.1f deg nodes (%3d)  node", wdeg, N);
+        std::printf("  %-30s %8.3f %8.3f %8.3f %12zu\n", lab, e_node.rms(0), e_node.rms(1), e_node.rms(2), m_node.size());
+        std::printf("  %-30s %8.3f %8.3f %8.3f %12zu\n", "                       path", e_path.rms(0), e_path.rms(1), e_path.rms(2), m_path.size());
+        std::printf("  %-30s %8.3f %8.3f %8.3f %12zu\n", "                       history", e_hist.rms(0), e_hist.rms(1), e_hist.rms(2), m_hist.size());
+        std::printf("  %-30s %8.3f %8.3f %8.3f %12zu\n", "                       linear", e_lin.rms(0), e_lin.rms(1), e_lin.rms(2), m_lin.size());
+    }
+}
+
+int run_p2_truth(int seeds, double seconds, int hz) {
+    std::printf("P2 TRUTH READING  %d seeds x %.0f s at %d Hz, disturbance %.2f; states learned on half the seeds, read on the other half\n",
+                seeds, seconds, hz, g_disturbance);
+    p2_truth_table("A. RANDOM COMMANDS from hanging (the excitation the filter learns from)", p2_collect(Ctl::Random, seeds, seconds, hz), hz);
+    p2_truth_table("B. REFERENCE CONTROLLER from hanging (a swing-up, then a hold: where balance lives)", p2_collect(Ctl::ReferenceEncoder, seeds, seconds, hz), hz);
+    return 0;
+}
+
 int run_trace(std::string const& policy, uint64_t seed, int ticks, double accel, std::string const& out) {
     FILE* f = out.empty() ? stdout : std::fopen(out.c_str(), "w");
     if (!f) { std::fprintf(stderr, "cannot open %s\n", out.c_str()); return 2; }
@@ -376,7 +528,7 @@ int run_trace(std::string const& policy, uint64_t seed, int ticks, double accel,
 }  // namespace
 
 int main(int argc, char** argv) {
-    bool do_gate = false, do_run = false, do_p1 = false, do_hash = false, placed = false;
+    bool do_gate = false, do_run = false, do_p1 = false, do_hash = false, placed = false, do_p2_truth = false;
     std::string policy_name = "reference";
     int seeds = 20, hz = 50; double seconds = 120.0, ekf_q = 0.15; std::string trace_dir;
     std::string policy = "zero", out;
@@ -391,6 +543,7 @@ int main(int argc, char** argv) {
         else if (a == "--run")    do_run = true;
         else if (a == "--p1")     do_p1 = true;
         else if (a == "--hash")   do_hash = true;
+        else if (a == "--p2_truth") do_p2_truth = true;
         else if (a == "--disturbance") g_disturbance = std::atof(val("--disturbance"));
         else if (a == "--placed") placed = true;
         else if (a == "--controller") policy_name = val("--controller");
@@ -413,6 +566,7 @@ int main(int argc, char** argv) {
         p1_controller(c, placed, 1, seconds, hz, ekf_q, "", true);
         return 0;
     }
+    if (do_p2_truth) return run_p2_truth(seeds, seconds, hz);
     if (do_p1)   return run_p1(seeds, seconds, hz, ekf_q, trace_dir);
     if (do_run)  return run_trace(policy, seed, ticks, accel, out);
     std::fprintf(stderr, "usage: pendulum_cart_bench --gate | --run --policy zero|random|const --seed N --ticks N [--accel A] [--out F]\n");

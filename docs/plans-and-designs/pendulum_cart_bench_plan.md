@@ -196,6 +196,9 @@ floor: node only (control, expected to fail); path state (primary); two-reading 
 before any learning, an instrument reading from the simulator's truth: the spread of the true rate within each node, within
 each path state, and the floor's, swept over node width. It says what node width the path needs near upright.
 
+**Result of the truth reading (2026-12-10, §11.3):** the path state carries the direction and a coarse speed, as predicted
+for the swing-up, and is too coarse for balance at any node width tried. The proposal that follows from it is in §11.3.
+
 **Guard.** A `state` option on the BeliefFilter (`node` default, `path`); with `node` the module is byte-identical.
 
 ## 5. Instruments and references
@@ -284,9 +287,10 @@ here.
 ## 10. Open decisions
 
 1. **Branch base.** *Settled 2026-12-10:* the work is cut from `picrawler-dev`, which has the filter.
-2. **How the hidden velocity enters the vocabulary.** *Settled 2026-12-10:* through the path state of §4.1, rebuilt for this
-   problem. A two-reading history in the EPM's input is the comparison arm at P2. A small continuous state per node (a
-   switching linear filter, as in the stepper's body-motion filter) is held back unless both fall short near upright.
+2. **How the hidden velocity enters the vocabulary.** *Reopened 2026-12-10 by the truth reading (§11.3).* The path state was
+   agreed as primary and reads the rate too coarsely for balance. Proposed instead: nodes name the regime and each carries
+   a small continuous linear model over the last two readings and the command (the earlier option (b), merged with P3's
+   action-conditioned model); the path stays as the direction signal and as a measured arm. Awaiting the operator.
 3. **How the planning horizon is reached.** Tick-level rollouts of ~50 steps through the local models, or planning over node
    visits (a few steps, each a dwell). Recommended: tick-level first (simple, cheap on this body), node-level as the arm that
    would transfer to the picrawler.
@@ -309,7 +313,8 @@ here.
 | P0, bench half | **built, gates pass.** The rig is `cpp_core/include/ogma/body/PendulumCart.hpp` (header-only); the bench is `cpp_core/bench/pendulum_cart_bench.cpp` (`--gate`, `--run`). 14 gates: energy to 2e-10 over 10 min (limit 1e-4), hanging period 1.0989 s (0.02 %), fall time constant 0.1749 s, command sign, speed limit, clipping, hard stop, limit switch, encoder and step count to half a count, determinism, friction only removes energy. Compiled standalone with g++; the CMake target is added and not yet built through CMake | 2026-12-10 |
 | P0, Godot half | **built**: `godot_host/src/PendulumCart.{hpp,cpp}` binds the session, `scenes/the_pendulum_cart.tscn` and `scripts/pendulum_cart_body.gd` draw it. The bench and the scene step one C++ session (`PendulumCartSession`), and their observation-trace hashes are compared (`pendulum_cart_bench --hash` against the scene's `RUN_END` line) | 2026-12-10 |
 | P1 | **built, gates pass** (§11.1). 50 Hz is enough; the drive's limits are enough; "upright" is fixed at ±10° and 1.0 rad/s | 2026-12-10 |
-| P2–P9 | not started | |
+| P2, truth reading | **done; it changes the design** (§11.3). The path state reads the rate too coarsely for balance; a node that selects a small linear read does it with 18 nodes. The three-arm filter build is on hold for the operator's call | 2026-12-10 |
+| P2 filter build, P3–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
 velocity reading is the path state (decision 2, §4.1). Rig choices made in P0 that the plan had left unsaid: the drive clips a
@@ -387,3 +392,61 @@ Differencing's rate error stays near 0.26 rad/s throughout, and the floors do no
 estimation problem is no longer quantisation alone (a tenfold larger floor), and the reference still holds every run. At 1.0
 the reference keeps the pole inside the band 98 % of the time but the rate condition breaks its holds about every 6 s, so at
 that level the hold metric is measuring the disturbance and not the controller.
+
+### 11.3 P2 truth reading: what pins down the unsensed rate (2026-12-10)
+
+`pendulum_cart_bench --p2_truth [--disturbance D]`. No learner and no EPM: a uniform grid over the encoder's angle stands in
+for nodes, as a ruler for one question. For each kind of state, the state's mean true rate is learned on 10 seeds and read
+on the other 10 (20 × 120 s, 50 Hz, random commands from hanging; disturbance 0.3). The error is what a reader of that
+state alone makes about the pole's rate. "Upright" rows are ticks within 10° and below 1 rad/s.
+
+| Reader | States | Rate error, all ticks | Rate error, upright |
+|---|---|---|---|
+| reference estimator (floor) | | 0.042 rad/s | 0.043 |
+| differencing two readings | | 0.257 | 0.128 |
+| node alone, any width | 18–720 | 8.8 | 0.66–1.08 |
+| **path** (node, came-from, pace), 20° nodes | 240 | 2.02 | 1.76 |
+| path, 5° nodes | 1 319 | 1.52 | 0.90 |
+| path, 1° nodes | 15 919 | 3.42 | 0.62 |
+| **history** (node, last change binned), 20° nodes | 492 | 0.53 | 0.53 |
+| history, 5° nodes | 6 651 | 2.15 | 0.18 |
+| **linear** (node selects `rate ≈ a + b·change + c·command`), 20° nodes | 18 | **0.065** | **0.070** |
+| linear, 5° nodes | 72 | 0.060 | 0.061 |
+
+With twenty times the data (80 seeds × 600 s) the discrete readers improve and keep their order: path 0.76 rad/s at its
+best (1–2° nodes, 7 000–22 000 states), history 0.34 (10° nodes, 2 000 states). On the quiet rig the picture is the same
+(linear 0.054–0.060; path 1.4–1.9 at its best widths). Under the reference's hold the pole moves less than one encoder
+count a tick, the path crosses no node, and it reads no better than the node alone (0.120 against 0.123 rad/s); the
+linear read gives 0.052 against a floor of 0.042.
+
+**What it says.**
+
+- *The path works as predicted for the swing-up:* 8.8 → 2.0 rad/s is 95 % of the rate's variance, from the node and the
+  direction of travel, at 20° nodes. That is the sign the energy-pumping law needs.
+- *It is too coarse for balance.* 0.6–0.9 rad/s of rate error near upright is, through the pole's unstable mode
+  (`θ + θ̇/w`, `w` = 5.7 /s), the same as not knowing the angle to 6–9°. The balance band is ±10°.
+- *Why:* the path reports the rate only at a crossing, and the brain's own command changes the rate by up to 1 rad/s a tick
+  in between. Finer nodes report sooner and need states faster than data fills them (16 000 states at 1°).
+- *Discretising the rate is the bottleneck, whichever discrete state is used.* Raw differencing of two readings beats
+  every discrete reader near upright. A node that only names the regime and carries the rate as a **continuous number**
+  (three coefficients on the last change and the command) is within 1.5× of the true-model floor with 18 nodes.
+
+**Verdict.** Path state as the carrier of rate for balance: **refuted in this context** (truth reading on a uniform angle
+grid; the state's mean rate as the read; no use of the command inside the state; random commands; up to 13 h of rig time).
+§3.2 checks: the path states formed and were used (state counts above); the control (node alone) reads nothing, as it
+should; the read is a **slice** of the full proposal of §4.1, which conditions transitions on the command, so this is not
+a verdict on a command-conditioned path filter's *prediction*, only on the path as a *read of rate*. **Re-use context:**
+the path as the direction and regime signal for the swing-up (working here); the path for patterns longer than a window
+(the operator's audio use); a path whose nodes are a few encoder counts wide, which is period timing of the encoder and a
+different design.
+
+**Proposal for the P2 filter build** (operator's call; this replaces "path primary" in decision 2):
+
+1. The EPM's nodes over the pole's angle name the regime. Coarse is enough: tens of nodes.
+2. Each node carries a small linear model over the last two readings and the command, learned by the
+   DescendingPredictor's RLS and graded by its own error. This is decision 2's option (b) and is the same object as P3's
+   action-conditioned model, so P2 and P3 merge: one per-node model predicts the next reading and, in doing so, holds the
+   rate.
+3. The BeliefFilter runs over the nodes as built. The came-from node is kept as a cheap second arm for the regime
+   (direction of travel), where the truth reading says it earns its place.
+4. The three-arm comparison stays, with the arms now: node + linear model (primary), path state, history state.
