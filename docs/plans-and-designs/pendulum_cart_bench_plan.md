@@ -318,7 +318,7 @@ here.
 | P2, long horizon | **fixed** (§11.5): one rule over the whole circle, given the last command and its own prior, predicts at the true-model floor to one second on the disturbed rig (17.4° against 17.1°). Per-node heads are worse and unstable in long rolls; the nodes do not earn a place in prediction on this channel | 2026-12-10 |
 | P2, raw angle | **run** (§11.6): given the raw angle, one rule fails (74° at half a second) and per-node rules recover it (3.4° with 17 nodes; one rule in `(sin, cos)` 1.9°). More nodes make it worse, and a few rolls blow up; the cause of that tail is not established | 2026-12-11 |
 | P2, the tail | **explained** (§11.7, operator's hypothesis): the EPM's health sweep was pruning earned nodes, orphaning their rules. With `health_death_spares_baked` on, raw node rules read 4.55 ± 0.55° at half a second (floor 3.9°) at 17 and at 31 nodes | 2026-12-11 |
-| P4 | **built, a signal** (§11.8): from a placed start the brain holds the pole 99.0 % of three minutes on its own learned rules, against 1–3 % for the one-tick floors and 100 % for the reference. Not yet watched in the scene | 2026-12-11 |
+| P4 | **built, a signal** (§11.8): from a placed start the brain holds the pole 99.0 % of three minutes on its own learned rules, against 1–3 % for the one-tick floors and 100 % for the reference. In the Godot scene and the launcher from 2026-12-11 (key 6; bench and scene traces match) | 2026-12-11 |
 | P5–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -743,8 +743,16 @@ disturbance 1.0. After a tip the brain brings the pole back up by itself: over 6
 are 0, RMS cart position 0.047 m of ± 0.40 m, the drive at its limit 0.0 % of ticks.
 
 **Verdict.** Balance by descent of the prior's error through learned rules: **WORKING**, a signal (n = 20 fixed seeds).
-For a finding it needs the perturbation stage (P6) and to be watched: **the brain does not yet run in the Godot scene**,
-so §3 rule 5 of CLAUDE.md is not met.
+For a finding it needs the perturbation stage (P6) and the operator's observation in the scene.
+
+**Watching it.** The brain and its run live in `cpp_core/include/ogma/body/PendulumCartBrain.hpp`; the bench and the
+Godot scene step the same code. Launcher → "Pendulum cart" → mode "THE BRAIN", start "Placed", disturbance 0.3: it moves
+the cart at random for the chosen seconds, the pole is placed, and it acts. In the scene key 6 hands the cart to the
+brain at any time (it babbles first if it never has), 7 is its random motion, 1–5 the instruments; P, H and T place,
+hang and tap. Headless: `OGMA_PCART_CONTROLLER=brain OGMA_PCART_PLACED=1 OGMA_PCART_BABBLE=60
+OGMA_PCART_DISTURBANCE=0.3 OGMA_PCART_MAX_TICKS=12050`. Seed 0 gives trace hash `5cbba30da33ac3ab` in the scene and in
+the bench; the instruments' hashes are unchanged (`b83ed4f54b98e4e5` for `reference_encoder`, seed 0, 6000 ticks). Seed 0
+is one of the weaker seeds (94.7 % upright, it tips); seed 1 onward are more typical.
 
 **Named scaffolds and gaps.** The placed start; `(sin, cos)`; the rail's length from homing; the search is random
 shooting with fixed counts (400, blocks of 2, 25 ticks: three constants not adapted from anything); no epistemic term;

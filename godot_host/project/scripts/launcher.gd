@@ -166,13 +166,14 @@ const _ENV_LABEL := {
 	"mountain_car": "MountainCar-v0 — sparse-reward swing momentum",
 	"quadruped":    "Quadruped — 8-DOF balance (v6.0)",
 	"picrawler":    "PiCrawler — 12-DOF SunFounder hardware match (v6.0.b)",
-	"pendulum_cart": "Pendulum cart — stepper belt, free pole (bench references; no brain yet)",
+	"pendulum_cart": "Pendulum cart — stepper belt, free pole (the stage P4 brain, and the bench references)",
 }
 
 # 2026-12-10 — the pendulum cart (docs/plans-and-designs/pendulum_cart_bench_plan.md).  It has no brain config yet:
 # what it offers is the bench's instruments, one per mode.  Its options are created in code (.tscn untouched) and
 # reach the scene as OGMA_PCART_* environment keys, the same keys a headless run uses.
 const _PCART_MODES: Array = [
+	{"id": "brain",             "label": "THE BRAIN (stage P4) — learns from random motion, then balances on its own rules; choose 'Placed' to have the pole set upright when it starts to act"},
 	{"id": "reference_encoder", "label": "Reference, encoder only — swing-up + regulator fed by the estimator (ceiling with the brain's sensor)"},
 	{"id": "reference",         "label": "Reference, true state — swing-up + regulator (ceiling)"},
 	{"id": "greedy",            "label": "One-tick greedy on the true model (floor; shows why a horizon is needed)"},
@@ -185,7 +186,7 @@ const _PCART_STARTS: Array = [
 ]
 const _PCART_RATES: Array = [50, 100]
 # Remembered across a run and back (the launcher is rebuilt on return; the process is the same).
-static var _pcart_state: Dictionary = {"mode": 0, "start": 0, "rate": 0, "disturbance": 0.0}
+static var _pcart_state: Dictionary = {"mode": 0, "start": 1, "rate": 0, "disturbance": 0.3, "babble": 60.0}
 
 # config registry: env_target → list of {path, name, description, phase_tag}
 # body_env keys THIS launcher set, and the value it set.  Static because the launcher and
@@ -328,6 +329,7 @@ var _pcart_mode: OptionButton
 var _pcart_start: OptionButton
 var _pcart_rate: OptionButton
 var _pcart_disturbance: SpinBox
+var _pcart_babble: SpinBox
 
 func _pcart_row(label_text: String, control: Control) -> void:
 	var row := HBoxContainer.new()
@@ -341,8 +343,8 @@ func _pcart_row(label_text: String, control: Control) -> void:
 func _build_pendulum_cart_options() -> void:
 	_pcart_box = VBoxContainer.new()
 	var note := Label.new()
-	note.text = ("These modes are the bench's instruments, given the true model. None is a brain.\n"
-		+ "In the scene: keys 1-5 switch mode live, H hang, P place, T tap the pole, R restart metrics, ESC back here.\n"
+	note.text = ("The brain learns from the step count and the encoder only. The other modes are the bench's instruments, given the true model.\n"
+		+ "In the scene: keys 1-7 switch mode live (6 the brain), H hang, P place, T tap the pole, R restart metrics, ESC back here.\n"
 		+ "The seed below sets the jostle, the random commands and the disturbance.")
 	_pcart_box.add_child(note)
 	_pcart_mode = OptionButton.new()
@@ -362,6 +364,13 @@ func _build_pendulum_cart_options() -> void:
 	_pcart_disturbance.value = float(_pcart_state["disturbance"])
 	_pcart_disturbance.tooltip_text = "Random walk of the pole's rate, rad/s per sqrt(s). 0 = a perfectly quiet rig; 0.3 = a bench in a room; 1.0 = rough."
 	_pcart_row("Disturbance (0 quiet .. 0.3 room .. 1 rough)", _pcart_disturbance)
+	_pcart_babble = SpinBox.new()
+	_pcart_babble.min_value = 1.0
+	_pcart_babble.max_value = 600.0
+	_pcart_babble.step = 1.0
+	_pcart_babble.value = float(_pcart_state.get("babble", 60.0))
+	_pcart_babble.tooltip_text = "Brain mode only: seconds it moves the cart at random and learns before it acts. 5 s already gives about 90 % upright; 60 s is the bench's setting."
+	_pcart_row("Brain: seconds of random motion first", _pcart_babble)
 	_pcart_rate = OptionButton.new()
 	for r in _PCART_RATES:
 		_pcart_rate.add_item("%d Hz" % r)
@@ -374,12 +383,13 @@ func _build_pendulum_cart_options() -> void:
 func _launch_pendulum_cart() -> void:
 	var seed_value: int = (randi() % 1000000) if _seed_random.button_pressed else int(_seed_spin.value)
 	_pcart_state = {"mode": _pcart_mode.selected, "start": _pcart_start.selected, "rate": _pcart_rate.selected,
-		"disturbance": _pcart_disturbance.value}
+		"disturbance": _pcart_disturbance.value, "babble": _pcart_babble.value}
 	OS.set_environment("OGMA_PCART_CONTROLLER", str(_PCART_MODES[_pcart_mode.selected]["id"]))
 	OS.set_environment("OGMA_PCART_PLACED", str(_PCART_STARTS[_pcart_start.selected]["id"]))
 	OS.set_environment("OGMA_PCART_HZ", str(_PCART_RATES[_pcart_rate.selected]))
 	OS.set_environment("OGMA_PCART_DISTURBANCE", str(_pcart_disturbance.value))
 	OS.set_environment("OGMA_PCART_SEED", str(seed_value))
+	OS.set_environment("OGMA_PCART_BABBLE", str(_pcart_babble.value))
 	OS.set_environment("OGMA_PCART_MAX_TICKS", "")
 	var scene_path: String = _ENV_TO_SCENE["pendulum_cart"]
 	ExperimentConfig.scene_path = scene_path      # so the launcher comes back to this environment

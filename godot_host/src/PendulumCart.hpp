@@ -10,7 +10,7 @@
 #include <godot_cpp/classes/ref_counted.hpp>
 #include <godot_cpp/variant/string.hpp>
 
-#include "ogma/body/PendulumCartReference.hpp"
+#include "ogma/body/PendulumCartBrain.hpp"
 
 namespace godot {
 
@@ -18,7 +18,10 @@ class PendulumCartNode : public RefCounted {
     GDCLASS(PendulumCartNode, RefCounted)
 
 public:
-    // controller: "external" (a brain supplies the command), "rest", "random", "greedy", "reference", "reference_encoder"
+    // controller: "rest", "random", "greedy", "reference", "reference_encoder" (the bench's instruments), or
+    //   "brain"   the stage P4 brain: it moves the cart at random for set_brain_babble() seconds and learns, the pole is
+    //             then placed if `placed`, and it chooses its own commands from there (plan §11.8)
+    //   "babble"  the brain's random motion, learning, with no end
     // disturbance: seeded random walk of the pole's rate, rad/s per sqrt(s); 0 = a perfectly quiet rig.
     void   configure(const String& controller, bool placed, int64_t seed, int hz, double disturbance);
     double tick(double external);
@@ -27,6 +30,15 @@ public:
     void   hang();
     void   tap(double d_omega);
     void   reset_metrics();
+    void   set_brain_babble(double seconds);
+
+    // The brain: what it is doing and what it has learned.
+    String  brain_driver() const;          // "babble", "brain" or "instrument"
+    double  brain_babble_left_s() const;
+    int64_t brain_learned() const;         // readings its pole rule has learned from
+    bool    brain_has_spread() const;
+    double  brain_rate() const;            // the pole's rate as the brain has it, rad/s
+    double  brain_cost() const;            // the summed error of the plan it chose
 
     // What a brain may read.
     int64_t steps() const;
@@ -69,7 +81,10 @@ protected:
     static void _bind_methods();
 
 private:
-    ogma::body::PendulumCartSession s_;
+    void start(const String& controller, bool placed);
+
+    ogma::body::PendulumCartBrainSession b_;
+    double babble_s_ = 60.0;
 };
 
 }  // namespace godot

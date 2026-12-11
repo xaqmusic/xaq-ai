@@ -3,27 +3,33 @@ extends Node3D
 ##
 ## A cart on a stepper-driven belt and a freely turning weighted pole.  Nothing is simulated here: PendulumCartNode
 ## steps the same C++ session the headless bench scores (cpp_core/include/ogma/body/PendulumCart*.hpp), and this script
-## draws it.  The controllers on the keys are the bench's INSTRUMENTS (the reference and the floors of plan §5), given the
-## true model; none of them is a brain.  A brain will drive the "external" controller from stage P2 on.
+## draws it.  Keys 1-5 are the bench's INSTRUMENTS (the reference and the floors of plan §5), given the true model; none
+## of them is a brain.  Key 6 is the stage P4 BRAIN (plan §11.8): it moves the cart at random and learns from the step
+## count and the encoder, then chooses its own commands.  It learns while it babbles and while it acts; under an instrument it only watches.
 ##
 ## Keys   1 cart at rest   2 random   3 one-tick greedy   4 reference (true state)   5 reference (encoder only)
+##        6 the brain (babbles first if it has not yet)   7 the brain's random motion, learning
 ##        H hang the pole   P place it near upright   T tap the pole   R restart the metrics
 ##
-## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder   (default reference_encoder)
+## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|babble   (default reference_encoder)
+##        OGMA_PCART_BABBLE      seconds the brain moves at random before it acts  (default 60)
 ##        OGMA_PCART_PLACED      1 = start with the pole placed near upright       (default 0: hanging, 1 s jostle)
+##                               with the brain: the pole is placed when its random motion ends
 ##        OGMA_PCART_HZ          brain tick rate                                   (default 50)
 ##        OGMA_PCART_MAX_TICKS   stop after N ticks, print one JSON line with the trace hash and the metrics, quit
 ##        OGMA_PCART_DISTURBANCE random walk of the pole's rate, rad/s per sqrt(s)  (default 0: a quiet rig)
 ##        OGMA_PCART_SEED        seed; falls back to OGMA_SEED                      (default 0)
 ##        The launcher's "Pendulum cart" entry sets these same keys.  ESC opens the pause overlay (back to the launcher).
 
-const CONTROLLERS: Array[String] = ["rest", "random", "greedy", "reference", "reference_encoder"]
+const CONTROLLERS: Array[String] = ["rest", "random", "greedy", "reference", "reference_encoder", "brain", "babble"]
 const LABELS: Dictionary = {
 	"rest": "cart at rest (floor)",
 	"random": "random commands (floor)",
 	"greedy": "one-tick greedy on the true model (floor)",
 	"reference": "reference: swing-up + regulator, true state (ceiling)",
 	"reference_encoder": "reference: swing-up + regulator, encoder only (ceiling with the brain's sensor)",
+	"brain": "THE BRAIN: its own learned rules, looking half a second ahead",
+	"babble": "the brain's random motion (learning)",
 }
 
 var rig: PendulumCartNode
@@ -53,6 +59,7 @@ func _ready() -> void:
 	var disturbance: float = float(_env("OGMA_PCART_DISTURBANCE", "0"))
 	_max_ticks = int(_env("OGMA_PCART_MAX_TICKS", "0"))
 	rig = PendulumCartNode.new()
+	rig.set_brain_babble(float(_env("OGMA_PCART_BABBLE", "60")))
 	rig.configure(controller, placed, run_seed, hz, disturbance)
 	print(JSON.stringify({"event": "WORLD_READY", "scene": "the_pendulum_cart", "seed": run_seed,
 		"controller": controller, "placed": placed, "hz": hz, "disturbance": disturbance, "max_ticks": _max_ticks}))
@@ -75,6 +82,7 @@ func _physics_process(delta: float) -> void:
 func _finish() -> void:
 	_done = true
 	print(JSON.stringify({"event": "RUN_END", "ticks": rig.ticks(), "trace_hash": rig.trace_hash(),
+		"brain_driver": rig.brain_driver(), "brain_learned": rig.brain_learned(),
 		"upright_share": rig.upright_share(), "band_share": rig.band_share(), "longest_hold_s": rig.longest_hold_s(),
 		"first_hold_s": rig.first_hold_s(), "holds": rig.holds(), "falls": rig.falls(), "rms_x": rig.rms_x(),
 		"rms_accel": rig.rms_accel(), "stop_hits": rig.stop_hits()}))
@@ -84,7 +92,7 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	if not (event is InputEventKey) or not event.pressed or event.echo:
 		return
 	var k: int = event.keycode
-	if k >= KEY_1 and k <= KEY_5:
+	if k >= KEY_1 and k <= KEY_7:
 		controller = CONTROLLERS[k - KEY_1]
 		rig.set_controller(controller)
 	elif k == KEY_H:
@@ -205,10 +213,23 @@ func _draw() -> void:
 			th, rig.omega(), rig.x(), rig.v(), rig.accel()],
 		"estimator:        rate %+6.2f rad/s  (green pole)" % rig.est_omega(),
 		"",
+		_brain_line(),
+		"",
 		"upright share %5.1f %%   (within 10 deg, no rate condition: %5.1f %%)" % [100.0 * rig.upright_share(), 100.0 * rig.band_share()],
 		"hold now %.1f s   longest %.1f s   holds %d   falls %d   first hold at %s" % [rig.current_hold_s(), rig.longest_hold_s(),
 			rig.holds(), rig.falls(), ("%.1f s" % first) if first >= 0.0 else "never"],
 		"cart rms %.3f m   command rms %.2f m/s^2   stop hits %d" % [rig.rms_x(), rig.rms_accel(), rig.stop_hits()],
 		"",
-		"[1] rest  [2] random  [3] greedy  [4] reference, true  [5] reference, encoder     [H] hang  [P] place  [T] tap  [R] restart metrics",
+		"[1] rest  [2] random  [3] greedy  [4] reference, true  [5] reference, encoder  [6] BRAIN  [7] brain babble     [H] hang  [P] place  [T] tap  [R] restart metrics",
 	])
+
+func _brain_line() -> String:
+	var d: String = rig.brain_driver()
+	var what: String = "watching"
+	if d == "babble":
+		var left: float = rig.brain_babble_left_s()
+		what = "moving at random, learning" + ((" (%.0f s left, then it acts)" % left) if left > 0.0 else "")
+	elif d == "brain":
+		what = "CHOOSING its own commands (plan error %.1f)" % rig.brain_cost()
+	return "brain:            %s   learned from %d readings   its rate %+6.2f rad/s%s" % [what, rig.brain_learned(),
+		rig.brain_rate(), "" if rig.brain_has_spread() else "   (has not babbled yet)"]

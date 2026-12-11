@@ -1,6 +1,8 @@
 #include "PendulumCart.hpp"
 
 #include <cinttypes>
+#include <cmath>
+#include <string>
 #include <cstdio>
 
 #include <godot_cpp/core/class_db.hpp>
@@ -17,6 +19,7 @@ void PendulumCartNode::_bind_methods() {
     ClassDB::bind_method(D_METHOD("hang"), &PendulumCartNode::hang);
     ClassDB::bind_method(D_METHOD("tap", "d_omega"), &PendulumCartNode::tap);
     ClassDB::bind_method(D_METHOD("reset_metrics"), &PendulumCartNode::reset_metrics);
+    ClassDB::bind_method(D_METHOD("set_brain_babble", "seconds"), &PendulumCartNode::set_brain_babble);
 #define PC_GET(name) ClassDB::bind_method(D_METHOD(#name), &PendulumCartNode::name)
     PC_GET(steps); PC_GET(encoder); PC_GET(switch_low); PC_GET(switch_high);
     PC_GET(x); PC_GET(v); PC_GET(theta); PC_GET(omega); PC_GET(accel); PC_GET(est_theta); PC_GET(est_omega);
@@ -24,6 +27,7 @@ void PendulumCartNode::_bind_methods() {
     PC_GET(travel); PC_GET(stop); PC_GET(pole_length); PC_GET(tick_dt); PC_GET(accel_max); PC_GET(disturbance);
     PC_GET(upright_share); PC_GET(band_share); PC_GET(longest_hold_s); PC_GET(current_hold_s); PC_GET(first_hold_s);
     PC_GET(holds); PC_GET(falls); PC_GET(rms_x); PC_GET(rms_accel);
+    PC_GET(brain_driver); PC_GET(brain_babble_left_s); PC_GET(brain_learned); PC_GET(brain_has_spread); PC_GET(brain_rate); PC_GET(brain_cost);
 #undef PC_GET
 }
 
@@ -31,53 +35,77 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     PendulumCartParams p;
     p.disturbance = disturbance > 0.0 ? disturbance : 0.0;
     if (hz > 0) { p.tick_dt = 1.0 / hz; p.substeps = hz >= 1000 ? 1 : 1000 / hz; }
-    s_.configure(p, controller_from_name(controller.utf8().get_data()), placed, static_cast<uint64_t>(seed));
+    const std::string c = controller.utf8().get_data();
+    if (c == "brain" || c == "babble") { b_.configure(p, static_cast<uint64_t>(seed)); start(controller, placed); }
+    else b_.configure_instrument(p, controller_from_name(c), placed, static_cast<uint64_t>(seed));
 }
-double PendulumCartNode::tick(double external) { return s_.tick(external); }
-void   PendulumCartNode::set_controller(const String& c) { s_.set_controller(controller_from_name(c.utf8().get_data())); }
-void   PendulumCartNode::place() { s_.place(); }
-void   PendulumCartNode::hang() { s_.hang(); }
-void   PendulumCartNode::tap(double d_omega) { s_.tap(d_omega); }
-void   PendulumCartNode::reset_metrics() { s_.reset_metrics(); }
+// Hand the cart to the brain.  It babbles first if it has never taken the spread of its error's terms.
+void PendulumCartNode::start(const String& controller, bool placed) {
+    const std::string c = controller.utf8().get_data();
+    if (c == "babble") { b_.drive(PendulumCartDriver::Babble); return; }
+    if (b_.brain().has_spread()) { b_.drive(PendulumCartDriver::Brain); return; }
+    const double dt = b_.session().params().tick_dt;
+    b_.begin(static_cast<int>(std::lround(babble_s_ / dt)), placed, PendulumCartDriver::Brain);
+}
+double PendulumCartNode::tick(double) { return b_.tick(); }
+void   PendulumCartNode::set_controller(const String& controller) {
+    const std::string c = controller.utf8().get_data();
+    if (c == "brain" || c == "babble") start(controller, false);
+    else b_.drive(PendulumCartDriver::Instrument, controller_from_name(c));
+}
+void   PendulumCartNode::place() { b_.place(); }
+void   PendulumCartNode::hang() { b_.hang(); }
+void   PendulumCartNode::tap(double d_omega) { b_.tap(d_omega); }
+void   PendulumCartNode::reset_metrics() { b_.reset_metrics(); }
+void   PendulumCartNode::set_brain_babble(double seconds) { babble_s_ = seconds > 0.0 ? seconds : 0.0; }
 
-int64_t PendulumCartNode::steps() const { return s_.rig().observe().steps; }
-int64_t PendulumCartNode::encoder() const { return s_.rig().observe().encoder; }
-bool    PendulumCartNode::switch_low() const { return s_.rig().observe().switch_low; }
-bool    PendulumCartNode::switch_high() const { return s_.rig().observe().switch_high; }
+String  PendulumCartNode::brain_driver() const {
+    return b_.driver() == PendulumCartDriver::Babble ? "babble" : b_.driver() == PendulumCartDriver::Brain ? "brain" : "instrument";
+}
+double  PendulumCartNode::brain_babble_left_s() const { return b_.babble_left() * b_.session().params().tick_dt; }
+int64_t PendulumCartNode::brain_learned() const { return b_.brain().learned(); }
+bool    PendulumCartNode::brain_has_spread() const { return b_.brain().has_spread(); }
+double  PendulumCartNode::brain_rate() const { return b_.brain().rate(); }
+double  PendulumCartNode::brain_cost() const { return b_.brain().last_cost(); }
 
-double PendulumCartNode::x() const { return s_.rig().truth().x; }
-double PendulumCartNode::v() const { return s_.rig().truth().v; }
-double PendulumCartNode::theta() const { return s_.rig().truth().theta; }
-double PendulumCartNode::omega() const { return s_.rig().truth().omega; }
-double PendulumCartNode::accel() const { return s_.rig().truth().accel; }
-double PendulumCartNode::est_theta() const { return s_.ekf().theta(); }
-double PendulumCartNode::est_omega() const { return s_.ekf().omega(); }
-bool   PendulumCartNode::holding() const { return s_.holding(); }
-bool   PendulumCartNode::jostling() const { return s_.jostling(); }
-int64_t PendulumCartNode::ticks() const { return s_.ticks(); }
-int64_t PendulumCartNode::stop_hits() const { return static_cast<int64_t>(s_.rig().stop_hits()); }
+int64_t PendulumCartNode::steps() const { return b_.session().rig().observe().steps; }
+int64_t PendulumCartNode::encoder() const { return b_.session().rig().observe().encoder; }
+bool    PendulumCartNode::switch_low() const { return b_.session().rig().observe().switch_low; }
+bool    PendulumCartNode::switch_high() const { return b_.session().rig().observe().switch_high; }
+
+double PendulumCartNode::x() const { return b_.session().rig().truth().x; }
+double PendulumCartNode::v() const { return b_.session().rig().truth().v; }
+double PendulumCartNode::theta() const { return b_.session().rig().truth().theta; }
+double PendulumCartNode::omega() const { return b_.session().rig().truth().omega; }
+double PendulumCartNode::accel() const { return b_.session().rig().truth().accel; }
+double PendulumCartNode::est_theta() const { return b_.session().ekf().theta(); }
+double PendulumCartNode::est_omega() const { return b_.session().ekf().omega(); }
+bool   PendulumCartNode::holding() const { return b_.session().holding(); }
+bool   PendulumCartNode::jostling() const { return b_.session().jostling(); }
+int64_t PendulumCartNode::ticks() const { return b_.session().ticks(); }
+int64_t PendulumCartNode::stop_hits() const { return static_cast<int64_t>(b_.session().rig().stop_hits()); }
 String  PendulumCartNode::trace_hash() const {
-    char buf[32]; std::snprintf(buf, sizeof buf, "%016" PRIx64, s_.hash());
+    char buf[32]; std::snprintf(buf, sizeof buf, "%016" PRIx64, b_.session().hash());
     return String(buf);
 }
 
-double PendulumCartNode::travel() const { return s_.params().travel; }
-double PendulumCartNode::stop() const { return s_.params().travel + s_.params().stop_margin; }
-double PendulumCartNode::pole_length() const { return s_.params().pole_length; }
-double PendulumCartNode::tick_dt() const { return s_.params().tick_dt; }
-double PendulumCartNode::accel_max() const { return s_.params().accel_max; }
-double PendulumCartNode::disturbance() const { return s_.params().disturbance; }
+double PendulumCartNode::travel() const { return b_.session().params().travel; }
+double PendulumCartNode::stop() const { return b_.session().params().travel + b_.session().params().stop_margin; }
+double PendulumCartNode::pole_length() const { return b_.session().params().pole_length; }
+double PendulumCartNode::tick_dt() const { return b_.session().params().tick_dt; }
+double PendulumCartNode::accel_max() const { return b_.session().params().accel_max; }
+double PendulumCartNode::disturbance() const { return b_.session().params().disturbance; }
 
-double PendulumCartNode::upright_share() const { return s_.metrics().upright_share(); }
-double PendulumCartNode::band_share() const { return s_.metrics().band_share(); }
-double PendulumCartNode::longest_hold_s() const { return s_.metrics().longest * s_.params().tick_dt; }
-double PendulumCartNode::current_hold_s() const { return s_.metrics().run * s_.params().tick_dt; }
+double PendulumCartNode::upright_share() const { return b_.session().metrics().upright_share(); }
+double PendulumCartNode::band_share() const { return b_.session().metrics().band_share(); }
+double PendulumCartNode::longest_hold_s() const { return b_.session().metrics().longest * b_.session().params().tick_dt; }
+double PendulumCartNode::current_hold_s() const { return b_.session().metrics().run * b_.session().params().tick_dt; }
 double PendulumCartNode::first_hold_s() const {
-    return s_.metrics().first_hold_tick < 0 ? -1.0 : s_.metrics().first_hold_tick * s_.params().tick_dt;
+    return b_.session().metrics().first_hold_tick < 0 ? -1.0 : b_.session().metrics().first_hold_tick * b_.session().params().tick_dt;
 }
-int64_t PendulumCartNode::holds() const { return s_.metrics().holds; }
-int64_t PendulumCartNode::falls() const { return s_.metrics().falls(); }
-double PendulumCartNode::rms_x() const { return s_.metrics().rms_x(); }
-double PendulumCartNode::rms_accel() const { return s_.metrics().rms_accel(); }
+int64_t PendulumCartNode::holds() const { return b_.session().metrics().holds; }
+int64_t PendulumCartNode::falls() const { return b_.session().metrics().falls(); }
+double PendulumCartNode::rms_x() const { return b_.session().metrics().rms_x(); }
+double PendulumCartNode::rms_accel() const { return b_.session().metrics().rms_accel(); }
 
 }  // namespace godot
