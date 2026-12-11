@@ -113,6 +113,7 @@ private:
     // sparse (2026-11-29): the same counts as rows of (j, count) with their sums, for a vocabulary in the thousands
     // (the dense predict is 2 N^2 a tick: 10.6 ms for three filters at N = 1000 on the Pi 5, against a 20 ms tick)
     bool sparse_ = false;
+    bool diag_detail_ = false;   // the diagnostics carry the belief and the heads per node (for the inspector)
     std::vector<std::vector<std::pair<int, double>>> Cs_;
     std::vector<double> Crow_;
     void count_transition(int i, int j);

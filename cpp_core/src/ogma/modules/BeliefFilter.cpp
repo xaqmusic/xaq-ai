@@ -63,6 +63,7 @@ ParamSchema BeliefFilter::params_schema() const {
         {"var_rel_floor", ParamMutability::HotMutable, "A node's variance never below this fraction of the observation's global variance.", ParamValue{0.01}},
         {"min_count", ParamMutability::HotMutable, "A node's own likelihood is used once its decode head has this many samples (before: the global one).", ParamValue{int64_t{5}}},
         {"sparse", ParamMutability::ConstructionOnly, "THE SPARSE TRANSITION TABLE (2026-11-29): true = the counts are kept as each row's non-zero entries and its sum, so the predict costs N plus the entries rather than 2 N^2 (the stance tables were 2 % filled at N = 495; three dense filters take 10.6 ms a tick at N = 1000 and 40 ms at N = 2000 on the Pi 5, sparse 1.5 and 3.0 ms). The same model; the belief differs from the dense sum only in floating-point order. The snapshot writes the rows as [i, j, count] triplets (key Cs). false (default) = the dense table, byte-identical.", ParamValue{false}},
+        {"diag_detail", ParamMutability::ConstructionOnly, "INSPECTOR DETAIL (2026-12-11): true = the diagnostics also carry, per node, the belief, the EPM id, the head's mean and variance and the visit count, plus the observation and the estimate, so a viewer can draw the belief over the vocabulary. They are arrays, and the host writes a module's diagnostics to the body log, so this is for watching, not for batteries. false (default) = the scalars only, byte-identical.", ParamValue{false}},
         {"head_update", ParamMutability::ConstructionOnly, "\"legacy\" = a head starts at the global mean and variance and moves at most gain_cap per sample (byte-identical); \"own\" = it starts from its first sample and keeps its own samples' running mean and variance (gain 1/n down to gain_floor), read with the n/(n-1) correction; \"visits\" = as own, but n counts visits: each visit folds in once, as its mean, and its within-visit spread is pooled and added (the header).", ParamValue{std::string("legacy")}},
     };
 }
@@ -89,6 +90,7 @@ void BeliefFilter::on_setup(Bus* bus, ParamMap const& params) {
         if (h != "legacy" && h != "own" && h != "visits") throw std::invalid_argument("BeliefFilter: head_update must be \"legacy\", \"own\" or \"visits\"");
         head_own_ = h == "own" || h == "visits"; head_visits_ = h == "visits"; });
     apply_param(params, "sparse",        [&](auto const& v){ sparse_ = get_bool(v, "sparse"); });
+    apply_param(params, "diag_detail",   [&](auto const& v){ diag_detail_ = get_bool(v, "diag_detail"); });
     if (output_topic_.empty()) output_topic_ = "belief." + (id().empty() ? std::string("filter") : std::string(id()));
     sub_ids_.push_back(bus_->subscribe(reality_topic_, SubscriptionKind::Direct,
         [this](std::string_view, MessagePtr p){ handle_reality(p); }));
@@ -355,12 +357,23 @@ void BeliefFilter::tick(uint64_t tick_id) {
 }
 
 nlohmann::json BeliefFilter::diag_snapshot() const {
-    return nlohmann::json{{"nodes", nodes()}, {"map_node", map_}, {"map_prob", map_p_}, {"entropy", entropy_},
+    nlohmann::json j{{"nodes", nodes()}, {"map_node", map_}, {"map_prob", map_p_}, {"entropy", entropy_},
                           {"surprise", surprise_}, {"ticks", ticks_}, {"corrected", corrected_},
                           {"agree_with_epm", compared_ > 0 ? double(agree_) / compared_ : 0.0},
                           {"nis", nis_}, {"nis_ema", nis_ema_}, {"nis_mean", nis_mean()}, {"nis_n", nis_n_},
                           {"head_nis", head_nis_}, {"head_nis_mean", head_nis_mean()},
                           {"map_switches", map_switches_}, {"winner_switches", winner_switches_}};
+    if (!diag_detail_) return j;
+    nlohmann::json mu = nlohmann::json::array(), var = nlohmann::json::array();
+    for (size_t i = 0; i < ids_.size(); ++i) {
+        mu.push_back(std::vector<double>(mu_[i].data(), mu_[i].data() + mu_[i].size()));
+        var.push_back(std::vector<double>(var_[i].data(), var_[i].data() + var_[i].size()));
+    }
+    j["ids"] = ids_; j["belief"] = b_; j["mu"] = mu; j["var"] = var; j["visits"] = n_;
+    j["winner"] = last_winner_; j["dim"] = dim_;
+    j["obs"] = std::vector<double>(obs_.data(), obs_.data() + obs_.size());
+    j["est"] = std::vector<double>(est_.data(), est_.data() + est_.size());
+    return j;
 }
 
 namespace {

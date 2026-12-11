@@ -272,6 +272,7 @@ add_library(ogma_core
     src/ogma/modules/LiftDescent.cpp
     src/ogma/modules/GaitErrors.cpp
     src/ogma/modules/BeliefFilter.cpp
+    src/ogma/modules/PendulumCartModules.cpp
     src/ogma/modules/FeatureWindow.cpp
     src/ogma/modules/KeyframePeakDetector.cpp
     src/ogma/modules/EventConjunction.cpp

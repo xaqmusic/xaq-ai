@@ -1100,3 +1100,60 @@ DOCS["JointSensorimotorBridge"] = ModuleDoc(
         "<code>Δpos_j = pos_j(t) − pos_j(t−1)</code> (from clean positions; optional coloured noise on position only)."
     ),
 )
+
+DOCS["BeliefFilter"] = ModuleDoc(
+    title="Belief filter — how sure the brain is of which situation it is in",
+    summary=(
+        "An EPM names the situation each tick by picking one node. This module keeps a <i>probability</i> for every node "
+        "instead. Each tick it first <b>predicts</b>: from the transitions it has counted, where is the body likely to be "
+        "next? Then it <b>corrects</b>: each node has learned what the observation looks like when that node is the "
+        "situation, and nodes that explain the new observation well gain probability. The result is a belief that is "
+        "sharp when the world is familiar and spreads out when it is not. The NIS number checks the filter against "
+        "itself: it reads 1 when the doubt it states matches the errors it makes, below 1 when it states too much doubt."
+    ),
+    formulas=(
+        "<code>predict: b⁻ = b · T</code>, &nbsp; <code>T_ij = (C_ij + α) / Σ_j (C_ij + α)</code> (counted transitions)<br>"
+        "<code>correct: b_i ∝ b⁻_i · N(obs; μ_i, σ²_i)</code> (each node's head: mean and variance of the observations seen "
+        "while it won)<br>"
+        "<code>estimate = Σ_i b_i μ_i</code>; &nbsp; <code>NIS = (obs − predicted)² / predicted variance</code>, averaged "
+        "over dimensions<br><br>"
+        "<b>Glossary</b> — b: the belief; C: transition counts; head: a node's Gaussian over the observation; "
+        "MAP: the most probable node; the belief view needs <code>diag_detail: true</code> on the module."
+    ),
+)
+
+DOCS["PendulumCartBrain"] = ModuleDoc(
+    title="Pendulum-cart brain — two learned rules and a look ahead",
+    summary=(
+        "The brain reads only the cart's step count and the pole's encoder. From a stretch of random motion it learns "
+        "two rules: how the pole's reading will change given what the cart does, and how the cart answers a command. "
+        "Each rule is held as a <i>belief</i>: a best value and a spread for every weight, and the spreads close as "
+        "readings arrive. To act, it tries a few hundred candidate command sequences in its head, rolls each through "
+        "its own rules for half a second, and scores them against what it expects to sense: the pole up and still, the "
+        "cart away from the ends of the rail. It sends the first command of the best one and repeats next tick. "
+        "Nothing rewards it and it is never told the pole's length, gravity or friction. "
+        "This module is a window onto the brain the scene's run steps; it is not a copy."
+    ),
+    formulas=(
+        "<code>next change ≈ w · [1, change, a⁺, sin, cos, a⁺·sin, a⁺·cos, own prior, a⁻, a⁻·sin, a⁻·cos]</code> "
+        "(a⁺ / a⁻: the cart's acceleration over the tick ahead / behind)<br>"
+        "<code>recursive least squares: w ← w + P x e / (1 + xᵀP x)</code>, &nbsp; <code>P ← P − P x xᵀ P / (1 + xᵀP x)</code>; "
+        "a weight's spread is <code>√(P_ii · var(e))</code><br>"
+        "<code>error = (1 − cos θ)/m₁ + rate²/m₂ + (x/travel)⁴/m₃</code>, each m its term's mean over the babble<br>"
+        "<code>plan = argmin over candidates of Σ error along the rolled sequence</code><br><br>"
+        "<b>Glossary</b> — babble: the stretch of random motion it learns from; spread (of a term): that term's "
+        "running mean, frozen when the babble ends; horizon: how far ahead each candidate is rolled."
+    ),
+)
+
+DOCS["PendulumCartSense"] = ModuleDoc(
+    title="Pendulum-cart sensing — raw counts to the pole's reading",
+    summary=(
+        "Turns the rig's raw counts into what the rest of the graph reads. The encoder counts from where the pole hung "
+        "at power-on; upright is half a turn from there. The pole's angle is published as its sine and cosine, a form "
+        "we chose because the pole's physics is simple in it."
+    ),
+    formulas=(
+        "<code>θ = π + 2π · encoder / counts_per_turn</code>; &nbsp; <code>out = (sin θ, cos θ)</code>"
+    ),
+)

@@ -1,0 +1,21 @@
+{
+  "metadata": {
+    "name": "Pendulum cart — stage P4 brain, with the EPM and the belief filter watching",
+    "description": "The pendulum-cart bench's parts on one bus, for the inspector (docs/plans-and-designs/pendulum_cart_bench_plan.md §11.8). sense turns the raw counts into (sin, cos) of the pole's angle; epm_pole earns its nodes over that; bf_pole keeps a belief over those nodes; brain is the stage P4 brain that learns the pole and cart rules and chooses the commands. The EPM and the filter watch and are not in the control loop (§11.5). The scene's run steps the brain; this graph is ticked once per rig tick.",
+    "env_target": "pendulum_cart",
+    "phase_tag": "pcart P4"
+  },
+  "version": 1,
+  "runtime": { "thread_pool": "per_instance", "num_threads": 0 },
+  "modules": [
+    { "id": "sense", "type": "PendulumCartSense", "params": {} },
+    { "id": "epm_pole", "type": "EPM", "params": {
+        "modality_group": "pcart", "modality_name": "pole", "encoder_kind": "identity",
+        "input_topic": "obs.pcart.pole", "projection_dim": 2,
+        "subtract_descending_prediction": false, "baking_threshold": 50, "min_insertion_error": 0.02,
+        "health_death_spares_baked": true } },
+    { "id": "bf_pole", "type": "BeliefFilter", "params": {
+        "reality_topic": "reality.pcart.pole", "obs_topic": "obs.pcart.pole_raw", "head_update": "own", "diag_detail": true } },
+    { "id": "brain", "type": "PendulumCartBrain", "params": {} }
+  ]
+}

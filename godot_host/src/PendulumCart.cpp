@@ -20,6 +20,8 @@ void PendulumCartNode::_bind_methods() {
     ClassDB::bind_method(D_METHOD("tap", "d_omega"), &PendulumCartNode::tap);
     ClassDB::bind_method(D_METHOD("reset_metrics"), &PendulumCartNode::reset_metrics);
     ClassDB::bind_method(D_METHOD("set_brain_babble", "seconds"), &PendulumCartNode::set_brain_babble);
+    ClassDB::bind_method(D_METHOD("attach_brain", "module_id"), &PendulumCartNode::attach_brain);
+    ClassDB::bind_method(D_METHOD("detach_brain"), &PendulumCartNode::detach_brain);
 #define PC_GET(name) ClassDB::bind_method(D_METHOD(#name), &PendulumCartNode::name)
     PC_GET(steps); PC_GET(encoder); PC_GET(switch_low); PC_GET(switch_high);
     PC_GET(x); PC_GET(v); PC_GET(theta); PC_GET(omega); PC_GET(accel); PC_GET(est_theta); PC_GET(est_omega);
@@ -57,6 +59,14 @@ void   PendulumCartNode::place() { b_.place(); }
 void   PendulumCartNode::hang() { b_.hang(); }
 void   PendulumCartNode::tap(double d_omega) { b_.tap(d_omega); }
 void   PendulumCartNode::reset_metrics() { b_.reset_metrics(); }
+bool   PendulumCartNode::attach_brain(const String& module_id) {
+    auto& r = pendulum_cart_brain_registry();
+    auto it = r.find(module_id.utf8().get_data());
+    if (it == r.end()) return false;
+    b_.use_brain(it->second);
+    return true;
+}
+void   PendulumCartNode::detach_brain() { b_.use_brain(nullptr); }
 void   PendulumCartNode::set_brain_babble(double seconds) { babble_s_ = seconds > 0.0 ? seconds : 0.0; }
 
 String  PendulumCartNode::brain_driver() const {

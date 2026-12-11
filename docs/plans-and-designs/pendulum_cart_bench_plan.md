@@ -757,3 +757,25 @@ is one of the weaker seeds (94.7 % upright, it tips); seed 1 onward are more typ
 **Named scaffolds and gaps.** The placed start; `(sin, cos)`; the rail's length from homing; the search is random
 shooting with fixed counts (400, blocks of 2, 25 ticks: three constants not adapted from anything); no epistemic term;
 no EPM in the loop. The raw-angle node rules (§11.7) are the arm that would put the EPM in it.
+
+### 11.9 The experiment in the inspector (2026-12-11)
+
+The scene now carries the experiment's parts on a bus (`addons/ami_ogma/configs/pendulum_cart_p4.json`), ticked once per
+rig tick, so `tools/run_inspector.sh` shows them live. Start the scene, then the inspector.
+
+| Module | Type | What the inspector shows |
+|---|---|---|
+| `sense` | `PendulumCartSense` (new) | the raw counts and the `(sin, cos)` reading it publishes |
+| `epm_pole` | `EPM` | the nodes growing around the circle of pole angles, the winner, TLE, nodes and baked over time |
+| `bf_pole` | `BeliefFilter` | **new view:** the belief drawn over the vocabulary (each node at its head's mean, area = probability, the head's spread as a cross), the most probable node against the EPM's winner, the observation and the estimate; the belief as bars; NIS, entropy and the top probability over time |
+| `brain` | `PendulumCartBrain` (new) | **new view:** the pole rule as a belief over its weights (mean and 2 sd, closing as it learns); the plan it chose (the angle its own rules predict, the commands, the cart); its one-tick error against the spread it has seen; the prior's three scaled error terms |
+
+- **The brain shown is the brain that acts.** The `brain` module owns the object; the scene's run looks it up and steps
+  it. With the graph attached the brain's trace hash is unchanged (`5cbba30da33ac3ab`, seed 0) and so are the
+  instruments'. `OGMA_PCART_GRAPH=0` runs the scene without the graph.
+- **The EPM and the belief filter watch; they are not in the control loop** (§11.5). The config turns
+  `health_death_spares_baked` on for `epm_pole` (§11.7).
+- **`BeliefFilter` gained `diag_detail`** (default false, byte-identical): with it the diagnostics carry the belief and
+  the heads per node. The host writes a module's diagnostics to the body log, so it is for watching, not for batteries.
+  The new view serves any BeliefFilter; without `diag_detail` it shows the scalars and says so.
+- Not done: the readers of P2 (per-node rules) are still bench structs and are not in the graph.

@@ -19,6 +19,7 @@ extends Node3D
 ##        OGMA_PCART_MAX_TICKS   stop after N ticks, print one JSON line with the trace hash and the metrics, quit
 ##        OGMA_PCART_DISTURBANCE random walk of the pole's rate, rad/s per sqrt(s)  (default 0: a quiet rig)
 ##        OGMA_PCART_SEED        seed; falls back to OGMA_SEED                      (default 0)
+##        OGMA_PCART_GRAPH       0 = no bus graph (the run alone, as before 2026-12-11)   (default 1)
 ##        The launcher's "Pendulum cart" entry sets these same keys.  ESC opens the pause overlay (back to the launcher).
 
 const CONTROLLERS: Array[String] = ["rest", "random", "greedy", "reference", "reference_encoder", "brain", "babble"]
@@ -33,6 +34,11 @@ const LABELS: Dictionary = {
 }
 
 var rig: PendulumCartNode
+## The experiment's parts on a bus, for the inspector (tools/run_inspector.sh): the sensing stage, an EPM over the pole's
+## reading, a BeliefFilter over its nodes, and the brain.  The brain module owns the brain this scene's run steps, so the
+## inspector shows the brain that acts.  The EPM and the filter watch; they are not in the control loop (plan §11.5).
+const GRAPH_CONFIG: String = "res://addons/ami_ogma/configs/pendulum_cart_p4.json"
+var ogma: OgmaBrain = null
 var controller: String = "reference_encoder"
 var _acc: float = 0.0
 var _max_ticks: int = 0
@@ -60,6 +66,15 @@ func _ready() -> void:
 	_max_ticks = int(_env("OGMA_PCART_MAX_TICKS", "0"))
 	rig = PendulumCartNode.new()
 	rig.set_brain_babble(float(_env("OGMA_PCART_BABBLE", "60")))
+	if _env("OGMA_PCART_GRAPH", "1") != "0":
+		ogma = OgmaBrain.new()
+		ogma.name = "Brain"
+		add_child(ogma)
+		ogma.set_master_seed(run_seed)
+		if not ogma.setup(GRAPH_CONFIG) or not rig.attach_brain("brain"):
+			push_warning("pendulum cart: the bus graph did not come up; running without it (no inspector)")
+			ogma.queue_free()
+			ogma = null
 	rig.configure(controller, placed, run_seed, hz, disturbance)
 	print(JSON.stringify({"event": "WORLD_READY", "scene": "the_pendulum_cart", "seed": run_seed,
 		"controller": controller, "placed": placed, "hz": hz, "disturbance": disturbance, "max_ticks": _max_ticks}))
@@ -73,11 +88,19 @@ func _physics_process(delta: float) -> void:
 	var dt: float = rig.tick_dt()
 	while _acc >= dt - 1e-9:
 		_acc -= dt
-		rig.tick(0.0)
+		var sent: float = rig.tick(0.0)
+		if ogma != null:
+			ogma.publish_proprio(PackedFloat64Array([float(rig.steps()), float(rig.encoder()),
+				1.0 if rig.switch_low() else 0.0, 1.0 if rig.switch_high() else 0.0, sent]), "pcart")
+			ogma.tick(dt)
 		if _max_ticks > 0 and rig.ticks() >= _max_ticks:
 			_finish()
 			return
 	_draw()
+
+func _exit_tree() -> void:
+	if rig != null:
+		rig.detach_brain()   # the module that owns the brain goes with the OgmaBrain node
 
 func _finish() -> void:
 	_done = true
@@ -220,6 +243,7 @@ func _draw() -> void:
 			rig.holds(), rig.falls(), ("%.1f s" % first) if first >= 0.0 else "never"],
 		"cart rms %.3f m   command rms %.2f m/s^2   stop hits %d" % [rig.rms_x(), rig.rms_accel(), rig.stop_hits()],
 		"",
+		"inspector: tools/run_inspector.sh  (sense, epm_pole, bf_pole, brain)" if ogma != null else "no bus graph (OGMA_PCART_GRAPH=0)",
 		"[1] rest  [2] random  [3] greedy  [4] reference, true  [5] reference, encoder  [6] BRAIN  [7] brain babble     [H] hang  [P] place  [T] tap  [R] restart metrics",
 	])
 

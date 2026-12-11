@@ -31,6 +31,11 @@ public:
     void   tap(double d_omega);
     void   reset_metrics();
     void   set_brain_babble(double seconds);
+    // Step the brain that a PendulumCartBrain module in an OgmaBrain graph owns (by the module's id), so the inspector
+    // shows the brain that acts.  Call before configure(); returns false if no such module is set up.  detach before the
+    // OgmaBrain is freed.
+    bool   attach_brain(const String& module_id);
+    void   detach_brain();
 
     // The brain: what it is doing and what it has learned.
     String  brain_driver() const;          // "babble", "brain" or "instrument"
