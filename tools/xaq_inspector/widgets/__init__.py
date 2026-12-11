@@ -45,6 +45,8 @@ from .loop_competence_inspector    import LoopCompetenceInspector
 from .joint_bridge_inspector       import JointBridgeInspector
 from .motor_epm_v2_inspector       import MotorEpmV2Inspector
 from .motion_field_inspector       import MotionFieldInspector
+from .belief_filter_inspector      import BeliefFilterInspector
+from .pendulum_cart_brain_inspector import PendulumCartBrainInspector
 from .look_loop_inspector          import LookLoopInspector
 from .stalk_loop_inspector         import StalkLoopInspector
 from .thing_belief_inspector       import ThingBeliefInspector
@@ -117,6 +119,12 @@ WIDGET_REGISTRY: dict[str, Type[QWidget]] = {
     "StalkLoop":            StalkLoopInspector,
     "ThingBelief":          ThingBeliefInspector,
     "JointSensorimotorBridge": JointBridgeInspector,
+    # THE PENDULUM CART and the Bayes elements (2026-12-11): the belief over an EPM's nodes (any BeliefFilter; the
+    # belief view needs the module's diag_detail), the bench's stage P4 brain (its rules as beliefs over their weights,
+    # the plan it chose), and the sensing stage on the generic readout.
+    "BeliefFilter":         BeliefFilterInspector,
+    "PendulumCartBrain":    PendulumCartBrainInspector,
+    "PendulumCartSense":    ReflexInspector,
     # Generic reflex / detector widget — auto-discovers fields from the
     # snapshot, so one ReflexInspector suffices for every reflex type
     # without per-type bespoke panels.

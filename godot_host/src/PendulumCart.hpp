@@ -1,0 +1,95 @@
+#pragma once
+// =============================================================================
+// PendulumCart.hpp  --  GDScript binding for ogma::body::PendulumCartSession
+// =============================================================================
+//
+// The pendulum-cart rig for watching (docs/plans-and-designs/pendulum_cart_bench_plan.md, stage P0).  A thin shim: the
+// dynamics, the reference estimator and controllers, and the metrics live in cpp_core/include/ogma/body/, and the
+// headless bench steps the same session, so a run watched here is the run the bench scored.
+
+#include <godot_cpp/classes/ref_counted.hpp>
+#include <godot_cpp/variant/string.hpp>
+
+#include "ogma/body/PendulumCartBrain.hpp"
+
+namespace godot {
+
+class PendulumCartNode : public RefCounted {
+    GDCLASS(PendulumCartNode, RefCounted)
+
+public:
+    // controller: "rest", "random", "greedy", "reference", "reference_encoder" (the bench's instruments), or
+    //   "brain"   the stage P4 brain: it moves the cart at random for set_brain_babble() seconds and learns, the pole is
+    //             then placed if `placed`, and it chooses its own commands from there (plan §11.8)
+    //   "babble"  the brain's random motion, learning, with no end
+    // disturbance: seeded random walk of the pole's rate, rad/s per sqrt(s); 0 = a perfectly quiet rig.
+    void   configure(const String& controller, bool placed, int64_t seed, int hz, double disturbance);
+    double tick(double external);
+    void   set_controller(const String& controller);
+    void   place();
+    void   hang();
+    void   tap(double d_omega);
+    void   reset_metrics();
+    void   set_brain_babble(double seconds);
+    // Step the brain that a PendulumCartBrain module in an OgmaBrain graph owns (by the module's id), so the inspector
+    // shows the brain that acts.  Call before configure(); returns false if no such module is set up.  detach before the
+    // OgmaBrain is freed.
+    bool   attach_brain(const String& module_id);
+    void   detach_brain();
+
+    // The brain: what it is doing and what it has learned.
+    String  brain_driver() const;          // "babble", "brain" or "instrument"
+    double  brain_babble_left_s() const;
+    int64_t brain_learned() const;         // readings its pole rule has learned from
+    bool    brain_has_spread() const;
+    double  brain_rate() const;            // the pole's rate as the brain has it, rad/s
+    double  brain_cost() const;            // the summed error of the plan it chose
+
+    // What a brain may read.
+    int64_t steps() const;
+    int64_t encoder() const;
+    bool    switch_low() const;
+    bool    switch_high() const;
+
+    // Truth: drawing and grading only.
+    double x() const;
+    double v() const;
+    double theta() const;
+    double omega() const;
+    double accel() const;
+    double est_theta() const;
+    double est_omega() const;
+    bool   holding() const;
+    bool   jostling() const;
+    int64_t ticks() const;
+    int64_t stop_hits() const;
+    String  trace_hash() const;
+
+    double travel() const;
+    double stop() const;
+    double pole_length() const;
+    double tick_dt() const;
+    double accel_max() const;
+    double disturbance() const;
+
+    double upright_share() const;
+    double band_share() const;
+    double longest_hold_s() const;
+    double current_hold_s() const;
+    double first_hold_s() const;
+    int64_t holds() const;
+    int64_t falls() const;
+    double rms_x() const;
+    double rms_accel() const;
+
+protected:
+    static void _bind_methods();
+
+private:
+    void start(const String& controller, bool placed);
+
+    ogma::body::PendulumCartBrainSession b_;
+    double babble_s_ = 60.0;
+};
+
+}  // namespace godot

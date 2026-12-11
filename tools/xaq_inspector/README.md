@@ -66,6 +66,17 @@ Retargeting keeps the live subscription: the SUB socket is disconnected and
 reconnected rather than rebuilt, and ZMQ subscriptions belong to the socket, not
 the connection.
 
+## The pendulum cart and the Bayes views (2026-12-11)
+
+The pendulum-cart scene (launcher → "Pendulum cart") serves four modules on the default ports: `sense`, `epm_pole`,
+`bf_pole` and `brain`. Two views are new and serve any config that carries the module:
+
+- **`BeliefFilter`** — the belief drawn over the EPM's vocabulary, the most probable node against the EPM's winner, and
+  the filter's consistency (NIS) over time. The belief view needs `diag_detail: true` on the module; without it the
+  view shows the scalars and says so.
+- **`PendulumCartBrain`** — the bench's stage P4 brain: its pole rule as a belief over the rule's weights, the plan it
+  chose and what its own rules predict for it, and the terms of its error.
+
 ## The duck's three brains (2026-10-02)
 
 The MuJoCo host runs up to three brains, and each serves its own pair of ports from the base

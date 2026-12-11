@@ -275,6 +275,7 @@ add_library(ogma_core
     src/ogma/modules/LiftDescent.cpp
     src/ogma/modules/GaitErrors.cpp
     src/ogma/modules/BeliefFilter.cpp
+    src/ogma/modules/PendulumCartModules.cpp
     src/ogma/modules/FeatureWindow.cpp
     src/ogma/modules/KeyframePeakDetector.cpp
     src/ogma/modules/EventConjunction.cpp
@@ -814,5 +815,14 @@ target_link_libraries(prox_replay PRIVATE ogma_core pthread)
 add_executable(encounter_replay bench/encounter_replay.cpp)
 target_include_directories(encounter_replay PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/../pi_host/include)
 target_link_libraries(encounter_replay PRIVATE ogma_core pthread)
+
+# pendulum_cart_bench — the pendulum-cart rig's own gates and trace emitter (docs/plans-and-designs/pendulum_cart_bench_plan.md, P0)
+add_executable(pendulum_cart_bench bench/pendulum_cart_bench.cpp)
+target_include_directories(pendulum_cart_bench PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+# pendulum_cart_p2 — stage P2: a real EPM, the BeliefFilter and per-node readers watching the rig under random commands
+add_executable(pendulum_cart_p2 bench/pendulum_cart_p2.cpp)
+target_link_libraries(pendulum_cart_p2 PRIVATE ogma_core pthread)
+add_executable(pendulum_cart_p4 bench/pendulum_cart_p4.cpp)
+target_include_directories(pendulum_cart_p4 PRIVATE include)
 
 endif() # OGMA_BUILD_TESTS

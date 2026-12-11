@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Pendulum cart bench</title>
+<meta name="claude:search" content="A design explainer for a small test rig: a cart on a belt with a freely swinging pole, driven by a brain that learns its own model of the rig and uses it to swing the pole up and balance it. Covers the rig, the sensors, the learning loop, what will be measured and the build stages, with diagrams and a stage tracker. An engineering plan written for readers outside machine learning; also known as an inverted pendulum or cart-pole swing-up.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<style>
+/* Layout: one reading column (~68ch) with wider figures that scroll sideways on phones; the engineering-document register of the stepper explainer. */
+:root {
+  --paper: #f4f6f7; --card: #ffffff; --ink: #18212a; --muted: #56626d; --rule: #d3d9de;
+  --accent: #1f5f8b;
+  --ln: #0e7566; --ln-bg: #daf1ec;          /* built: exists today */
+  --pl: #a92f68; --pl-bg: #fbe5ee;          /* planned: to be built */
+  --se: #4a5560; --se-bg: #eceff2;          /* senses and body */
+  --in: #565ca6; --in-bg: #e6e7f5;          /* instrument: grades, never drives */
+  --f-head: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #10151a; --card: #171e25; --ink: #e2e7eb; --muted: #9aa6b0; --rule: #2b343c; --accent: #79b4dc;
+  --ln: #4fc6b4; --ln-bg: #10302b; --pl: #ee74ab; --pl-bg: #3b1628; --se: #b5bfc8; --se-bg: #1c242c;
+  --in: #a3a8ea; --in-bg: #232548; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --paper: #10151a; --card: #171e25; --ink: #e2e7eb; --muted: #9aa6b0; --rule: #2b343c; --accent: #79b4dc;
+  --ln: #4fc6b4; --ln-bg: #10302b; --pl: #ee74ab; --pl-bg: #3b1628; --se: #b5bfc8; --se-bg: #1c242c;
+  --in: #a3a8ea; --in-bg: #232548; color-scheme: dark }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font-family: var(--f-body); font-size: 16px; line-height: 1.6; }
+.wrap { max-width: 1000px; margin: 0 auto; padding: 40px 16px 72px; }
+.col { max-width: 68ch; }
+header.doc { border-bottom: 1px solid var(--rule); padding-bottom: 20px; margin-bottom: 8px; }
+.eyebrow { font-family: var(--f-mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+h1 { font-family: var(--f-head); font-weight: 600; font-size: clamp(30px, 5vw, 44px); line-height: 1.1; margin: 6px 0 10px; text-wrap: balance; }
+h2 { font-family: var(--f-head); font-weight: 600; font-size: 26px; line-height: 1.2; margin: 56px 0 10px; text-wrap: balance; }
+h3 { font-family: var(--f-head); font-weight: 600; font-size: 19px; margin: 30px 0 6px; }
+p { margin: 0 0 14px; }
+.lede { font-size: 18px; }
+.meta { font-size: 14px; color: var(--muted); }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code, .mono { font-family: var(--f-mono); font-size: .9em; }
+ul, ol { padding-left: 1.2em; margin: 0 0 14px; }
+li { margin-bottom: 6px; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 10px 0 0; font-size: 14px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.sw { width: 22px; height: 14px; border-radius: 3px; border: 1.5px solid; display: inline-block; }
+.sw.ln { background: var(--ln-bg); border-color: var(--ln); }
+.sw.pl { background: var(--pl-bg); border-color: var(--pl); border-style: dashed; }
+.sw.se { background: var(--se-bg); border-color: var(--se); }
+.sw.in { background: var(--in-bg); border-color: var(--in); }
+
+figure { margin: 22px 0 30px; }
+.fig { overflow-x: auto; background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 14px; }
+.fig svg { display: block; width: 100%; min-width: 720px; height: auto; color: var(--muted); font-family: var(--f-body); }
+figcaption { font-size: 14px; color: var(--muted); margin-top: 8px; max-width: 80ch; }
+
+/* diagram parts */
+svg text { fill: var(--ink); font-size: 13px; }
+svg text.s { fill: var(--muted); font-size: 12px; }
+svg .ln { fill: var(--ln-bg); stroke: var(--ln); stroke-width: 1.5; }
+svg .pl { fill: var(--pl-bg); stroke: var(--pl); stroke-width: 1.5; stroke-dasharray: 6 4; }
+svg .se { fill: var(--se-bg); stroke: var(--se); stroke-width: 1.5; }
+svg .in { fill: var(--in-bg); stroke: var(--in); stroke-width: 1.5; }
+svg .wire { fill: none; stroke: currentColor; stroke-width: 1.5; }
+svg .ghost { fill: none; stroke: currentColor; stroke-width: 1.5; stroke-dasharray: 4 5; }
+svg .hot { stroke: var(--accent); fill: var(--accent); }
+svg .pole { stroke: var(--ink); stroke-width: 5; stroke-linecap: round; }
+svg .bob { fill: var(--accent); stroke: none; }
+
+.tbl { overflow-x: auto; margin: 16px 0 26px; }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 14.5px; background: var(--card); border: 1px solid var(--rule); }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--rule); }
+th { font-family: var(--f-head); font-weight: 600; font-size: 14px; color: var(--muted); letter-spacing: .02em; }
+tr:last-child td { border-bottom: 0; }
+td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: var(--muted); }
+.num { font-variant-numeric: tabular-nums; }
+.pill { display: inline-block; font-family: var(--f-mono); font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1.5px solid; white-space: nowrap; }
+.pill.pl { color: var(--pl); background: var(--pl-bg); border-color: var(--pl); border-style: dashed; }
+.pill.ln { color: var(--ln); background: var(--ln-bg); border-color: var(--ln); }
+
+.summary { background: var(--card); border: 1px solid var(--rule); border-left: 4px solid var(--accent); border-radius: 6px; padding: 18px 20px 6px; margin: 18px 0 0; }
+.eq { font-family: var(--f-mono); font-size: 14.5px; background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 10px 14px; margin: 0 0 10px; overflow-x: auto; white-space: nowrap; }
+.foot { border-top: 1px solid var(--rule); margin-top: 56px; padding-top: 16px; font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="doc">
+  <div class="eyebrow">Design explainer · plan stage · 10 December 2026</div>
+  <h1>Pendulum cart bench</h1>
+  <p class="lede col">Can a brain that is told nothing about a machine learn enough about it, from its own sensors, to swing a pole upright and keep it there?</p>
+  <p class="meta col">A plan, written before anything is built. The engineering plan with parameters and gates is the pendulum cart bench plan in the project repository (<span class="mono">docs/plans-and-designs/pendulum_cart_bench_plan.md</span>). This page is updated as each stage lands.</p>
+</header>
+
+<section class="col">
+<h2>Summary</h2>
+<div class="summary">
+<p>A broomstick balanced on an open palm stays up because the hand keeps moving under it. The pendulum cart is that game as a machine: a small cart slides along a rail, a pole hangs from it on a free bearing with a weight at its end, and the only thing a controller can do is move the cart left and right. Engineers have used it for decades as a first test of a controller, because it is easy to build and impossible to hold upright by luck.</p>
+<p>This project builds robot brains that are given no reward and no script. A brain here does one thing: it predicts what its sensors will report next, and it acts so that its predictions come true. Its expectations include how it would like the world to be. For the pendulum cart the expectation is a single sentence: <em>I sense the weight above the pivot, and it is still.</em></p>
+<p>To act on that expectation the brain needs three things it is not given. It needs a set of situations it can tell apart (the pole hanging, swinging fast through the bottom, leaning a little near the top). It needs a running estimate of which situation it is in, including quantities no sensor reports, such as how fast the pole is turning. And it needs to know what moving the cart does in each situation. We call the combination a <strong>growing Bayesian filter</strong>: "Bayesian filter" is the standard name for an estimator that predicts, compares with the sensors and corrects, and "growing" because it adds situations to its own list as it meets them.</p>
+<p>The first two parts exist and have been measured on test signals. The third, and the step of choosing an action by looking ahead through the learned model, are what this bench is for. We have been developing them on a four-legged walking robot, where so much is going on at once that it is hard to tell whether the filter is right. On the pendulum cart the true state is four numbers, the best possible estimate and the best possible controller can both be computed, and a fallen pole breaks nothing.</p>
+<p>The outcome so far is a design and a staged plan with a measured gate at each stage. Nothing has been built or measured on this rig yet.</p>
+</div>
+</section>
+
+<section>
+<div class="col">
+<h2>The rig</h2>
+<p>The simulated rig copies the common teaching build, so that what the brain senses is what a real one would sense. A toothed belt runs in a loop over two pulleys. The cart rides a rail and is clamped to the belt. A stepper motor, the kind in a 3D printer, turns one pulley. The pole hangs from a bearing on the cart and can turn through a full circle.</p>
+</div>
+<figure>
+<div class="fig">
+<svg viewBox="0 0 860 330" role="img" aria-label="The rig: a cart clamped to a belt loop between a motor pulley and an idler pulley, with a pole on a free pivot that hangs down at rest and must be swung upright.">
+  <!-- rail and belt -->
+  <line class="wire" x1="110" y1="186" x2="750" y2="186" stroke-width="3"/>
+  <line class="ghost" x1="110" y1="148" x2="750" y2="148"/>
+  <line class="ghost" x1="110" y1="192" x2="750" y2="192"/>
+  <circle class="se" cx="110" cy="170" r="22"/>
+  <circle class="se" cx="750" cy="170" r="22"/>
+  <rect class="se" x="40" y="196" width="100" height="40" rx="4"/>
+  <text x="90" y="221" text-anchor="middle">stepper motor</text>
+  <text class="s" x="750" y="215" text-anchor="middle">idler pulley</text>
+  <text class="s" x="640" y="140" text-anchor="middle">toothed belt, one loop</text>
+  <text class="s" x="270" y="208" text-anchor="middle">rail</text>
+  <!-- limit switches -->
+  <rect class="in" x="160" y="170" width="12" height="16"/>
+  <rect class="in" x="688" y="170" width="12" height="16"/>
+  <text class="s" x="166" y="252" text-anchor="middle">limit switch</text>
+  <line class="wire" x1="166" y1="238" x2="166" y2="190"/>
+  <text class="s" x="694" y="252" text-anchor="middle">limit switch</text>
+  <line class="wire" x1="694" y1="238" x2="694" y2="190"/>
+  <!-- cart -->
+  <rect class="se" x="390" y="150" width="80" height="34" rx="4"/>
+  <text x="398" y="178" class="s">cart</text>
+  <!-- hanging ghost -->
+  <line class="ghost" x1="430" y1="160" x2="430" y2="286"/>
+  <circle class="ghost" cx="430" cy="296" r="10"/>
+  <text class="s" x="448" y="300">hangs here at power-on (the encoder's zero)</text>
+  <!-- pole up -->
+  <line class="pole" x1="430" y1="160" x2="481" y2="51"/>
+  <circle class="bob" cx="485" cy="42" r="11"/>
+  <circle cx="430" cy="160" r="6" class="hot"/>
+  <text x="504" y="46">weight</text>
+  <text x="318" y="98" text-anchor="end">optical encoder</text>
+  <text class="s" x="318" y="114" text-anchor="end">on the pivot shaft</text>
+  <line class="wire" x1="324" y1="104" x2="423" y2="155"/>
+  <!-- arc -->
+  <path class="ghost" d="M 430 60 A 100 100 0 0 1 472 69"/>
+  <text class="s" x="436" y="84">tilt</text>
+  <line class="ghost" x1="430" y1="160" x2="430" y2="52"/>
+  <!-- command arrow -->
+  <defs><marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <line class="wire" x1="500" y1="167" x2="590" y2="167" marker-end="url(#a1)" marker-start="url(#a1)"/>
+  <text class="s" x="545" y="161" text-anchor="middle">the only action</text>
+</svg>
+</div>
+<figcaption>The rig. The brain commands how hard the cart accelerates; the pole is moved only by gravity and by the cart moving under it.</figcaption>
+</figure>
+<div class="col">
+<p>Three properties of this build shape everything after it.</p>
+<ul>
+  <li><strong>The motor is told where to go, not how hard to push.</strong> A stepper follows its commanded motion exactly, up to a limit of acceleration and speed beyond which it loses its place. So the brain's action is a commanded acceleration of the cart, clipped to that limit.</li>
+  <li><strong>The pole's angle arrives in clicks.</strong> The encoder reports about 2,400 counts per turn (0.15° each), counted from wherever the pole sat at power-on. It reports no speed.</li>
+  <li><strong>Nothing ends the run.</strong> The classic software version of this task stops and resets when the pole leans past 12°. Here a fallen pole simply hangs, and the brain has to bring it back.</li>
+</ul>
+<p>A sense of the time scales: this pole (30 cm to the weight) swings once in 1.1 seconds when hanging, and from upright a small lean doubles roughly eight times a second. The brain senses and acts 50 times a second.</p>
+</div>
+</section>
+
+<section>
+<div class="col">
+<h2>What the brain is made of</h2>
+<p>Four parts sit between the sensors and the motor. Two exist today and have been measured on test signals; two are to be built on this rig.</p>
+</div>
+<figure>
+<div class="fig">
+<svg viewBox="0 0 900 330" role="img" aria-label="The loop: sensors feed a learned list of situations and a running belief over it; a per-situation model predicts what a cart command will do; a chooser looks ahead and sends the command to the motor, which changes what the sensors report.">
+  <defs><marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker></defs>
+  <rect class="se" x="20" y="60" width="140" height="70" rx="5"/>
+  <text x="90" y="88" text-anchor="middle">Sensors</text>
+  <text class="s" x="90" y="106" text-anchor="middle">encoder clicks, step</text>
+  <text class="s" x="90" y="121" text-anchor="middle">count, limit switches</text>
+
+  <rect class="ln" x="210" y="60" width="150" height="70" rx="5"/>
+  <text x="285" y="88" text-anchor="middle">Situations</text>
+  <text class="s" x="285" y="106" text-anchor="middle">a list the brain grows</text>
+  <text class="s" x="285" y="121" text-anchor="middle">as it meets new ones</text>
+
+  <rect class="ln" x="410" y="60" width="150" height="70" rx="5"/>
+  <text x="485" y="88" text-anchor="middle">Belief</text>
+  <text class="s" x="485" y="106" text-anchor="middle">which situation now;</text>
+  <text class="s" x="485" y="121" text-anchor="middle">predict, then correct</text>
+
+  <rect class="pl" x="410" y="190" width="150" height="70" rx="5"/>
+  <text x="485" y="218" text-anchor="middle">Effect of action</text>
+  <text class="s" x="485" y="236" text-anchor="middle">per situation: what a</text>
+  <text class="s" x="485" y="251" text-anchor="middle">cart command will do</text>
+
+  <rect class="pl" x="620" y="110" width="130" height="90" rx="5"/>
+  <text x="685" y="140" text-anchor="middle">Chooser</text>
+  <text class="s" x="685" y="158" text-anchor="middle">looks ahead; picks</text>
+  <text class="s" x="685" y="173" text-anchor="middle">the command whose</text>
+  <text class="s" x="685" y="188" text-anchor="middle">future surprises least</text>
+
+  <rect class="se" x="790" y="120" width="90" height="70" rx="5"/>
+  <text x="835" y="150" text-anchor="middle">Motor</text>
+  <text class="s" x="835" y="168" text-anchor="middle">and rig</text>
+
+  <line class="wire" x1="160" y1="95" x2="208" y2="95" marker-end="url(#a2)"/>
+  <line class="wire" x1="360" y1="95" x2="408" y2="95" marker-end="url(#a2)"/>
+  <path class="wire" d="M560 95 H590 V140 H618" marker-end="url(#a2)"/>
+  <path class="wire" d="M560 225 H590 V172 H618" marker-end="url(#a2)"/>
+  <path class="wire" d="M285 130 V225 H408" marker-end="url(#a2)"/>
+  <text class="s" x="292" y="218">current situation</text>
+  <line class="wire" x1="750" y1="155" x2="788" y2="155" marker-end="url(#a2)"/>
+  <text class="s" x="770" y="222" text-anchor="middle">command</text>
+  <path class="wire" d="M685 200 V290 H485 V262" marker-end="url(#a2)"/>
+  <text class="s" x="585" y="306" text-anchor="middle">the command just sent</text>
+  <path class="wire" d="M835 120 V25 H90 V58" marker-end="url(#a2)"/>
+  <text class="s" x="460" y="18" text-anchor="middle">the rig moves; the sensors report what happened</text>
+</svg>
+</div>
+<figcaption>The loop under test. Each prediction is compared with what the sensors report on the next tick, and that difference is the only teaching signal anywhere in the diagram.</figcaption>
+<div class="legend"><span><i class="sw se"></i>body and senses</span><span><i class="sw ln"></i>built, measured on test signals</span><span><i class="sw pl"></i>to be built on this rig</span></div>
+</figure>
+<div class="col">
+<h3>Situations</h3>
+<p>The brain's raw input is a stream of numbers. It turns that stream into a short list of recognisable situations using the project's standard component, the Episodic Predictive Module (EPM). An EPM adds an entry to its list where the input is unlike anything it has seen, keeps the entries it meets again, and drops the ones it does not. Nobody tells it how many situations a pendulum has.</p>
+<h3>Belief</h3>
+<p>Sensors are coarse and some quantities are not sensed at all. The belief is the brain's running estimate of which situation it is in: each tick it predicts where it expects to be next from what it has seen follow what, then corrects that with the new reading. It also keeps a score of its own calibration. If it claims to be sure and is often wrong, the score shows it, and that score is the first thing this bench checks.</p>
+<h3>Effect of action</h3>
+<p>For each situation, a small model of what moving the cart does next. Near upright the pole behaves almost like a straight-line system and one small model suffices. Across the whole swing it does not, and the list of situations is what lets many small models cover a curved whole.</p>
+<h3>Chooser</h3>
+<p>The chooser tries candidate commands in imagination, rolling each forward through the belief and the action models, and picks the one whose predicted future is least surprising under the brain's expectation that the weight is overhead and still. It also values commands that would teach the model something where the model is unsure.</p>
+</div>
+</section>
+
+<section class="col">
+<h2>Why swinging up needs foresight</h2>
+<p>From a hanging pole, no single nudge of the cart brings the weight noticeably closer to the top. A controller that only asks "which command improves things on the next tick?" sees every option as equal and does nothing useful. Getting up takes a second or so of pumping, the way a child pumps a swing, and for most of that second the weight is nowhere near the top.</p>
+<p>That makes the rig a clean test of the look-ahead. The plan includes a controller with one-tick foresight as a control arm. It is expected to hold a pole that starts upright and to fail the swing-up, and if it does not fail, the look-ahead is not what is doing the work.</p>
+</section>
+
+<section>
+<div class="col">
+<h2>The sensors, in three steps</h2>
+<p>The sensors are added in order of how hard they make the problem.</p>
+</div>
+<div class="tbl">
+<table>
+<thead><tr><th>Step</th><th>What the brain senses</th><th>The problem it poses</th></tr></thead>
+<tbody>
+<tr><td class="n">1</td><td>The motor's step count (cart position), the two limit switches, the encoder's clicks</td><td>Coarse readings and no speed. The brain must infer how fast the pole turns.</td></tr>
+<tr><td class="n">2</td><td>Adds a motion sensor on the pole: a gyroscope (turning rate) and an accelerometer</td><td>The gyroscope drifts, and the accelerometer mixes gravity with motion. Two imperfect sources must be combined. Then the encoder is switched off mid-run.</td></tr>
+<tr><td class="n">3</td><td>Adds a camera looking at the rig</td><td>Finding a thin pole in an image, a frame or two late, blurred on a fast swing.</td></tr>
+</tbody>
+</table>
+</div>
+<div class="col">
+<h3>A surprise in step 2: where the motion sensor sits</h3>
+<p>On a walking robot, an accelerometer in the trunk feels which way is down, because the legs hold the trunk up against gravity. A pole on a free bearing is different. Nothing holds it up, so its far end falls about as fast as gravity pulls it, and a sensor riding there feels almost nothing sideways. The working is short: for a sensor at a distance r from the pivot on a pole of effective length L, the sideways reading is</p>
+<p class="eq">sideways reading = (r / L − 1) × (the pull that is tipping the pole)</p>
+<p>At the weight, r equals L and the reading is zero at every angle. Close to the pivot it is the full tipping pull.</p>
+</div>
+<figure>
+<div class="fig">
+<svg viewBox="0 0 760 250" role="img" aria-label="Three places to mount an accelerometer on the pole: near the pivot it reads the full tilt signal, halfway it reads half, at the weight it reads nothing.">
+  <line class="wire" x1="60" y1="210" x2="330" y2="210" stroke-width="3"/>
+  <rect class="se" x="150" y="176" width="80" height="32" rx="4"/>
+  <line class="pole" x1="190" y1="186" x2="266" y2="46"/>
+  <circle class="bob" cx="270" cy="38" r="11"/>
+  <circle class="in" cx="200" cy="168" r="7"/>
+  <circle class="in" cx="228" cy="116" r="7"/>
+  <circle class="in" cx="259" cy="59" r="7"/>
+  <line class="ghost" x1="207" y1="168" x2="400" y2="168"/>
+  <line class="ghost" x1="235" y1="116" x2="400" y2="116"/>
+  <line class="ghost" x1="266" y1="59" x2="400" y2="59"/>
+  <text x="410" y="64">at the weight: reads nothing sideways</text>
+  <text class="s" x="410" y="81">only the gyroscope is useful here</text>
+  <text x="410" y="121">halfway: reads half the tilt signal</text>
+  <text x="410" y="173">near the pivot: reads the full tilt signal</text>
+  <text class="s" x="410" y="190">mixed with the cart's own commanded motion, which the brain knows</text>
+</svg>
+</div>
+<figcaption>The same sensor tells the brain a great deal or nothing depending on where it is mounted. The plan treats the mount position as part of the experiment.</figcaption>
+</figure>
+<div class="col">
+<p>The along-the-pole reading has its own weakness: it changes least with tilt exactly at upright. So in step 2 the gyroscope does most of the work and the sense of "which way is up" has to come from the brain's model of how the pole moves. That is a harder fusion problem than the one in a robot's trunk, and a more informative one.</p>
+</div>
+</section>
+
+<section>
+<div class="col">
+<h2>How it will be graded</h2>
+<p>The headline number is the share of time the pole is upright. On its own that number can be fooled, so each measure is read with a partner that catches its blind spot.</p>
+</div>
+<div class="tbl">
+<table>
+<thead><tr><th>Measure</th><th>What could fool it</th><th>Its partner</th></tr></thead>
+<tbody>
+<tr><td>Share of time within 10° of upright and nearly still</td><td>A pole drifting slowly through the top</td><td>Longest unbroken hold</td></tr>
+<tr><td>Share of time within 10° of upright, any speed</td><td>A spinning pole, which passes the top every turn</td><td>Reported only to show the gap to the row above</td></tr>
+<tr><td>Time from hanging to the first hold</td><td>A run that never falls</td><td>Recoveries per fall</td></tr>
+<tr><td>Holds</td><td>A hold with the cart jammed against a rail end</td><td>Cart position and limit-switch hits</td></tr>
+<tr><td>Holds</td><td>A hold bought with the motor at its limit throughout</td><td>Size of the commands used</td></tr>
+</tbody>
+</table>
+</div>
+<div class="col">
+<p>Because the simulator's equations are known, two reference points can be computed before any learner runs. The first is the best possible estimate of the pole's state from the same coarse sensors, from the textbook estimator given the true equations (an extended Kalman filter). The second is what a textbook controller scores with the same motor limits. The learned filter is read against the first and the learned behaviour against the second. Both references are measuring sticks: neither is ever shown to the brain.</p>
+</div>
+</section>
+
+<section>
+<div class="col">
+<h2>Stages</h2>
+<p>Each stage has a gate that is measured before the next begins, and each new mechanism is added alone and switched off by default.</p>
+</div>
+<div class="tbl">
+<table>
+<thead><tr><th>Stage</th><th>What is built</th><th>What has to be shown</th><th>State</th></tr></thead>
+<tbody>
+<tr><td class="n">P0</td><td>The simulated rig, runnable fast without graphics and watchable with them</td><td>A free swing neither gains nor loses energy; the swing period matches the 1.1 s the physics predicts</td><td><span class="pill ln">done</span></td></tr>
+<tr><td class="n">P1</td><td>The two references and the grading script</td><td>The reference controller swings up and holds within the motor's limits</td><td><span class="pill ln">done</span></td></tr>
+<tr><td class="n">P2</td><td>Situations and a per-situation rule, watching only, while the cart is moved at random (this stage absorbed P3)</td><td>The list of situations settles; the inferred turning rate beats simple differencing of clicks; predictions beat "nothing changes" up to half a second ahead</td><td><span class="pill ln">done</span></td></tr>
+<tr><td class="n">P4</td><td>The chooser, with the pole started near upright</td><td>Holds lasting minutes, within minutes of starting, on every random start</td><td><span class="pill ln">done</span></td></tr>
+<tr><td class="n">P5</td><td>Swing-up from hanging</td><td>The brain reaches a hold and recovers after falls; the one-tick control arm does not</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">P6</td><td>Disturbances: a tap on the pole, weight added mid-run, the motor losing steps, the encoder cutting out</td><td>Surprise rises, the model adapts, the hold returns; recovery time reported</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">P7</td><td>The motion sensor on the pole; then the encoder switched off</td><td>Two sensors beat either one; the hold survives losing the encoder</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">P8</td><td>The camera</td><td>The brain tells pole angles apart from images; a hold on vision alone, at a stated cost</td><td><span class="pill pl">planned</span></td></tr>
+</tbody>
+</table>
+</div>
+<div class="col">
+<p>A small number of random starts (six) is enough to decide whether a stage is worth pursuing. A result reported as a finding needs twenty or more and the disturbance stage.</p>
+</div>
+</section>
+
+<section class="col">
+<h2>First results: the rig and its yardsticks</h2>
+<p>The first two stages are built. They contain no learning; they establish that the simulated rig behaves like the physics says and that the task can be done with this motor.</p>
+<ul>
+  <li><strong>The rig checks out.</strong> A free swing keeps its energy to two parts in ten billion over ten minutes, and its period is 1.0989 s against the 1.0988 s predicted. The version you can watch and the version that runs without graphics produce identical sensor readings, tick for tick.</li>
+  <li><strong>The task is solvable with this motor, at fifty decisions a second.</strong> The textbook controller, given the true equations, raises the pole in 2.0 seconds and holds it for the rest of a two-minute run, on all 20 random starts. It uses about a twentieth of the motor's acceleration and 2 cm of an 80 cm rail.</li>
+  <li><strong>The click-counter alone is enough for that controller.</strong> Fed only the encoder's clicks through the reference estimator, it scores the same as with the true state.</li>
+  <li><strong>Looking one tick ahead fails, as predicted.</strong> A chooser that picks whichever command most improves the very next tick, even with the true equations, never raises the pole in 20 runs. Started upright, it holds for 2.4 seconds on average and then runs the cart into the end of the rail.</li>
+</ul>
+<p>These set the band a learning brain has to land in: more than 2% of the time upright beats every simple strategy, and 98% with a two-second swing-up is the ceiling.</p>
+<p>One caution about the estimator yardstick: the simulated rig has no vibration or air, so the only uncertainty is the encoder's click size, and the reference estimator is close to perfect. A real rig is noisier. Whether to add a small random disturbance to the simulation is an open question below.</p>
+
+<h2>Second result: how the brain reads a speed it cannot sense</h2>
+<p>The encoder reports the pole's angle and nothing about how fast it is turning. Three ways of getting at the turning rate were compared, each learning only from the clicks and the brain's own commands while the cart was moved at random.</p>
+<ul>
+  <li><strong>The route through the situations.</strong> Which situation the pole came from, and how long the last crossing took. This gives the direction of turning well, and the speed only roughly.</li>
+  <li><strong>Situations that include the last change.</strong> A second, larger list of situations built from the angle and how much it just moved.</li>
+  <li><strong>A small rule per situation.</strong> The situation says roughly where the pole is; a three-number rule attached to it predicts the next click from the last change and the command. The turning rate is then a plain number inside the rule, never a situation of its own.</li>
+</ul>
+<p>The third won clearly. With about 32 situations it predicts the angle one tick ahead to 0.15°, against 0.08° for the reference estimator that was given the true equations, and it reads the turning rate three times better than differencing two clicks. It learns most of this in the first minute. The first two were worse than simply assuming the pole keeps its current speed.</p>
+<p>The lesson is about division of labour: the list of situations is good at saying which regime the pole is in, and poor at carrying a quantity that varies smoothly. Chopping the turning rate into situations was the bottleneck, whichever way it was chopped.</p>
+<p>Looking further ahead exposed two more things. First, the rule was missing an input: what the cart did during the tick that just ended. The last two clicks give the pole's average speed over that tick, and the cart's motion decides how the speed at the end differs from the average. Second, once that was added, a single rule for the whole circle did better than one rule per situation. Written in the right coordinates, this pole obeys one smooth law, and thirty-two small rules each see a thirtieth of the data.</p>
+<p>With both changes, and with the rule allowed to weigh its own previous guess against each new click, the learned predictor matches the reference estimator out to a full second on the rig with realistic disturbance: 17.4° of error against 17.1°, most of which is the disturbance itself and cannot be predicted by anyone. That horizon is what a swing-up needs.</p>
+<p>That single rule worked because we had handed the brain the angle in a convenient form. To see what happens without that help, the same test was repeated with the plain angle. A single rule then fails badly: 74° off at half a second. Rules attached to the brain's own situations recover almost all of it, 3.4° with seventeen situations, and match the convenient-form rule one tick ahead.</p>
+<p>So the list of situations does earn its place: it is what lets simple rules work when nobody supplies the right way to describe the world, which is the position the brain will be in with the motion sensor and the camera. A few predictions at first went badly wrong. The cause turned out to be the brain forgetting situations it had already earned and re-creating them from nothing, which threw away the rule attached to each. With earned situations protected, the per-situation rules match the convenient-form rule.</p>
+
+<h2>Third result: the brain balances the pole</h2>
+<p>This is the first stage in which the brain acts. The pole hangs while the brain moves the cart at random for a minute and learns two rules: how the pole's reading changes with the cart's motion, and how the cart answers a command. A hand then sets the pole near upright, and the brain is on its own for three minutes. It is never told the pole's length, gravity or friction, and nothing rewards it. It has only an expectation that the pole is up and still and the cart is away from the ends of the rail, and it picks the commands that its own rules predict will best meet that expectation over the next half second.</p>
+<table>
+<tr><th>Controller</th><th>Share of time upright</th><th>Runs in which the pole never fell (of 20)</th></tr>
+<tr><td>The brain, looking half a second ahead</td><td>99.0%</td><td>15</td></tr>
+<tr><td>The brain, looking one tick ahead</td><td>3.0%</td><td>0</td></tr>
+<tr><td>Reference controller, given the true equations</td><td>100%</td><td>20</td></tr>
+<tr><td>Cart left at rest</td><td>0.3%</td><td>0</td></tr>
+</table>
+<p>Three things stand out. Looking ahead is what makes it work: with a one-tick view the same brain fails, and so does a controller given the true equations. Five seconds of random experience is already enough for 90%. And when the pole does fall, the brain brings it back up unprompted, which is the next stage arriving early; we have not yet measured it from a hanging start.</p>
+<p>The reference controller is still better. It moves the cart about half as far, drives more gently, and survives a disturbance three times stronger, under which the brain holds the pole 65% of the time.</p>
+
+<h2>Claims we are not making</h2>
+<ul>
+  <li>Nothing on this page has been measured on the rig. The two existing parts were measured on synthetic test signals and, partly, on the walking robot's recordings.</li>
+  <li>Balancing a pole is a solved problem for a controller that is handed the equations. The interest here is in a brain that is handed none.</li>
+  <li>A pass on a simulated rig says nothing yet about a real one. Belt stretch, bearing friction and electrical noise are simpler in the simulator than on a bench.</li>
+  <li>A pass here does not show the same filter will work on the walking robot. It would show the filter can close a loop on a body small enough to check, which the walking robot cannot tell us.</li>
+  <li>The brain's expectation of an upright pole is given to it, as hunger is given to an animal. What is learned is everything needed to satisfy it.</li>
+</ul>
+
+<h2>Open questions for the build</h2>
+<ol>
+  <li><strong>How the brain should decide what to forget.</strong> Protecting every earned situation works here. The open design question is a single brain-wide signal that slows forgetting while the world is being predicted well.</li>
+  <li><strong>Whether the simulated pole should be jostled.</strong> With no disturbance, estimating the pole's motion is easier than on a real rig. A small random push on the pole would make the estimator yardstick more like a bench in a room.</li>
+  <li><strong>How the chooser reaches a one-second horizon.</strong> Tick by tick, fifty steps deep, or in a few larger steps from situation to situation. The second is the one that would carry over to a legged robot.</li>
+  <li><strong>Where the motion sensor is mounted</strong> in step 2, given the result above.</li>
+  <li><strong>Whether 50 decisions a second is enough</strong> for this pole. The reference controller in stage P1 answers it before any learner is graded.</li>
+</ol>
+
+<h2>What comes next</h2>
+<p>Putting the balancing brain into the viewer so it can be watched, then stage P5: raising the pole from hanging, which needs a look-ahead of about a second. If the simulated stages pass, the same parts list (a stepper, a belt, an encoder and a microcontroller) is a small build on a real bench.</p>
+
+<p class="foot">Method notes for a replicator: parameters, file locations, the equations with their sign conventions and the full gate criteria are in the bench plan named at the top of this page. Related project documents, in the same folder: the filter's design note (<span class="mono">generator_and_belief_filter.md</span>) and the Kalman-filter comparison (<span class="mono">epm_kalman_lessons_plan.md</span>).</p>
+</section>
+
+</div>
+</body>
+</html>

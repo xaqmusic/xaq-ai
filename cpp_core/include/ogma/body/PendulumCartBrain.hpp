@@ -1,0 +1,273 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Pendulum cart: the stage P4 brain, and one run of it.  Header-only, no dependencies, so the headless bench
+// (bench/pendulum_cart_p4.cpp) and the Godot scene step the same code: a run watched is the run that was scored.
+// Plan: docs/plans-and-designs/pendulum_cart_bench_plan.md §11.8.
+//
+// The brain's parts:
+//   model      "one rule + its own prior" (§11.5): one linear rule over (sin, cos) of the encoder reading, its last
+//              change, the cart's acceleration over the tick ahead and the tick behind, and the rule's own earlier
+//              prediction.
+//   cart rule  next step-count change from the last change and the command (learned; the drive's limits are not told).
+//   error      plan §2: 1 - cos(angle), the squared rate, and the cart's place on the rail, each divided by its own
+//              running mean taken while babbling, then frozen.
+//   selection  candidate command sequences rolled through the brain's own rules; the lowest summed error wins and its
+//              first command is sent.  No epistemic term yet.
+#pragma once
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "ogma/body/PendulumCartReference.hpp"
+
+namespace ogma::body {
+
+struct PendulumCartRls {
+    static constexpr int MAXD = 12;
+    int d = 1; double w[MAXD] = {}, P[MAXD][MAXD] = {}; double n = 0;
+    explicit PendulumCartRls(int dim = 1) : d(dim) { for (int i = 0; i < MAXD; ++i) P[i][i] = 1e4; }
+    double predict(const double* x) const { double y = 0; for (int i = 0; i < d; ++i) y += w[i] * x[i]; return y; }
+    void update(const double* x, double y) {
+        const double e = y - predict(x);
+        double Px[MAXD] = {}, xPx = 1.0;
+        for (int i = 0; i < d; ++i) for (int j = 0; j < d; ++j) Px[i] += P[i][j] * x[j];
+        for (int i = 0; i < d; ++i) xPx += x[i] * Px[i];
+        for (int i = 0; i < d; ++i) w[i] += Px[i] * e / xPx;
+        for (int i = 0; i < d; ++i) for (int j = 0; j < d; ++j) P[i][j] -= Px[i] * Px[j] / xPx;
+        n += 1;
+    }
+};
+
+struct PendulumCartBrainOptions {
+    int horizon = 25, block = 2, candidates = 400;
+    bool scale_spread = true, cart_quartic = true, freeze = false;
+};
+
+// The brain.  It is given: the tick length, the encoder's and the stepper's resolution, the rail's length (from the homing
+// move), and the drive's largest command.  It is never given the pole's length, gravity, friction, or the drive's limits.
+class PendulumCartBrain {
+public:
+    PendulumCartBrain() : PendulumCartBrain(PendulumCartParams{}, PendulumCartBrainOptions{}, 0) {}
+    PendulumCartBrain(PendulumCartParams const& p, PendulumCartBrainOptions o, uint64_t seed)
+        : o_(o), dt_(p.tick_dt), per_(2.0 * M_PI / p.encoder_counts), step_(p.step_length), travel_(p.travel), umax_(p.accel_max),
+          pole_(11), cart_(3), rng_(1300 + seed) {
+        pole_.w[1] = 1.0; cart_.w[1] = 1.0;
+        nb_ = std::max(1, (o_.horizon + o_.block - 1) / o_.block);
+        best_.assign(nb_, 0.0);
+    }
+
+    // A new reading.  `sent` is the command the brain sent for the tick that just ended.
+    void observe(int64_t steps, int64_t enc, double sent, bool learn) {
+        const double theta = M_PI + enc * per_, x = steps * step_;
+        if (have_ >= 1) {
+            const double change = theta - theta_, dx = x - x_;
+            if (have_ >= 2) {
+                const double acc = (dx - dx_) / (dt_ * dt_);                  // what the cart in fact did over that tick
+                if (have_ >= 3 && learn) {
+                    double f[PendulumCartRls::MAXD]; pole_features(f, theta_, change_, acc, acc_, prior_);
+                    const double pred = pole_.predict(f);
+                    last_pred_ = pred; last_err_ = change - pred;                // diagnostics only
+                    innov_var_ = innov_n_ < 1 ? last_err_ * last_err_ : innov_var_ + (last_err_ * last_err_ - innov_var_) / std::min(innov_n_ + 1.0, 500.0);
+                    innov_n_ += 1;
+                    pole_.update(f, change);
+                    prior_ = pred;
+                    double g[3] = {1.0, dx_, sent}; cart_.update(g, dx);
+                } else prior_ = change;
+                acc_ = acc;
+            } else prior_ = change;
+            change_ = change; dx_ = dx;
+        }
+        theta_ = theta; x_ = x; if (have_ < 3) ++have_;
+    }
+    void handled() { have_ = 0; change_ = 0; dx_ = 0; acc_ = 0; prior_ = 0; std::fill(best_.begin(), best_.end(), 0.0); }
+
+    // running means of the error's terms, taken while babbling
+    void take_spread() {
+        m_[0] += 1.0 - std::cos(theta_); m_[1] += (change_ / dt_) * (change_ / dt_); m_[2] += cart_term(x_); ++mn_;
+    }
+    bool has_spread() const { return mn_ > 0; }
+    int64_t learned() const { return static_cast<int64_t>(pole_.n); }
+    double spread(int i) const { return (o_.scale_spread && mn_ > 0) ? std::max(1e-12, m_[i] / mn_) : 1.0; }
+
+    double x() const { return x_; }
+    double v() const { return dx_ / dt_; }
+    double rate() const { return change_ / dt_; }
+    double pole_weight(int i) const { return pole_.w[i]; }
+    double cart_weight(int i) const { return cart_.w[i]; }
+
+    // Choose the command for the tick ahead.
+    double choose() {
+        const int K = std::max(4, o_.candidates);
+        double c_sum = 0.0, c_max = 0.0;
+        double best_cost = 1e300; std::vector<double> best_seq = best_, seq(nb_);
+        for (int k = 0; k < K; ++k) {
+            if (k == 0) seq = best_;                                           // what it meant to do a tick ago
+            else if (k == 1) std::fill(seq.begin(), seq.end(), 0.0);
+            else if (k < K / 2) { const double s = (k % 2 ? 0.1 : 0.4) * umax_; for (int b = 0; b < nb_; ++b) seq[b] = clamp(best_[b] + s * rng_.normal()); }
+            else for (int b = 0; b < nb_; ++b) seq[b] = (2.0 * rng_.uniform() - 1.0) * umax_;
+            const double c = roll(seq);
+            if (c < best_cost) { best_cost = c; best_seq = seq; }
+            c_sum += c; c_max = std::max(c_max, c);
+        }
+        best_ = best_seq; last_cost_ = best_cost;
+        cand_mean_ = c_sum / K; cand_max_ = c_max;
+        roll(best_, &plan_theta_, &plan_x_);                                   // diagnostics only: what the chosen plan predicts
+        return best_[0];
+    }
+    double last_cost() const { return last_cost_; }
+
+    // ---- diagnostics (read by the inspector's module; nothing here feeds back) -----------------------------------------
+    static const char* pole_feature_name(int i) {
+        static const char* const n[11] = {"1", "last change", "accel ahead", "sin", "cos", "accel ahead x sin", "accel ahead x cos",
+                                          "own prior", "accel behind", "accel behind x sin", "accel behind x cos"};
+        return i >= 0 && i < 11 ? n[i] : "";
+    }
+    int    pole_dim() const { return pole_.d; }
+    double pole_weight_sd(int i) const { return std::sqrt(std::max(0.0, pole_.P[i][i] * innov_var_)); }   // posterior spread of a weight
+    double cart_weight_sd(int i) const { return std::sqrt(std::max(0.0, cart_.P[i][i])); }
+    double theta() const { return theta_; }
+    double last_prediction() const { return last_pred_; }      // of the change just measured, radians
+    double last_error() const { return last_err_; }
+    double innovation_sd() const { return std::sqrt(std::max(0.0, innov_var_)); }
+    double term(int i) const { return i == 0 ? 1.0 - std::cos(theta_) : i == 1 ? rate() * rate() : cart_term(x_); }
+    double candidate_mean() const { return cand_mean_; }
+    double candidate_max() const { return cand_max_; }
+    std::vector<double> const& plan_commands() const { return best_; }
+    std::vector<double> const& plan_theta() const { return plan_theta_; }
+    std::vector<double> const& plan_x() const { return plan_x_; }
+    PendulumCartBrainOptions const& options() const { return o_; }
+    double tick_dt() const { return dt_; }
+    double travel() const { return travel_; }
+    int    driver_code = 0;                                    // set by the run: 0 watching, 1 babbling, 2 choosing
+    int64_t babble_left = 0;
+
+private:
+    double clamp(double u) const { return std::max(-umax_, std::min(umax_, u)); }
+    double cart_term(double x) const { const double r = x / travel_; return o_.cart_quartic ? r * r * r * r : r * r; }
+    static void pole_features(double* f, double theta, double change, double u, double up, double prior) {
+        const double s = std::sin(theta), c = std::cos(theta);
+        f[0] = 1.0; f[1] = change; f[2] = u; f[3] = s; f[4] = c; f[5] = u * s; f[6] = u * c; f[7] = prior; f[8] = up; f[9] = up * s; f[10] = up * c;
+    }
+    // Summed error of one command sequence, rolled through the brain's own rules.
+    double roll(std::vector<double> const& seq, std::vector<double>* out_theta = nullptr, std::vector<double>* out_x = nullptr) const {
+        if (out_theta) out_theta->clear();
+        if (out_x) out_x->clear();
+        double th = theta_, ch = change_, pr = prior_, x = x_, dx = dx_, up = acc_, cost = 0.0;
+        const double s0 = spread(0), s1 = spread(1), s2 = spread(2);
+        for (int k = 0; k < o_.horizon; ++k) {
+            const double u = seq[std::min(nb_ - 1, k / o_.block)];
+            double g[3] = {1.0, dx, u}; const double ndx = cart_.n > 0 ? cart_.predict(g) : dx + u * dt_ * dt_;
+            const double acc = (ndx - dx) / (dt_ * dt_);
+            double f[PendulumCartRls::MAXD]; pole_features(f, th, ch, acc, up, pr);
+            const double nch = pole_.predict(f);
+            th += nch; ch = nch; pr = nch; x += ndx; dx = ndx; up = acc;
+            const double rate = ch / dt_;
+            cost += (1.0 - std::cos(th)) / s0 + rate * rate / s1 + cart_term(x) / s2;
+            if (out_theta) out_theta->push_back(th);
+            if (out_x) out_x->push_back(x);
+        }
+        return cost;
+    }
+
+    PendulumCartBrainOptions o_; double dt_, per_, step_, travel_, umax_;
+    PendulumCartRls pole_, cart_; PendulumCartRng rng_;
+    int have_ = 0, nb_ = 1; double theta_ = M_PI, x_ = 0, change_ = 0, dx_ = 0, acc_ = 0, prior_ = 0, last_cost_ = 0;
+    double m_[3] = {0, 0, 0}; int64_t mn_ = 0;
+    std::vector<double> best_;
+    double last_pred_ = 0, last_err_ = 0, innov_var_ = 0, innov_n_ = 0, cand_mean_ = 0, cand_max_ = 0;
+    std::vector<double> plan_theta_, plan_x_;
+};
+
+// A brain that lives somewhere else (inside a bus module, so the inspector can show it) and is stepped by a run here.
+// The module registers its brain under its id; the run looks it up.  One process, one thread.
+inline std::unordered_map<std::string, PendulumCartBrain*>& pendulum_cart_brain_registry() {
+    static std::unordered_map<std::string, PendulumCartBrain*> r;
+    return r;
+}
+
+// ----------------------------------------------------------------------------------------------------------------------
+// One run with the brain attached.  The brain watches every tick whoever drives.  Three ways to drive:
+//   Babble      the brain moves the cart at random (centred on the rail by its own step count), learns, and takes the
+//               spread of its error's terms
+//   Brain       the brain chooses
+//   Instrument  one of the session's reference controllers or floors drives; the brain only watches
+// begin() runs the P4 sequence: babble for a while, then (optionally) a hand places the pole, then a chosen driver.
+// ----------------------------------------------------------------------------------------------------------------------
+enum class PendulumCartDriver { Babble, Brain, Instrument };
+
+class PendulumCartBrainSession {
+public:
+    void configure(PendulumCartParams const& p, uint64_t seed, PendulumCartBrainOptions o = {}) {
+        opt_ = o; seed_ = seed;
+        ses_.configure(p, PendulumCartController::External, false, seed);
+        B() = PendulumCartBrain(p, o, seed);
+        rnd_ = PendulumCartRandom(700 + seed, p.accel_max);
+        hz_ = static_cast<int>(std::lround(1.0 / p.tick_dt));
+        driver_ = PendulumCartDriver::Instrument; babble_left_ = 0; ses_.set_controller(PendulumCartController::Rest);
+    }
+    // A run driven by one of the session's own controllers, exactly as PendulumCartSession runs it; the brain watches.
+    void configure_instrument(PendulumCartParams const& p, PendulumCartController c, bool placed, uint64_t seed, PendulumCartBrainOptions o = {}) {
+        configure(p, seed, o);
+        ses_.configure(p, c, placed, seed);
+        if (placed) told();
+    }
+    // Babble for `babble_ticks` (after the session's one-second jostle), then place the pole if asked, restart the metrics
+    // and hand the cart to `after` (`c` when that is an instrument).
+    void begin(int babble_ticks, bool place_after, PendulumCartDriver after, PendulumCartController c = PendulumCartController::Rest) {
+        drive(PendulumCartDriver::Babble);
+        babble_left_ = babble_ticks + std::max<int64_t>(0, hz_ - ses_.ticks()); place_after_ = place_after; after_ = after; after_c_ = c;
+    }
+    void drive(PendulumCartDriver d, PendulumCartController c = PendulumCartController::Rest) {
+        driver_ = d; babble_left_ = 0;
+        ses_.set_controller(d == PendulumCartDriver::Instrument ? c : PendulumCartController::External);
+    }
+    // A hand on the rig: the brain is told only that it was handled.
+    void place() { ses_.place(); told(); }
+    void hang()  { ses_.hang(); told(); }
+    void tap(double d_omega) { ses_.tap(d_omega); }
+    void reset_metrics() { ses_.reset_metrics(); }
+
+    double tick() {
+        double u = 0.0;
+        if (driver_ == PendulumCartDriver::Babble) u = ses_.jostling() ? 0.0 : rnd_.centred(B().x(), B().v());
+        else if (driver_ == PendulumCartDriver::Brain) u = B().choose();
+        const double sent = ses_.tick(u);
+        const PendulumCartObservation ob = ses_.rig().observe();
+        const bool learn = driver_ == PendulumCartDriver::Babble || (driver_ == PendulumCartDriver::Brain && !opt_.freeze);
+        B().observe(ob.steps, ob.encoder, sent, learn);
+        if (driver_ == PendulumCartDriver::Babble) {
+            if (ses_.ticks() > hz_ + 1) B().take_spread();
+            if (babble_left_ > 0 && --babble_left_ == 0) {
+                if (place_after_) place();
+                ses_.reset_metrics();
+                drive(after_, after_c_);
+            }
+        }
+        B().driver_code = driver_ == PendulumCartDriver::Babble ? 1 : driver_ == PendulumCartDriver::Brain ? 2 : 0; B().babble_left = babble_left_;
+        return sent;
+    }
+
+    // Step a brain owned elsewhere (see pendulum_cart_brain_registry).  nullptr = this run's own.  Call before configure().
+    void use_brain(PendulumCartBrain* b) { ext_ = b; }
+
+    PendulumCartSession const& session() const { return ses_; }
+    PendulumCartBrain const&   brain()   const { return ext_ ? *ext_ : brain_; }
+    PendulumCartDriver         driver()  const { return driver_; }
+    int64_t babble_left() const { return babble_left_; }
+
+private:
+    PendulumCartBrain& B() { return ext_ ? *ext_ : brain_; }
+    void told() { B().handled(); const PendulumCartObservation ob = ses_.rig().observe(); B().observe(ob.steps, ob.encoder, 0.0, false); }
+
+    PendulumCartSession ses_; PendulumCartBrain brain_; PendulumCartBrain* ext_ = nullptr; PendulumCartRandom rnd_;
+    PendulumCartBrainOptions opt_; uint64_t seed_ = 0; int hz_ = 50;
+    PendulumCartDriver driver_ = PendulumCartDriver::Instrument, after_ = PendulumCartDriver::Brain;
+    PendulumCartController after_c_ = PendulumCartController::Rest;
+    int64_t babble_left_ = 0; bool place_after_ = false;
+};
+
+}  // namespace ogma::body

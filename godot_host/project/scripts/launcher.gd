@@ -157,6 +157,7 @@ const _ENV_TO_SCENE := {
 	"mountain_car": "res://scenes/the_mountain_car.tscn",
 	"quadruped":    "res://scenes/the_quadruped.tscn",
 	"picrawler":    "res://scenes/the_picrawler.tscn",
+	"pendulum_cart": "res://scenes/the_pendulum_cart.tscn",
 }
 
 const _ENV_LABEL := {
@@ -165,7 +166,27 @@ const _ENV_LABEL := {
 	"mountain_car": "MountainCar-v0 — sparse-reward swing momentum",
 	"quadruped":    "Quadruped — 8-DOF balance (v6.0)",
 	"picrawler":    "PiCrawler — 12-DOF SunFounder hardware match (v6.0.b)",
+	"pendulum_cart": "Pendulum cart — stepper belt, free pole (the stage P4 brain, and the bench references)",
 }
+
+# 2026-12-10 — the pendulum cart (docs/plans-and-designs/pendulum_cart_bench_plan.md).  It has no brain config yet:
+# what it offers is the bench's instruments, one per mode.  Its options are created in code (.tscn untouched) and
+# reach the scene as OGMA_PCART_* environment keys, the same keys a headless run uses.
+const _PCART_MODES: Array = [
+	{"id": "brain",             "label": "THE BRAIN (stage P4) — learns from random motion, then balances on its own rules; choose 'Placed' to have the pole set upright when it starts to act"},
+	{"id": "reference_encoder", "label": "Reference, encoder only — swing-up + regulator fed by the estimator (ceiling with the brain's sensor)"},
+	{"id": "reference",         "label": "Reference, true state — swing-up + regulator (ceiling)"},
+	{"id": "greedy",            "label": "One-tick greedy on the true model (floor; shows why a horizon is needed)"},
+	{"id": "random",            "label": "Random commands (floor; the excitation the filter stages will learn from)"},
+	{"id": "rest",              "label": "Cart at rest (floor; a free pole)"},
+]
+const _PCART_STARTS: Array = [
+	{"id": "0", "label": "Hanging, then a 1 s random jostle"},
+	{"id": "1", "label": "Placed near upright"},
+]
+const _PCART_RATES: Array = [50, 100]
+# Remembered across a run and back (the launcher is rebuilt on return; the process is the same).
+static var _pcart_state: Dictionary = {"mode": 0, "start": 1, "rate": 0, "disturbance": 0.3, "babble": 60.0}
 
 # config registry: env_target → list of {path, name, description, phase_tag}
 # body_env keys THIS launcher set, and the value it set.  Static because the launcher and
@@ -280,6 +301,7 @@ func _ready() -> void:
 	_gym_difficulty_row.add_child(_gd_label)
 	_gym_difficulty_row.add_child(_gym_difficulty_spin)
 	$Margin/V.add_child(_gym_difficulty_row)
+	_build_pendulum_cart_options()
 	_apply_persisted_state()
 	_env_dropdown.item_selected.connect(_on_env_changed)
 	_config_dropdown.item_selected.connect(_on_config_changed)
@@ -299,6 +321,81 @@ func _ready() -> void:
 	bench_btn.pressed.connect(func(): get_tree().change_scene_to_file("res://scenes/the_bench.tscn"))
 	_on_config_changed(_config_dropdown.selected)
 	print("launcher: _ready complete")
+
+# ---- Pendulum cart options ---------------------------------------------------
+
+var _pcart_box: VBoxContainer
+var _pcart_mode: OptionButton
+var _pcart_start: OptionButton
+var _pcart_rate: OptionButton
+var _pcart_disturbance: SpinBox
+var _pcart_babble: SpinBox
+
+func _pcart_row(label_text: String, control: Control) -> void:
+	var row := HBoxContainer.new()
+	var label := Label.new()
+	label.text = label_text
+	label.custom_minimum_size = Vector2(230, 0)
+	row.add_child(label)
+	row.add_child(control)
+	_pcart_box.add_child(row)
+
+func _build_pendulum_cart_options() -> void:
+	_pcart_box = VBoxContainer.new()
+	var note := Label.new()
+	note.text = ("The brain learns from the step count and the encoder only. The other modes are the bench's instruments, given the true model.\n"
+		+ "In the scene: keys 1-7 switch mode live (6 the brain), H hang, P place, T tap the pole, R restart metrics, ESC back here.\n"
+		+ "The seed below sets the jostle, the random commands and the disturbance.")
+	_pcart_box.add_child(note)
+	_pcart_mode = OptionButton.new()
+	for m in _PCART_MODES:
+		_pcart_mode.add_item(m["label"])
+	_pcart_mode.select(int(_pcart_state["mode"]))
+	_pcart_row("Mode", _pcart_mode)
+	_pcart_start = OptionButton.new()
+	for s in _PCART_STARTS:
+		_pcart_start.add_item(s["label"])
+	_pcart_start.select(int(_pcart_state["start"]))
+	_pcart_row("Start", _pcart_start)
+	_pcart_disturbance = SpinBox.new()
+	_pcart_disturbance.min_value = 0.0
+	_pcart_disturbance.max_value = 2.0
+	_pcart_disturbance.step = 0.05
+	_pcart_disturbance.value = float(_pcart_state["disturbance"])
+	_pcart_disturbance.tooltip_text = "Random walk of the pole's rate, rad/s per sqrt(s). 0 = a perfectly quiet rig; 0.3 = a bench in a room; 1.0 = rough."
+	_pcart_row("Disturbance (0 quiet .. 0.3 room .. 1 rough)", _pcart_disturbance)
+	_pcart_babble = SpinBox.new()
+	_pcart_babble.min_value = 1.0
+	_pcart_babble.max_value = 600.0
+	_pcart_babble.step = 1.0
+	_pcart_babble.value = float(_pcart_state.get("babble", 60.0))
+	_pcart_babble.tooltip_text = "Brain mode only: seconds it moves the cart at random and learns before it acts. 5 s already gives about 90 % upright; 60 s is the bench's setting."
+	_pcart_row("Brain: seconds of random motion first", _pcart_babble)
+	_pcart_rate = OptionButton.new()
+	for r in _PCART_RATES:
+		_pcart_rate.add_item("%d Hz" % r)
+	_pcart_rate.select(int(_pcart_state["rate"]))
+	_pcart_row("Tick rate", _pcart_rate)
+	$Margin/V.add_child(_pcart_box)
+	# Above the launch buttons rather than below them.
+	$Margin/V.move_child(_pcart_box, $Margin/V/ConfigRow.get_index() + 1)
+
+func _launch_pendulum_cart() -> void:
+	var seed_value: int = (randi() % 1000000) if _seed_random.button_pressed else int(_seed_spin.value)
+	_pcart_state = {"mode": _pcart_mode.selected, "start": _pcart_start.selected, "rate": _pcart_rate.selected,
+		"disturbance": _pcart_disturbance.value, "babble": _pcart_babble.value}
+	OS.set_environment("OGMA_PCART_CONTROLLER", str(_PCART_MODES[_pcart_mode.selected]["id"]))
+	OS.set_environment("OGMA_PCART_PLACED", str(_PCART_STARTS[_pcart_start.selected]["id"]))
+	OS.set_environment("OGMA_PCART_HZ", str(_PCART_RATES[_pcart_rate.selected]))
+	OS.set_environment("OGMA_PCART_DISTURBANCE", str(_pcart_disturbance.value))
+	OS.set_environment("OGMA_PCART_SEED", str(seed_value))
+	OS.set_environment("OGMA_PCART_BABBLE", str(_pcart_babble.value))
+	OS.set_environment("OGMA_PCART_MAX_TICKS", "")
+	var scene_path: String = _ENV_TO_SCENE["pendulum_cart"]
+	ExperimentConfig.scene_path = scene_path      # so the launcher comes back to this environment
+	ExperimentConfig.seed_value = seed_value
+	ExperimentConfig.save_state()
+	get_tree().change_scene_to_file(scene_path)
 
 # ---- Config discovery -------------------------------------------------------
 
@@ -629,7 +726,7 @@ func _apply_persisted_state() -> void:
 			if typeof(meta) == TYPE_DICTIONARY and meta.get("path", "") == ExperimentConfig.config_path:
 				match_idx = i
 				break
-	_config_dropdown.select(match_idx)
+		_config_dropdown.select(match_idx)   # an environment with no configs (the pendulum cart) has nothing to select
 
 	# Persist the curriculum auto-advance checkbox across launches.
 	if _curriculum_auto != null:
@@ -811,6 +908,11 @@ func _selected_ablation_preset() -> Dictionary:
 
 func _update_extras_visibility() -> void:
 	_cell_extras.visible = (_selected_env == "cell")
+	if _pcart_box != null:
+		_pcart_box.visible = (_selected_env == "pendulum_cart")
+	# The pendulum cart has no brain config and no episodes yet.
+	for row_name in ["ConfigRow", "ConfigDescription", "EpisodesRow", "MaxStepsRow"]:
+		$Margin/V.get_node(row_name).visible = (_selected_env != "pendulum_cart")
 	# ChassisShape + Morphology only apply to the quadruped (spider/dog
 	# procedural construction).  PiCrawler has its own fixed geometry from
 	# the SunFounder hardware spec; these knobs do nothing there.
@@ -843,6 +945,9 @@ func _update_extras_visibility() -> void:
 # ---- Launch -----------------------------------------------------------------
 
 func _on_launch() -> void:
+	if _selected_env == "pendulum_cart":
+		_launch_pendulum_cart()
+		return
 	# Resolve config path.
 	var cfg_idx := _config_dropdown.selected
 	if cfg_idx < 0:
