@@ -726,7 +726,7 @@ func _apply_persisted_state() -> void:
 			if typeof(meta) == TYPE_DICTIONARY and meta.get("path", "") == ExperimentConfig.config_path:
 				match_idx = i
 				break
-	_config_dropdown.select(match_idx)
+		_config_dropdown.select(match_idx)   # an environment with no configs (the pendulum cart) has nothing to select
 
 	# Persist the curriculum auto-advance checkbox across launches.
 	if _curriculum_auto != null:
