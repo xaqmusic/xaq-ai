@@ -328,8 +328,8 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <table>
 <thead><tr><th>Stage</th><th>What is built</th><th>What has to be shown</th><th>State</th></tr></thead>
 <tbody>
-<tr><td class="n">P0</td><td>The simulated rig, runnable fast without graphics and watchable with them</td><td>A free swing neither gains nor loses energy; the swing period matches the 1.1 s the physics predicts</td><td><span class="pill pl">planned</span></td></tr>
-<tr><td class="n">P1</td><td>The two references and the grading script</td><td>The reference controller swings up and holds within the motor's limits</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">P0</td><td>The simulated rig, runnable fast without graphics and watchable with them</td><td>A free swing neither gains nor loses energy; the swing period matches the 1.1 s the physics predicts</td><td><span class="pill ln">done</span></td></tr>
+<tr><td class="n">P1</td><td>The two references and the grading script</td><td>The reference controller swings up and holds within the motor's limits</td><td><span class="pill ln">done</span></td></tr>
 <tr><td class="n">P2</td><td>Situations and belief, watching only, while the cart is moved at random</td><td>The list of situations settles; the belief is calibrated; the inferred turning rate beats simple differencing of clicks</td><td><span class="pill pl">planned</span></td></tr>
 <tr><td class="n">P3</td><td>The effect-of-action models, watching only</td><td>Predictions that use the command beat the same predictions without it, up to half a second ahead</td><td><span class="pill pl">planned</span></td></tr>
 <tr><td class="n">P4</td><td>The chooser, with the pole started near upright</td><td>Holds lasting minutes, within minutes of starting, on every random start</td><td><span class="pill pl">planned</span></td></tr>
@@ -346,6 +346,17 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 </section>
 
 <section class="col">
+<h2>First results: the rig and its yardsticks</h2>
+<p>The first two stages are built. They contain no learning; they establish that the simulated rig behaves like the physics says and that the task can be done with this motor.</p>
+<ul>
+  <li><strong>The rig checks out.</strong> A free swing keeps its energy to two parts in ten billion over ten minutes, and its period is 1.0989 s against the 1.0988 s predicted. The version you can watch and the version that runs without graphics produce identical sensor readings, tick for tick.</li>
+  <li><strong>The task is solvable with this motor, at fifty decisions a second.</strong> The textbook controller, given the true equations, raises the pole in 2.0 seconds and holds it for the rest of a two-minute run, on all 20 random starts. It uses about a twentieth of the motor's acceleration and 2 cm of an 80 cm rail.</li>
+  <li><strong>The click-counter alone is enough for that controller.</strong> Fed only the encoder's clicks through the reference estimator, it scores the same as with the true state.</li>
+  <li><strong>Looking one tick ahead fails, as predicted.</strong> A chooser that picks whichever command most improves the very next tick, even with the true equations, never raises the pole in 20 runs. Started upright, it holds for 2.4 seconds on average and then runs the cart into the end of the rail.</li>
+</ul>
+<p>These set the band a learning brain has to land in: more than 2% of the time upright beats every simple strategy, and 98% with a two-second swing-up is the ceiling.</p>
+<p>One caution about the estimator yardstick: the simulated rig has no vibration or air, so the only uncertainty is the encoder's click size, and the reference estimator is close to perfect. A real rig is noisier. Whether to add a small random disturbance to the simulation is an open question below.</p>
+
 <h2>Claims we are not making</h2>
 <ul>
   <li>Nothing on this page has been measured on the rig. The two existing parts were measured on synthetic test signals and, partly, on the walking robot's recordings.</li>
@@ -358,13 +369,14 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <h2>Open questions for the build</h2>
 <ol>
   <li><strong>How the unsensed turning rate is read.</strong> Settled in outline: from the route the pole takes through the list of situations. Which situation it came from gives the direction of turning; how many ticks the last crossing took gives the speed; and staying put longer than that says it has slowed. This should be enough to swing the pole up. Balancing needs the situations near upright to be about half a degree wide, so the open part is whether the list refines itself there. The comparison is a version that sees the last two readings directly.</li>
+  <li><strong>Whether the simulated pole should be jostled.</strong> With no disturbance, estimating the pole's motion is easier than on a real rig. A small random push on the pole would make the estimator yardstick more like a bench in a room.</li>
   <li><strong>How the chooser reaches a one-second horizon.</strong> Tick by tick, fifty steps deep, or in a few larger steps from situation to situation. The second is the one that would carry over to a legged robot.</li>
   <li><strong>Where the motion sensor is mounted</strong> in step 2, given the result above.</li>
   <li><strong>Whether 50 decisions a second is enough</strong> for this pole. The reference controller in stage P1 answers it before any learner is graded.</li>
 </ol>
 
 <h2>What comes next</h2>
-<p>Stage P0: the rig itself, and the check that a free swing conserves energy. If the simulated stages pass, the same parts list (a stepper, a belt, an encoder and a microcontroller) is a small build on a real bench.</p>
+<p>Stage P2: the brain's first parts, watching only while the cart is moved at random. Three ways of reading the pole's turning rate are compared on the same recordings: the current situation alone, the route through the situations, and the last two readings. If the simulated stages pass, the same parts list (a stepper, a belt, an encoder and a microcontroller) is a small build on a real bench.</p>
 
 <p class="foot">Method notes for a replicator: parameters, file locations, the equations with their sign conventions and the full gate criteria are in the bench plan named at the top of this page. Related project documents, in the same folder: the filter's design note (<span class="mono">generator_and_belief_filter.md</span>) and the Kalman-filter comparison (<span class="mono">epm_kalman_lessons_plan.md</span>).</p>
 </section>

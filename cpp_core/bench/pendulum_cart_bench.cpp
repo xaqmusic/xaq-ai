@@ -12,9 +12,18 @@
 //       one JSON line per tick: the observation the brain may read, and under "truth" what only grading may read.
 //       The random policy holds a uniform acceleration for 5-25 ticks at a time.
 //
+//   pendulum_cart_bench --p1 [--seeds 20] [--seconds 120] [--hz 50] [--ekf_q 0.15] [--trace_dir DIR]
+//       stage P1: the estimation floor under random commands, then every reference controller and floor on the
+//       metric set of plan §6, mean and spread over seeds.  Every run starts from the power-on hang and a one-second
+//       random jostle drawn from the seed, so deterministic controllers differ across seeds.
+//
+//   pendulum_cart_bench --hash --controller rest|random|greedy|reference|reference_encoder [--placed] [--seconds 60]
+//       the observation-trace hash of seed 0 under one controller, for comparison with the Godot scene's.
+//
 // Nothing here is a learner and nothing here grades one.
 
 #include "ogma/body/PendulumCart.hpp"
+#include "ogma/body/PendulumCartReference.hpp"
 
 #include <cinttypes>
 #include <cmath>
@@ -27,31 +36,9 @@
 
 using ogma::body::PendulumCart;
 using ogma::body::PendulumCartParams;
+using namespace ogma::body;
 
 namespace {
-
-// splitmix64: the same numbers on every platform and standard library.
-struct Rng {
-    uint64_t s;
-    explicit Rng(uint64_t seed) : s(seed) {}
-    uint64_t next() {
-        uint64_t z = (s += 0x9E3779B97F4A7C15ull);
-        z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
-        z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
-        return z ^ (z >> 31);
-    }
-    double uniform() { return static_cast<double>(next() >> 11) * (1.0 / 9007199254740992.0); }
-};
-
-struct RandomPolicy {
-    Rng rng; double accel_max; int hold = 0; double u = 0.0;
-    RandomPolicy(uint64_t seed, double a) : rng(seed), accel_max(a) {}
-    double next() {
-        if (hold <= 0) { u = (2.0 * rng.uniform() - 1.0) * accel_max; hold = 5 + static_cast<int>(rng.next() % 21); }
-        --hold;
-        return u;
-    }
-};
 
 uint64_t fnv(uint64_t h, int64_t v) {
     for (int i = 0; i < 8; ++i) { h ^= static_cast<uint64_t>(v >> (8 * i)) & 0xFF; h *= 0x100000001B3ull; }
@@ -60,7 +47,7 @@ uint64_t fnv(uint64_t h, int64_t v) {
 
 uint64_t trace_hash(uint64_t seed, int ticks) {
     PendulumCart rig;
-    RandomPolicy pol(seed, rig.params().accel_max);
+    PendulumCartRandom pol(seed, rig.params().accel_max);
     uint64_t h = 0xCBF29CE484222325ull;
     for (int t = 0; t < ticks; ++t) {
         rig.step(pol.next());
@@ -175,7 +162,7 @@ int run_gates() {
         const bool zero = rig.observe().encoder == 0;
         rig.reset(M_PI + 2.0 * M_PI, 0.0);
         const int64_t turn = rig.observe().encoder;
-        RandomPolicy pol(11, def.accel_max);
+        PendulumCartRandom pol(11, def.accel_max);
         PendulumCart r2; double worst = 0.0;
         const double per = 2.0 * M_PI / def.encoder_counts;
         for (int t = 0; t < 5000; ++t) {
@@ -189,7 +176,7 @@ int run_gates() {
 
     // 7. Step count follows the cart to within half a step.
     {
-        PendulumCart rig; RandomPolicy pol(5, def.accel_max); double worst = 0.0;
+        PendulumCart rig; PendulumCartRandom pol(5, def.accel_max); double worst = 0.0;
         for (int t = 0; t < 5000; ++t) {
             rig.step(pol.next());
             worst = std::max(worst, std::abs(rig.observe().steps * def.step_length - rig.truth().x));
@@ -216,11 +203,151 @@ int run_gates() {
     return failures ? 1 : 0;
 }
 
+// ---------------------------------------------------------------------------------------------------------------------
+// Stage P1
+// ---------------------------------------------------------------------------------------------------------------------
+struct Stat {
+    std::vector<double> v;
+    void add(double x) { v.push_back(x); }
+    double mean() const { double s = 0; for (double x : v) s += x; return v.empty() ? 0.0 : s / v.size(); }
+    double sd() const {
+        if (v.size() < 2) return 0.0;
+        const double m = mean(); double s = 0; for (double x : v) s += (x - m) * (x - m);
+        return std::sqrt(s / (v.size() - 1));
+    }
+    double min() const { double m = 1e300; for (double x : v) m = std::min(m, x); return v.empty() ? 0.0 : m; }
+};
+
+PendulumCartParams params_at(int hz) {
+    PendulumCartParams p;
+    p.tick_dt = 1.0 / hz; p.substeps = std::max(1, 1000 / hz);
+    return p;
+}
+
+void p1_estimator(int seeds, double seconds, int hz, double ekf_q) {
+    const PendulumCartParams p = params_at(hz);
+    const int ticks = static_cast<int>(seconds * hz);
+    const int ks[3] = {hz / 50, 5 * hz / 50, 25 * hz / 50};          // 20, 100 and 500 ms ahead
+    const double per = 2.0 * M_PI / p.encoder_counts, deg = 180.0 / M_PI;
+    Stat nis, e_om, e_diff, sw, e_ekf[3], e_pers[3], e_lin[3];
+    for (int seed = 0; seed < seeds; ++seed) {
+        PendulumCart rig(p); PendulumCartEkf ekf(p, ekf_q); PendulumCartRandom pol(1000 + seed, p.accel_max);
+        std::vector<double> us(ticks), th(ticks), meas(ticks), dif(ticks);
+        std::vector<std::array<double, 3>> pred(ticks);
+        std::vector<PendulumCartEkf> snap; snap.reserve(ticks);
+        double so = 0, sd = 0; int64_t prev = 0; uint64_t swt = 0;
+        for (int t = 0; t < ticks; ++t) {
+            us[t] = pol.centred(rig.truth().x, rig.truth().v);
+            rig.step(us[t]);
+            auto o = rig.observe();
+            ekf.step(us[t], o.encoder);
+            th[t] = rig.truth().theta; meas[t] = M_PI + o.encoder * per;
+            dif[t] = (o.encoder - prev) * per / p.tick_dt; prev = o.encoder;
+            so += std::pow(ekf.omega() - rig.truth().omega, 2); sd += std::pow(dif[t] - rig.truth().omega, 2);
+            swt += (o.switch_low || o.switch_high);
+            snap.push_back(ekf);
+        }
+        double se[3] = {}, sp[3] = {}, sl[3] = {}; int n[3] = {};
+        for (int t = 1; t < ticks; ++t) for (int i = 0; i < 3; ++i) {
+            const int k = ks[i];
+            if (t + k >= ticks) continue;
+            const double want = th[t + k];
+            se[i] += std::pow(snap[t].predict_theta(&us[t + 1], k) - want, 2);
+            sp[i] += std::pow(meas[t] - want, 2);
+            sl[i] += std::pow(meas[t] + dif[t] * k * p.tick_dt - want, 2);
+            ++n[i];
+        }
+        nis.add(ekf.nis_mean()); e_om.add(std::sqrt(so / ticks)); e_diff.add(std::sqrt(sd / ticks)); sw.add(100.0 * swt / ticks);
+        for (int i = 0; i < 3; ++i) { e_ekf[i].add(deg * std::sqrt(se[i] / n[i])); e_pers[i].add(deg * std::sqrt(sp[i] / n[i])); e_lin[i].add(deg * std::sqrt(sl[i] / n[i])); }
+    }
+    std::printf("\nESTIMATION FLOOR  random commands, %d seeds x %.0f s at %d Hz, ekf_q = %.2f rad/s^2\n", seeds, seconds, hz, ekf_q);
+    std::printf("  NIS (1 is consistent)            %.3f +- %.3f\n", nis.mean(), nis.sd());
+    std::printf("  rate error, RMS rad/s            filter %.4f +- %.4f     differencing %.4f +- %.4f\n", e_om.mean(), e_om.sd(), e_diff.mean(), e_diff.sd());
+    std::printf("  time on a limit switch           %.2f %%\n", sw.mean());
+    std::printf("  angle prediction error, RMS deg  %10s %12s %14s\n", "filter", "persistence", "constant rate");
+    const char* names[3] = {" 20 ms", "100 ms", "500 ms"};
+    for (int i = 0; i < 3; ++i)
+        std::printf("    %s ahead (%2d ticks)         %10.4f %12.3f %14.3f\n", names[i], ks[i], e_ekf[i].mean(), e_pers[i].mean(), e_lin[i].mean());
+}
+
+using Ctl = PendulumCartController;
+
+struct Row {
+    Stat upright, band, longest, holds, falls, first, x, sw, stops, accel, limit, hold_rate, hold_theta; int held_runs = 0;
+};
+
+Row p1_controller(Ctl ctl, bool placed, int seeds, double seconds, int hz, double ekf_q, std::string const& trace,
+                  bool print_hash = false) {
+    const PendulumCartParams p = params_at(hz);
+    const int ticks = static_cast<int>(seconds * hz);
+    Row row;
+    for (int seed = 0; seed < seeds; ++seed) {
+        PendulumCartSession ses;
+        ses.configure(p, ctl, placed, static_cast<uint64_t>(seed), ekf_q);
+        FILE* f = (seed == 0 && !trace.empty()) ? std::fopen(trace.c_str(), "w") : nullptr;
+        for (int t = 0; t < ticks; ++t) {
+            const double u = ses.tick();
+            auto const& s = ses.rig().truth();
+            if (f) std::fprintf(f, "{\"t\":%d,\"u\":%.4f,\"x\":%.5f,\"v\":%.5f,\"theta\":%.6f,\"omega\":%.5f,\"hold\":%d}\n", t, u,
+                                s.x, s.v, s.theta, s.omega, ses.holding() ? 1 : 0);
+        }
+        if (f) std::fclose(f);
+        if (seed == 0 && print_hash) std::printf("  trace hash, seed 0, %d ticks: %016" PRIx64 "\n", ticks, ses.hash());
+        PendulumCartMetrics const& m = ses.metrics();
+        auto const& rig = ses.rig();
+        row.upright.add(100 * m.upright_share()); row.band.add(100 * m.band_share());
+        row.longest.add(m.longest / static_cast<double>(hz)); row.holds.add(m.holds); row.falls.add(m.falls());
+        if (m.first_hold_tick >= 0) { row.first.add(m.first_hold_tick / static_cast<double>(hz)); ++row.held_runs; }
+        row.x.add(m.rms_x()); row.sw.add(100.0 * m.switch_ticks / m.ticks); row.stops.add(static_cast<double>(rig.stop_hits()));
+        row.accel.add(m.rms_accel()); row.limit.add(100 * m.limit_share());
+        if (m.holds) { row.hold_rate.add(m.hold_rate_max); row.hold_theta.add(m.hold_theta_max * 180.0 / M_PI); }
+    }
+    return row;
+}
+
+int run_p1(int seeds, double seconds, int hz, double ekf_q, std::string const& trace_dir) {
+    p1_estimator(seeds, std::min(seconds, 120.0), hz, ekf_q);
+    struct Arm { const char* name; Ctl ctl; bool placed; };
+    const Arm arms[] = {
+        {"cart at rest",              Ctl::Rest,         false},
+        {"random command",            Ctl::Random,       false},
+        {"one-tick greedy",           Ctl::Greedy,       false},
+        {"reference, true state",     Ctl::Reference,    false},
+        {"reference, encoder only",   Ctl::ReferenceEncoder, false},
+        {"placed: cart at rest",      Ctl::Rest,         true},
+        {"placed: one-tick greedy",   Ctl::Greedy,       true},
+        {"placed: reference, true",   Ctl::Reference,    true},
+        {"placed: reference, encoder",Ctl::ReferenceEncoder, true},
+    };
+    const PendulumCartMetricParams mp;
+    std::printf("\nCONTROL  %d seeds x %.0f s at %d Hz.  upright = within %.0f deg and below %.1f rad/s; a hold is %d s of it.\n",
+                seeds, seconds, hz, mp.band * 180 / M_PI, mp.rate, 1);
+    std::printf("  'placed' runs start with the pole set near upright; the others start hanging after a 1 s random jostle.\n\n");
+    std::printf("  %-27s %13s %7s %15s %6s %6s %13s %7s %6s %6s %7s %7s\n", "controller", "upright %", "band %", "longest hold s",
+                "holds", "falls", "first hold s", "x rms", "sw %", "stops", "a rms", "a lim %");
+    for (auto const& a : arms) {
+        std::string tr = trace_dir.empty() ? "" : trace_dir + "/" + std::string(a.placed ? "placed_" : "hang_") +
+                         (a.ctl == Ctl::Rest ? "zero" : a.ctl == Ctl::Random ? "random" : a.ctl == Ctl::Greedy ? "greedy" :
+                          a.ctl == Ctl::Reference ? "ref_true" : "ref_ekf") + ".jsonl";
+        Row r = p1_controller(a.ctl, a.placed, seeds, seconds, hz, ekf_q, tr);
+        char first[32];
+        if (r.held_runs) std::snprintf(first, sizeof first, "%5.2f (%d/%d)", r.first.mean(), r.held_runs, seeds);
+        else std::snprintf(first, sizeof first, "never (0/%d)", seeds);
+        std::printf("  %-27s %6.2f+-%5.2f %7.2f %7.1f+-%6.1f %6.1f %6.1f %13s %7.3f %6.2f %6.1f %7.2f %7.2f\n", a.name,
+                    r.upright.mean(), r.upright.sd(), r.band.mean(), r.longest.mean(), r.longest.sd(), r.holds.mean(), r.falls.mean(),
+                    first, r.x.mean(), r.sw.mean(), r.stops.mean(), r.accel.mean(), r.limit.mean());
+        if (a.ctl == Ctl::Reference || a.ctl == Ctl::ReferenceEncoder)
+            std::printf("  %-27s inside a hold: worst rate %.2f rad/s, worst angle %.2f deg (mean over runs); shortest longest-hold %.1f s\n", "",
+                        r.hold_rate.mean(), r.hold_theta.mean(), r.longest.min());
+    }
+    return 0;
+}
+
 int run_trace(std::string const& policy, uint64_t seed, int ticks, double accel, std::string const& out) {
     FILE* f = out.empty() ? stdout : std::fopen(out.c_str(), "w");
     if (!f) { std::fprintf(stderr, "cannot open %s\n", out.c_str()); return 2; }
     PendulumCart rig;
-    RandomPolicy pol(seed, rig.params().accel_max);
+    PendulumCartRandom pol(seed, rig.params().accel_max);
     std::fprintf(f, "{\"header\":true,\"policy\":\"%s\",\"seed\":%" PRIu64 ",\"ticks\":%d,\"tick_dt\":%.6f,"
                     "\"pole_length\":%.4f,\"encoder_counts\":%d,\"step_length\":%.9f,\"travel\":%.3f,"
                     "\"accel_max\":%.2f,\"speed_max\":%.2f,\"viscous\":%.4f}\n",
@@ -243,7 +370,9 @@ int run_trace(std::string const& policy, uint64_t seed, int ticks, double accel,
 }  // namespace
 
 int main(int argc, char** argv) {
-    bool do_gate = false, do_run = false;
+    bool do_gate = false, do_run = false, do_p1 = false, do_hash = false, placed = false;
+    std::string policy_name = "reference";
+    int seeds = 20, hz = 50; double seconds = 120.0, ekf_q = 0.15; std::string trace_dir;
     std::string policy = "zero", out;
     uint64_t seed = 0; int ticks = 3000; double accel = 0.0;
     for (int i = 1; i < argc; ++i) {
@@ -254,6 +383,15 @@ int main(int argc, char** argv) {
         };
         if      (a == "--gate")   do_gate = true;
         else if (a == "--run")    do_run = true;
+        else if (a == "--p1")     do_p1 = true;
+        else if (a == "--hash")   do_hash = true;
+        else if (a == "--placed") placed = true;
+        else if (a == "--controller") policy_name = val("--controller");
+        else if (a == "--seeds")  seeds = std::atoi(val("--seeds"));
+        else if (a == "--seconds") seconds = std::atof(val("--seconds"));
+        else if (a == "--hz")     hz = std::atoi(val("--hz"));
+        else if (a == "--ekf_q")  ekf_q = std::atof(val("--ekf_q"));
+        else if (a == "--trace_dir") trace_dir = val("--trace_dir");
         else if (a == "--policy") policy = val("--policy");
         else if (a == "--seed")   seed = std::strtoull(val("--seed"), nullptr, 10);
         else if (a == "--ticks")  ticks = std::atoi(val("--ticks"));
@@ -263,6 +401,12 @@ int main(int argc, char** argv) {
     }
     if (policy != "zero" && policy != "random" && policy != "const") { std::fprintf(stderr, "unknown policy\n"); return 2; }
     if (do_gate) return run_gates();
+    if (do_hash) {
+        const Ctl c = controller_from_name(policy_name);
+        p1_controller(c, placed, 1, seconds, hz, ekf_q, "", true);
+        return 0;
+    }
+    if (do_p1)   return run_p1(seeds, seconds, hz, ekf_q, trace_dir);
     if (do_run)  return run_trace(policy, seed, ticks, accel, out);
     std::fprintf(stderr, "usage: pendulum_cart_bench --gate | --run --policy zero|random|const --seed N --ticks N [--accel A] [--out F]\n");
     return 2;

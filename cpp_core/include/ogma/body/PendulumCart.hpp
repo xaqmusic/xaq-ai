@@ -77,6 +77,9 @@ public:
         ++ticks_;
     }
 
+    // A tap on the pole: a sudden change of its rate that no command produced (perturbation tests; the watcher's key).
+    void disturb(double d_omega) { t_.omega += d_omega; }
+
     PendulumCartObservation observe() const {
         PendulumCartObservation o;
         o.steps = static_cast<int64_t>(std::llround(t_.x / p_.step_length));

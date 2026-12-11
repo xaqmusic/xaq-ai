@@ -252,6 +252,18 @@ here.
 - `cpp_core`: the rig body and the references in a bench beside `epm_kalman_bench` (the fast path, n = 20 in seconds).
 - `godot_host`: a new scene and body script that step the same C++ body and publish the same topics, for watching in the
   inspector. The Gym cart-pole scene is untouched.
+- **Run it** (from the repo root; the scene needs the extension built and, in a fresh checkout, one
+  `godot4 --headless --path godot_host/project --import`):
+
+  ```sh
+  cmake --build godot_host/build --target ami_ogma_host -j8
+  g++ -std=c++17 -O2 -Icpp_core/include cpp_core/bench/pendulum_cart_bench.cpp -o /tmp/pcb   # or the CMake target
+  /tmp/pcb --gate            # P0 gates
+  /tmp/pcb --p1              # P1 tables, n = 20
+  cd godot_host/project && godot4 --path . res://scenes/the_pendulum_cart.tscn
+  #   keys: 1 rest  2 random  3 greedy  4 reference (true state)  5 reference (encoder)   H hang  P place  T tap  R restart metrics
+  #   OGMA_PCART_CONTROLLER=greedy OGMA_PCART_PLACED=1 ... to start in another arm; OGMA_PCART_MAX_TICKS=N prints the trace hash
+  ```
 - Topics: `reality.proprio.*` for the step count, switches and encoder; `action.out` for the command.
 - **Branch base:** the BeliefFilter, the Generator and the bench scenarios S7–S10 are on `picrawler-dev`, not on `master`. The
   work branches from `picrawler-dev` (open decision 1).
@@ -284,16 +296,71 @@ here.
    is scored.
 8. **The cart's vocabulary** (§4.1): its own EPM over the step count, or the raw step count in the prior's rail term.
    Recommended: raw first; the cart's state is commanded and counted, so there is nothing hidden to infer.
+9. **A disturbance on the simulated rig** (§11.1): none (as built), or a small random torque on the pole so the
+   estimation problem is not quantisation alone. Recommended: add it as a rig parameter defaulting to 0, and run P2 with
+   and without.
+10. *Settled:* decision 6 (50 Hz) and decision 7 (±10°, 1.0 rad/s), by P1.
 
 ## 11. Status
 
 | Stage | State | Date |
 |---|---|---|
 | P0, bench half | **built, gates pass.** The rig is `cpp_core/include/ogma/body/PendulumCart.hpp` (header-only); the bench is `cpp_core/bench/pendulum_cart_bench.cpp` (`--gate`, `--run`). 14 gates: energy to 2e-10 over 10 min (limit 1e-4), hanging period 1.0989 s (0.02 %), fall time constant 0.1749 s, command sign, speed limit, clipping, hard stop, limit switch, encoder and step count to half a count, determinism, friction only removes energy. Compiled standalone with g++; the CMake target is added and not yet built through CMake | 2026-12-10 |
-| P0, Godot half | not started: the scene and body script stepping the same header, and the bench-against-Godot trace comparison | |
-| P1–P9 | not started | |
+| P0, Godot half | **built**: `godot_host/src/PendulumCart.{hpp,cpp}` binds the session, `scenes/the_pendulum_cart.tscn` and `scripts/pendulum_cart_body.gd` draw it. The bench and the scene step one C++ session (`PendulumCartSession`), and their observation-trace hashes are compared (`pendulum_cart_bench --hash` against the scene's `RUN_END` line) | 2026-12-10 |
+| P1 | **built, gates pass** (§11.1). 50 Hz is enough; the drive's limits are enough; "upright" is fixed at ±10° and 1.0 rad/s | 2026-12-10 |
+| P2–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
 velocity reading is the path state (decision 2, §4.1). Rig choices made in P0 that the plan had left unsaid: the drive clips a
 command to its envelope and does not skip steps (skipped steps are a P6 perturbation); the hard stop is inelastic and its
 impulse reaches the pole; pivot friction defaults to viscous 0.05 /s with dry friction off.
+
+### 11.1 P1 results (2026-12-10; n = 20 seeds × 120 s, 50 Hz)
+
+`pendulum_cart_bench --p1 --seeds 20 --seconds 120 --ekf_q 0.15`. Every run starts from the power-on hang and a one-second
+random jostle drawn from the seed; "placed" runs start with the pole set within ±0.08 rad of upright.
+
+**Estimation floor** (extended Kalman filter with the true model, reading the encoder and its own command, under random
+commands):
+
+| Reading | Filter | Persistence | Constant rate from differencing |
+|---|---|---|---|
+| NIS | 0.906 ± 0.009 (gate 0.7–1.4) | | |
+| rate error, RMS | 0.0034 rad/s | | 0.255 rad/s |
+| angle 20 ms ahead (1 tick), RMS | 0.025° | 9.9° | 0.58° |
+| angle 100 ms ahead (5 ticks) | 0.039° | 49° | 8.3° |
+| angle 500 ms ahead (25 ticks) | 0.16° | 233° | 126° |
+
+The floor is this low because the simulated rig has **no disturbance**: its only uncertainty is the encoder's quantisation.
+A real rig has belt vibration and air. Whether the rig gets a small random torque is open decision 9; it changes what
+"reads against the floor" means at P2.
+
+**Control** (upright = within 10° and below 1.0 rad/s; a hold is one second of it):
+
+| Controller | Upright share | Longest hold | Runs that held | First hold | Stop hits | Command RMS |
+|---|---|---|---|---|---|---|
+| cart at rest | 0.0 % | 0 s | 0/20 | never | 0 | 0.07 m/s² |
+| random commands | 0.3 ± 0.3 % | 0.2 s | 0/20 | never | 0 | 4.2 |
+| one-tick greedy, true model | 0.04 % | 0.1 s | 0/20 | never | 108 | 9.6 (40 % of ticks at the limit) |
+| reference, true state | 98.3 ± 0.4 % | 117.0 ± 0.5 s | 20/20 | 2.0 s | 0 | 0.79 |
+| reference, encoder only | 98.3 ± 0.4 % | 117.0 ± 0.5 s | 20/20 | 2.0 s | 0 | 0.80 |
+| placed: cart at rest | 0.4 % | 0.5 s | 0/20 | never | 0 | 0 |
+| placed: one-tick greedy | 2.0 ± 1.0 % | 2.4 ± 1.2 s | 18/20 | 0 s | 107 | 9.5 |
+| placed: reference, either state | 100 % | 120 s | 20/20 | 0 s | 0 | 0.05–0.13 |
+
+Raw share inside the band without the rate condition, random commands: 4.1 % against 0.3 % with it. That gap is the
+spinning pole the rate condition exists to exclude.
+
+What P1 settles:
+
+- **The rig is solvable with this drive at 50 Hz.** The reference swings up in 2.0 s and never falls, using 0.8 m/s² RMS of a
+  15 m/s² drive and 2 cm RMS of a ±40 cm rail. At 100 Hz it scores the same (98.25 %, first hold 2.1 s), so decision 6 is
+  settled at 50 Hz.
+- **The encoder alone is enough for a model-based controller.** Feeding the reference the filter's state costs nothing.
+- **One-tick descent fails as predicted**, both ways: from hanging it never raises the pole and drives the cart into the
+  stops; placed upright it holds 2.4 s and then loses the cart to the rail. The horizon is the missing piece, not the model:
+  this floor was given the true model.
+- **Decision 7 is settled:** ±10° and 1.0 rad/s. Inside a reference hold the worst rate is 0.04 rad/s and the worst angle
+  0.6°, so the threshold has wide room for a learner's rougher hold while still excluding a pass-through.
+- **The band a learner has to land in:** above 2 % upright share and 2.4 s of hold is beyond every floor; 98 % and a
+  two-second swing-up is the ceiling.
