@@ -179,13 +179,22 @@ std::shared_ptr<ogma::ConsensusToken> make_obs(Eigen::VectorXf const& v, uint64_
     return c;
 }
 
+// --epm key=value, passed to both EPMs (true/false, an integer, or a number)
+std::vector<std::pair<std::string, std::string>> g_epm_extra;
+
 ogma::ParamMap epm_params(const char* modality, const char* topic, int dim, double min_insertion_error) {
-    return ogma::ParamMap{
+    ogma::ParamMap m{
         {"modality_group", std::string("pcart")}, {"modality_name", std::string(modality)},
         {"encoder_kind", std::string("identity")}, {"input_topic", std::string(topic)},
         {"projection_dim", int64_t{dim}}, {"subtract_descending_prediction", false},
         {"baking_threshold", int64_t{50}}, {"min_insertion_error", min_insertion_error},
     };
+    for (auto const& kv : g_epm_extra) {
+        if (kv.second == "true" || kv.second == "false") m[kv.first] = kv.second == "true";
+        else if (kv.second.find_first_of(".e") == std::string::npos) m[kv.first] = static_cast<int64_t>(std::atoll(kv.second.c_str()));
+        else m[kv.first] = std::atof(kv.second.c_str());
+    }
+    return m;
 }
 
 const int KS[3] = {1, 5, 25};
@@ -200,7 +209,7 @@ struct Result {
     Stat pred[N_READERS][3], nis[N_READERS], rate[N_READERS], rate_up[N_READERS], heads[N_READERS];
     Stat ekf[3], pers[3], lin[3], ekf_rate, diff_rate, ekf_rate_up, diff_rate_up;
     Stat nodes, baked, hnodes, hbaked, switches, bf_nis, bf_head_nis, bf_agree;
-    Stat early[N_READERS];
+    Stat early[N_READERS]; Stat prunes, prunes_earned, prunes_late, births;
     std::vector<std::array<double, 3>> dbg;                // 25-tick |error| of the offsets reader, envelope flag, start angle
     Stat tstart[N_READERS][2]; Stat pred50[N_READERS], t50[N_READERS], ekf50;                             // 5 and 25 ticks when the roll starts from the TRUE angle and change (diagnostic)                                 // one-tick error in the first minute, for the learning curve
 };
@@ -262,6 +271,7 @@ void run_seed(int seed, double seconds, double grade, double disturbance, double
         return q ? wrap_pi(angle - std::atan2((*q)(0), (*q)(1))) : 0.0;
     };
     Path path; int hist_node = -1;
+    std::unordered_map<int, int> wins; int prunes = 0, prunes_earned = 0, prunes_late = 0, births = 0;
     // the last change, scaled for the history EPM by its own running spread (frozen once it has varied: an adaptive
     // normaliser is part of the encoder)
     double d_ss = 0; int d_n = 0; double d_scale = 0.0;
@@ -296,6 +306,16 @@ void run_seed(int seed, double seconds, double grade, double disturbance, double
         bus.end_tick();
         auto tok = std::dynamic_pointer_cast<const ogma::RealityToken>(bus.last_value("reality.pcart.pole"));
         auto tokh = std::dynamic_pointer_cast<const ogma::RealityToken>(bus.last_value("reality.pcart.polehist"));
+        if (tok) {
+            for (int id : tok->pruned_ids) {                       // churn: who is pruned, and had it earned its place
+                ++prunes; const int w = wins.count(id) ? wins[id] : 0;
+                if (w >= 50) ++prunes_earned;
+                if (t >= 60 * hz) ++prunes_late;
+                wins.erase(id);
+            }
+            if (!wins.count(tok->winner_id)) ++births;
+            ++wins[tok->winner_id];
+        }
         if (tok) { for (int id : tok->pruned_ids) protos.drop(id); if (tok->winner_prototype.size() == 2) protos.set(tok->winner_id, tok->winner_prototype);
                    if (tok->winner_id != last_winner) { ++switches; last_winner = tok->winner_id; } path.step(tok->winner_id); }
         if (tokh) { for (int id : tokh->pruned_ids) hprotos.drop(id); if (tokh->winner_prototype.size() == 3) hprotos.set(tokh->winner_id, tokh->winner_prototype); hist_node = tokh->winner_id; }
@@ -388,6 +408,7 @@ void run_seed(int seed, double seconds, double grade, double disturbance, double
     for (int i = 0; i < 3; ++i) { R.ekf[i].add(s_ekf[i].rms()); R.pers[i].add(s_pers[i].rms()); R.lin[i].add(s_lin[i].rms()); }
     R.ekf50.add(s_ekf50.rms());
     R.ekf_rate.add(s_ekf_rate.rms()); R.diff_rate.add(s_diff_rate.rms()); R.ekf_rate_up.add(s_ekf_rate_up.rms()); R.diff_rate_up.add(s_diff_rate_up.rms());
+    R.prunes.add(prunes); R.prunes_earned.add(prunes_earned); R.prunes_late.add(prunes_late); R.births.add(births);
     R.nodes.add(epm.node_count()); R.baked.add(epm.baked_count()); R.hnodes.add(epmh.node_count()); R.hbaked.add(epmh.baked_count());
     R.switches.add(switches / seconds);
     R.bf_nis.add(bf.nis_mean()); R.bf_head_nis.add(bf.head_nis_mean());
@@ -408,6 +429,7 @@ int main(int argc, char** argv) {
         else if (a == "--disturbance") disturbance = std::atof(val());
         else if (a == "--min_insertion_error") mie = std::atof(val());
         else if (a == "--commanded") realised = false;
+        else if (a == "--epm") { std::string kv = val(); auto q = kv.find('='); if (q != std::string::npos) g_epm_extra.emplace_back(kv.substr(0, q), kv.substr(q + 1)); }
         else if (a == "--min_n") min_n = std::atoi(val());
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }
@@ -419,6 +441,7 @@ int main(int argc, char** argv) {
     std::printf("\nVOCABULARY (the EPM, min_insertion_error %.3f)\n", mie);
     std::printf("  pole angle EPM          nodes %.1f +- %.1f   baked %.1f   winner changes %.1f per s\n", R.nodes.mean(), R.nodes.sd(), R.baked.mean(), R.switches.mean());
     std::printf("  angle + last change EPM nodes %.1f +- %.1f   baked %.1f\n", R.hnodes.mean(), R.hnodes.sd(), R.hbaked.mean());
+    std::printf("  pole angle EPM churn    nodes ever born %.1f   pruned %.1f   of which had won 50+ ticks %.1f   pruned after the first minute %.1f\n", R.births.mean(), R.prunes.mean(), R.prunes_earned.mean(), R.prunes_late.mean());
     std::printf("  belief filter over the pole EPM: NIS %.3f   its heads alone %.3f   MAP agrees with the winner %.3f\n", R.bf_nis.mean(), R.bf_head_nis.mean(), R.bf_agree.mean());
     std::printf("\nPREDICTION of the angle, RMS degrees                 1 tick      5 ticks     25 ticks      NIS   heads   1 tick, first minute\n");
     std::printf("  %-34s %14.4f %12.3f %12.2f\n", "true-model filter (floor)", R.ekf[0].mean(), R.ekf[1].mean(), R.ekf[2].mean());

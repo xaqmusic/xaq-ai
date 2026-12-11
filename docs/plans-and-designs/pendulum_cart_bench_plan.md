@@ -317,7 +317,9 @@ here.
 | P2 (merged with P3) | **built, instrument only** (§11.4): a real EPM, the BeliefFilter and five readers under random commands. Node + linear head: 0.15° one tick ahead against a floor of 0.08°, rate 0.086 rad/s against 0.042 (differencing 0.26). Path and history arms lose to constant-rate extrapolation. The BeliefFilter's NIS is 0.49, outside its gate | 2026-12-10 |
 | P2, long horizon | **fixed** (§11.5): one rule over the whole circle, given the last command and its own prior, predicts at the true-model floor to one second on the disturbed rig (17.4° against 17.1°). Per-node heads are worse and unstable in long rolls; the nodes do not earn a place in prediction on this channel | 2026-12-10 |
 | P2, raw angle | **run** (§11.6): given the raw angle, one rule fails (74° at half a second) and per-node rules recover it (3.4° with 17 nodes; one rule in `(sin, cos)` 1.9°). More nodes make it worse, and a few rolls blow up; the cause of that tail is not established | 2026-12-11 |
-| P4–P9 | not started | |
+| P2, the tail | **explained** (§11.7, operator's hypothesis): the EPM's health sweep was pruning earned nodes, orphaning their rules. With `health_death_spares_baked` on, raw node rules read 4.55 ± 0.55° at half a second (floor 3.9°) at 17 and at 31 nodes | 2026-12-11 |
+| P4 | **built, a signal** (§11.8): from a placed start the brain holds the pole 99.0 % of three minutes on its own learned rules, against 1–3 % for the one-tick floors and 100 % for the reference. Not yet watched in the scene | 2026-12-11 |
+| P5–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
 velocity reading is the path state (decision 2, §4.1). Rig choices made in P0 that the plan had left unsaid: the drive clips a
@@ -645,3 +647,105 @@ belongs with growth (P9), where nodes are born on purpose.
 
 **For P4.** The predictor of record stays "one rule + its own prior" in `(sin, cos)`: it is at the floor and has no tail.
 The per-node raw reader runs beside it as a measured arm.
+
+### 11.7 The tail explained: the EPM was pruning earned nodes (2026-12-11; operator's hypothesis)
+
+The operator's reading of §11.6: the node count may be right, and the damage is nodes being pruned and re-grown without
+their context. Measured (`pendulum_cart_p2` now counts births and prunes, and `--epm key=value` passes a parameter to the
+EPMs). Disturbance 0.3, n = 20 × 600 s:
+
+| EPM setting | Nodes | Ever born | Pruned | Pruned having won 50+ ticks | Raw node rules, 25 ticks | Worst roll | 50 ticks |
+|---|---|---|---|---|---|---|---|
+| default, 31 nodes | 31.7 | 53.1 | 27.2 | **8.7** | 9.75 ± 11.2° | 999° | 30.9 ± 28.6° |
+| `health_death_spares_baked=true` | 36.6 | 49.2 | 17.9 | 0.7 | **4.55 ± 0.55°** | 99° | 19.2 ± 3.5° |
+| `stale_prune_enabled=false` | 31.7 | 53.1 | 27.2 | 8.7 | 9.75° | 999° | (identical to default) |
+| default, 17 nodes | 16.8 | 21.4 | 5.0 | 1.8 | 6.03 ± 5.7° | 534° | 23.7° |
+| spares baked, 17 nodes | 18.1 | 20.9 | 3.2 | 0.1 | 4.58 ± 1.1° | 110° | 19.7° |
+
+For scale: the true-model floor is 3.9° and 17.1°; the one scaffolded rule 4.17° and 18.0°.
+
+- **Confirmed.** By default the health sweep removes about nine earned nodes per ten-minute run, most of them after the
+  first minute, and each re-grown node starts its rule from nothing. Sparing baked nodes (an existing switch, default
+  off, added 2026-09-01 for the same cascade on the picrawler and the duck) closes the gap to the scaffolded rule and
+  removes the seed spread (± 11.2° → ± 0.55°).
+- **"More nodes are worse" was this, not the fit.** With baked nodes spared, 17 and 31 nodes read the same.
+- The stale prune is not the path here; the health sweep is.
+- Still open: unbaked nodes are pruned and re-grown (17.9 per run), and their rules still start from nothing. The
+  inheritance lever of §11.6 remains the candidate for that.
+
+**Verdict.** Raw node rules with baked nodes spared: **WORKING as an instrument**, at the scaffolded rule's level, in this
+context. §11.6's "not established" is resolved for the earned-node part.
+
+**Why this matters beyond this bench.** A consumer keyed on `winner_id` loses its context whenever the node is pruned.
+Any stage in which the brain holds one regime for minutes (balance) starves the nodes of every other regime (the swing),
+which is the condition under which the health sweep kills them. The operator's proposal is that baking should be a
+global influence, like a neuromodulator, and how is undecided. One form to measure: forgetting gated by the brain's
+overall surprise, so that an absence under good prediction costs a node nothing and pruning needs evidence that the node
+is wrong, not that it is unvisited. Recorded as a proposal; nothing built.
+
+### 11.8 P4 results: balance from a placed start (2026-12-11; n = 20, 60 s of babble then 180 s acting)
+
+`pendulum_cart_p4` (`cpp_core/bench/pendulum_cart_p4.cpp`, no dependencies). Per seed: the pole hangs and the brain moves
+the cart at random for a minute, learning from the step count and the encoder only; a hand sets the pole near upright
+(named scaffold); the brain then chooses its own commands for three minutes. Nothing resets the rig.
+
+**The brain's parts.** The pole rule of §11.5 ("one rule + its own prior", `(sin, cos)` scaffold). A learned cart rule
+(next change of the step count from the last change and the command). The error of §2: `1 − cos θ`, the squared rate
+and `(x / travel)⁴`, each divided by its own running mean over the babble, then frozen. Selection: 400 candidate command
+sequences, 25 ticks long in blocks of 2, rolled through the brain's own rules; the lowest summed error wins and its first
+command is sent. The brain is given the tick length, the two sensors' resolutions, the rail's length (homing) and the
+drive's largest command. It is not given the pole's length, gravity, friction or the drive's limits. No epistemic term.
+No EPM is in this loop (§11.5: on this input one rule suffices).
+
+**Result, disturbance 0.3:**
+
+| Controller | Upright % | Within 10° % | Longest hold s | Tips per run | RMS cart m | Stop hits | RMS accel | Runs with no tip |
+|---|---|---|---|---|---|---|---|---|
+| **brain (learned rules, 25-tick horizon)** | **99.0 ± 1.1** | 99.7 | 32.4 ± 11.5 | 0.4 ± 0.9 | 0.047 | 0 | 2.12 | 15 / 20 |
+| brain, one-tick horizon | 3.0 | 5.6 | 1.5 | 43.8 | 0.150 | 0 | 9.24 | 0 / 20 |
+| reference (true model and state) | 100.0 | 100.0 | 180.0 | 0 | 0.028 | 0 | 0.86 | 20 / 20 |
+| greedy one tick (true model) | 1.0 | 1.0 | 1.8 | 1.0 | 0.244 | 159 | 9.51 | 0 / 20 |
+| cart at rest | 0.3 | 0.3 | 0.5 | 1.6 | 0 | 0 | 0 | 0 / 20 |
+
+A tip is the pole passing 45° after being upright. The brain's holds are shorter than the run because the disturbance
+pushes the rate past 1 rad/s for a tick or two (19.6 holds per run at 99.0 % upright), as it does to the reference at
+disturbance 1.0. After a tip the brain brings the pole back up by itself: over 600 s it is upright 97.6 % of the time with
+2.5 tips per run. That is stage P5's behaviour appearing unasked and is not yet measured from hanging.
+
+**Arms, one change each** (brain's row only; upright %, tips per run, runs with no tip):
+
+| Arm | Upright % | Tips | No tip |
+|---|---|---|---|
+| quiet rig | 99.8 ± 0.2 | 0 | 20 / 20 |
+| disturbance 1.0 (reference: 99.7 %, 0 tips) | 65.2 ± 16.5 | 28.4 | 0 / 20 |
+| babble 5 s / 10 s / 20 s | 89.7 / 91.2 / 96.7 | 2.4 / 2.9 / 0.8 | 12 / 11 / 14 |
+| learning frozen at the placement | 98.7 | 0.4 | 13 / 20 |
+| error terms not scaled by their spread | 1.5 | 1.0 | 0 / 20 |
+| horizon 15 ticks | 5.4 | 22.0 | 0 / 20 |
+| horizon 40 ticks | 86.2 (within 10°: 98.2) | 0 | 20 / 20 |
+| cart term `(x / travel)²` | 97.4 | 0 | 20 / 20 |
+| 96 candidates in blocks of 5 (first build) | 57.2 ± 28.3 | | 0 / 20 |
+| 200 candidates, blocks of 2 | 92.1 | 4.2 | 4 / 20 |
+
+**What it says.**
+
+- **Loud, on every seed, within the first minute of experience.** Five seconds of babble already gives 90 %.
+- **The horizon is the capability.** One tick fails with the learned rules and with the true model alike; 15 ticks
+  fails; 25 holds. The pole's own time constant is 9 ticks.
+- **The spread scaling is load-bearing.** Unscaled, the cart term is negligible beside the pole's and the cart is lost to
+  the rail. This is CLAUDE.md §5.5 measured.
+- **The search, not the model, sets the quality.** 96 coarse candidates gave 57 %; 400 fine ones 99 %. Freezing learning
+  at the placement changes nothing.
+- **Against the ceiling:** the reference moves the cart less (0.028 m against 0.047 m RMS), drives 2.5 times more gently,
+  and survives disturbance 1.0, where the brain holds 65 %.
+
+**Blind-metric check.** Upright share could be bought by pinning the cart to a stop or saturating the drive: stop hits
+are 0, RMS cart position 0.047 m of ± 0.40 m, the drive at its limit 0.0 % of ticks.
+
+**Verdict.** Balance by descent of the prior's error through learned rules: **WORKING**, a signal (n = 20 fixed seeds).
+For a finding it needs the perturbation stage (P6) and to be watched: **the brain does not yet run in the Godot scene**,
+so §3 rule 5 of CLAUDE.md is not met.
+
+**Named scaffolds and gaps.** The placed start; `(sin, cos)`; the rail's length from homing; the search is random
+shooting with fixed counts (400, blocks of 2, 25 ticks: three constants not adapted from anything); no epistemic term;
+no EPM in the loop. The raw-angle node rules (§11.7) are the arm that would put the EPM in it.
