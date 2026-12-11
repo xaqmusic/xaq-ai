@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import sys
+import threading
 from typing import Optional
 
 from PyQt6.QtCore import Qt, pyqtSignal, QObject, QSettings, QTimer
@@ -62,6 +63,7 @@ from .widgets import widget_for, wrap_with_description
 
 class PayloadBridge(QObject):
     payload = pyqtSignal(object)  # DiagPayload
+    connected = pyqtSignal(int, object, object)  # attempt number, list_modules reply or None, error or None
 
 
 class InspectorWindow(QMainWindow):
@@ -111,6 +113,9 @@ class InspectorWindow(QMainWindow):
 
         self._bridge = PayloadBridge()
         self._bridge.payload.connect(self._on_payload_main_thread)
+        self._bridge.connected.connect(self._on_connect_result)
+        self._connect_attempt = 0
+        self._connecting = False
 
         self._build_ui()
         self._wire_diag()
@@ -185,6 +190,7 @@ class InspectorWindow(QMainWindow):
         refresh_btn = QPushButton("Connect / Refresh")
         refresh_btn.setToolTip("Apply the host fields and re-list the brain's modules")
         refresh_btn.clicked.connect(self._refresh_modules)
+        self._refresh_btn = refresh_btn
         # The brain builder (or the Godot panel) can add and remove modules
         # while this window is open: poll the host's graph version and
         # re-list on change, keeping the current subscription when its
@@ -273,11 +279,38 @@ class InspectorWindow(QMainWindow):
         # re-establishes it silently instead of reporting a live edit that never
         # happened — and overwriting the endpoint the operator just asked to see.
         self._graph_version = None
-        try:
-            self.control.reconnect()
-            resp = self.control.call("list_modules")
-        except Exception as e:
-            self._set_status(f"control error at {c_host}:{c_port} — {e}")
+        # Dial on a worker thread.  A host that is down (the robot switched off, the last
+        # endpoint remembered from another day) takes seconds to fail, and the window must
+        # stay usable meanwhile: the fields remain editable and the status line reports it.
+        if self._connecting:
+            return
+        self._connecting = True
+        self._connect_attempt += 1
+        attempt = self._connect_attempt
+        self._refresh_btn.setEnabled(False)
+        self._set_status(f"connecting to {c_host}:{c_port} …")
+        self._endpoints = (c_host, c_port, d_host, d_port)
+
+        def dial() -> None:
+            try:
+                self.control.reconnect()
+                resp = self.control.call("list_modules")
+                self._bridge.connected.emit(attempt, resp, None)
+            except Exception as e:
+                self._bridge.connected.emit(attempt, None, e)
+
+        threading.Thread(target=dial, name="InspectorConnect", daemon=True).start()
+
+    def _on_connect_result(self, attempt: int, resp, error) -> None:
+        if attempt != self._connect_attempt:
+            return
+        self._connecting = False
+        self._refresh_btn.setEnabled(True)
+        c_host, c_port, d_host, d_port = self._endpoints
+        if error is not None:
+            self.control.close()
+            self._set_status(f"not connected — {c_host}:{c_port} did not answer ({error}). "
+                             "Edit the fields and press Connect.")
             return
         if resp.get("status") != "ok":
             self._set_status(f"list_modules: {resp}")
@@ -313,9 +346,12 @@ class InspectorWindow(QMainWindow):
         """Re-list the modules when the host's graph version moved (a live
         edit from the brain builder).  Hosts without the verb answer with
         an error and are left alone."""
+        if not self.control.connected:
+            return
         try:
             resp = self.control.call("graph_version")
-        except Exception:
+        except Exception as e:
+            self._set_status(f"connection lost ({e}) — press Connect to retry")
             return
         if resp.get("status") != "ok":
             return

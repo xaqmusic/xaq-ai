@@ -21,8 +21,9 @@ import zmq
 class ControlClient:
     """Persistent connection to OgmaBrain's ControlServer.
 
-    Each call() blocks until a reply arrives.  Callers should run this
-    on a worker thread when used from a GUI.
+    Each call() blocks until a reply arrives, and fails at once when there is no
+    connection: it never dials.  connect() / reconnect() dial and can block for
+    seconds, so a GUI runs them on a worker thread.
     """
 
     def __init__(self, host: str = "127.0.0.1", port: int = 7400, timeout: float = 5.0):
@@ -31,6 +32,7 @@ class ControlClient:
         self._sock: Optional[socket.socket] = None
         self._lock = threading.Lock()
         self._timeout = timeout
+        self._connect_timeout = min(timeout, 3.0)
         self._buf = b""
 
     # -- lifecycle --
@@ -39,12 +41,22 @@ class ControlClient:
         with self._lock:
             if self._sock is not None:
                 return
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(self._timeout)
-            s.connect((self.host, self.port))
-            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+            host, port = self.host, self.port
+        # Dial OUTSIDE the lock: resolving a name and connecting can each take seconds on a
+        # host that is down, and close() / set_endpoint() must not wait behind them.
+        s = socket.create_connection((host, port), timeout=self._connect_timeout)
+        s.settimeout(self._timeout)
+        s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+        with self._lock:
+            if self._sock is not None or (host, port) != (self.host, self.port):
+                s.close()                       # superseded while dialling
+                return
             self._sock = s
             self._buf = b""
+
+    @property
+    def connected(self) -> bool:
+        return self._sock is not None
 
     def close(self) -> None:
         with self._lock:
@@ -85,11 +97,13 @@ class ControlClient:
     # -- rpc --
 
     def call(self, verb: str, **kwargs) -> dict:
-        if self._sock is None:
-            self.connect()
+        # call() never dials.  The inspector calls it from the UI thread (a poll every second),
+        # and dialling a host that is down blocks for seconds each time; connecting is an
+        # explicit step, done by connect() / reconnect() on a worker thread.
         msg = json.dumps({"verb": verb, **kwargs}) + "\n"
         with self._lock:
-            assert self._sock is not None
+            if self._sock is None:
+                raise ConnectionError("not connected")
             try:
                 self._sock.sendall(msg.encode())
                 while b"\n" not in self._buf:
