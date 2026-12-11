@@ -174,6 +174,7 @@ const _ENV_LABEL := {
 # reach the scene as OGMA_PCART_* environment keys, the same keys a headless run uses.
 const _PCART_MODES: Array = [
 	{"id": "brain",             "label": "THE BRAIN (stage P4) — learns from random motion, then balances on its own rules; choose 'Placed' to have the pole set upright when it starts to act"},
+	{"id": "brain_swingup",     "label": "THE BRAIN, swing-up (stage P5) — the same brain looking 0.64 s ahead and asking for stillness only where the pole is up; choose 'Hanging' and it starts from rest after its random motion"},
 	{"id": "reference_encoder", "label": "Reference, encoder only — swing-up + regulator fed by the estimator (ceiling with the brain's sensor)"},
 	{"id": "reference",         "label": "Reference, true state — swing-up + regulator (ceiling)"},
 	{"id": "greedy",            "label": "One-tick greedy on the true model (floor; shows why a horizon is needed)"},

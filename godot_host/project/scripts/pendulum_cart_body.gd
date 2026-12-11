@@ -11,7 +11,7 @@ extends Node3D
 ##        6 the brain (babbles first if it has not yet)   7 the brain's random motion, learning
 ##        H hang the pole   P place it near upright   T tap the pole   R restart the metrics
 ##
-## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|babble   (default reference_encoder)
+## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|brain_swingup|babble   (default reference_encoder)
 ##        OGMA_PCART_BABBLE      seconds the brain moves at random before it acts  (default 60)
 ##        OGMA_PCART_PLACED      1 = start with the pole placed near upright       (default 0: hanging, 1 s jostle)
 ##                               with the brain: the pole is placed when its random motion ends
@@ -31,6 +31,7 @@ const LABELS: Dictionary = {
 	"reference_encoder": "reference: swing-up + regulator, encoder only (ceiling with the brain's sensor)",
 	"brain": "THE BRAIN: its own learned rules, looking half a second ahead",
 	"babble": "the brain's random motion (learning)",
+	"brain_swingup": "THE BRAIN, swing-up setting: looking 0.64 s ahead, stillness asked only where the pole is up",
 }
 
 var rig: PendulumCartNode

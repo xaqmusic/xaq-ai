@@ -45,6 +45,9 @@ struct PendulumCartRls {
 struct PendulumCartBrainOptions {
     int horizon = 25, block = 2, candidates = 400;
     bool scale_spread = true, cart_quartic = true, freeze = false;
+    // P5: the "still" term of the prior counts only as far as the pole is up: rate^2 * (1 + cos)/2.  The prior is one
+    // state, up AND still; ungated, stillness is asked for everywhere and holds the pole where it hangs (§11.10).
+    bool rate_up_only = false;
 };
 
 // The brain.  It is given: the tick length, the encoder's and the stepper's resolution, the rail's length (from the homing
@@ -87,7 +90,7 @@ public:
 
     // running means of the error's terms, taken while babbling
     void take_spread() {
-        m_[0] += 1.0 - std::cos(theta_); m_[1] += (change_ / dt_) * (change_ / dt_); m_[2] += cart_term(x_); ++mn_;
+        m_[0] += 1.0 - std::cos(theta_); m_[1] += rate_term(theta_, change_ / dt_); m_[2] += cart_term(x_); ++mn_;
     }
     bool has_spread() const { return mn_ > 0; }
     int64_t learned() const { return static_cast<int64_t>(pole_.n); }
@@ -133,7 +136,7 @@ public:
     double last_prediction() const { return last_pred_; }      // of the change just measured, radians
     double last_error() const { return last_err_; }
     double innovation_sd() const { return std::sqrt(std::max(0.0, innov_var_)); }
-    double term(int i) const { return i == 0 ? 1.0 - std::cos(theta_) : i == 1 ? rate() * rate() : cart_term(x_); }
+    double term(int i) const { return i == 0 ? 1.0 - std::cos(theta_) : i == 1 ? rate_term(theta_, rate()) : cart_term(x_); }
     double candidate_mean() const { return cand_mean_; }
     double candidate_max() const { return cand_max_; }
     std::vector<double> const& plan_commands() const { return best_; }
@@ -147,6 +150,7 @@ public:
 
 private:
     double clamp(double u) const { return std::max(-umax_, std::min(umax_, u)); }
+    double rate_term(double th, double rate) const { return o_.rate_up_only ? rate * rate * 0.5 * (1.0 + std::cos(th)) : rate * rate; }
     double cart_term(double x) const { const double r = x / travel_; return o_.cart_quartic ? r * r * r * r : r * r; }
     static void pole_features(double* f, double theta, double change, double u, double up, double prior) {
         const double s = std::sin(theta), c = std::cos(theta);
@@ -166,7 +170,7 @@ private:
             const double nch = pole_.predict(f);
             th += nch; ch = nch; pr = nch; x += ndx; dx = ndx; up = acc;
             const double rate = ch / dt_;
-            cost += (1.0 - std::cos(th)) / s0 + rate * rate / s1 + cart_term(x) / s2;
+            cost += (1.0 - std::cos(th)) / s0 + rate_term(th, rate) / s1 + cart_term(x) / s2;
             if (out_theta) out_theta->push_back(th);
             if (out_x) out_x->push_back(x);
         }
@@ -217,7 +221,9 @@ public:
     }
     // Babble for `babble_ticks` (after the session's one-second jostle), then place the pole if asked, restart the metrics
     // and hand the cart to `after` (`c` when that is an instrument).
-    void begin(int babble_ticks, bool place_after, PendulumCartDriver after, PendulumCartController c = PendulumCartController::Rest) {
+    void begin(int babble_ticks, bool place_after, PendulumCartDriver after, PendulumCartController c = PendulumCartController::Rest,
+               bool hang_after = false) {
+        hang_after_ = hang_after;
         drive(PendulumCartDriver::Babble);
         babble_left_ = babble_ticks + std::max<int64_t>(0, hz_ - ses_.ticks()); place_after_ = place_after; after_ = after; after_c_ = c;
     }
@@ -242,7 +248,7 @@ public:
         if (driver_ == PendulumCartDriver::Babble) {
             if (ses_.ticks() > hz_ + 1) B().take_spread();
             if (babble_left_ > 0 && --babble_left_ == 0) {
-                if (place_after_) place();
+                if (place_after_) place(); else if (hang_after_) hang();     // a hand stills the pole where it hangs
                 ses_.reset_metrics();
                 drive(after_, after_c_);
             }
@@ -267,7 +273,7 @@ private:
     PendulumCartBrainOptions opt_; uint64_t seed_ = 0; int hz_ = 50;
     PendulumCartDriver driver_ = PendulumCartDriver::Instrument, after_ = PendulumCartDriver::Brain;
     PendulumCartController after_c_ = PendulumCartController::Rest;
-    int64_t babble_left_ = 0; bool place_after_ = false;
+    int64_t babble_left_ = 0; bool place_after_ = false, hang_after_ = false;
 };
 
 }  // namespace ogma::body

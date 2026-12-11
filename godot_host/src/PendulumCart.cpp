@@ -38,7 +38,11 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     p.disturbance = disturbance > 0.0 ? disturbance : 0.0;
     if (hz > 0) { p.tick_dt = 1.0 / hz; p.substeps = hz >= 1000 ? 1 : 1000 / hz; }
     const std::string c = controller.utf8().get_data();
-    if (c == "brain" || c == "babble") { b_.configure(p, static_cast<uint64_t>(seed)); start(controller, placed); }
+    // "brain_swingup": the stage P5 setting (plan §11.10): stillness asked only as far as the pole is up, a 32-tick
+    // horizon, and, with no placed start, a hand stills the pole where it hangs when the babble ends.
+    swingup_ = c == "brain_swingup";
+    PendulumCartBrainOptions o; if (swingup_) { o.rate_up_only = true; o.horizon = 32; }
+    if (c == "brain" || c == "babble" || swingup_) { b_.configure(p, static_cast<uint64_t>(seed), o); start(controller, placed); }
     else b_.configure_instrument(p, controller_from_name(c), placed, static_cast<uint64_t>(seed));
 }
 // Hand the cart to the brain.  It babbles first if it has never taken the spread of its error's terms.
@@ -47,12 +51,12 @@ void PendulumCartNode::start(const String& controller, bool placed) {
     if (c == "babble") { b_.drive(PendulumCartDriver::Babble); return; }
     if (b_.brain().has_spread()) { b_.drive(PendulumCartDriver::Brain); return; }
     const double dt = b_.session().params().tick_dt;
-    b_.begin(static_cast<int>(std::lround(babble_s_ / dt)), placed, PendulumCartDriver::Brain);
+    b_.begin(static_cast<int>(std::lround(babble_s_ / dt)), placed, PendulumCartDriver::Brain, PendulumCartController::Rest, swingup_ && !placed);
 }
 double PendulumCartNode::tick(double) { return b_.tick(); }
 void   PendulumCartNode::set_controller(const String& controller) {
     const std::string c = controller.utf8().get_data();
-    if (c == "brain" || c == "babble") start(controller, false);
+    if (c == "brain" || c == "babble" || c == "brain_swingup") start(controller, false);
     else b_.drive(PendulumCartDriver::Instrument, controller_from_name(c));
 }
 void   PendulumCartNode::place() { b_.place(); }
