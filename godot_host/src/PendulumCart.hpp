@@ -89,6 +89,7 @@ private:
     void start(const String& controller, bool placed);
 
     ogma::body::PendulumCartBrainSession b_;
+    bool swingup_ = false;
     double babble_s_ = 60.0;
 };
 

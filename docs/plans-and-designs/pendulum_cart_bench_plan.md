@@ -319,7 +319,8 @@ here.
 | P2, raw angle | **run** (§11.6): given the raw angle, one rule fails (74° at half a second) and per-node rules recover it (3.4° with 17 nodes; one rule in `(sin, cos)` 1.9°). More nodes make it worse, and a few rolls blow up; the cause of that tail is not established | 2026-12-11 |
 | P2, the tail | **explained** (§11.7, operator's hypothesis): the EPM's health sweep was pruning earned nodes, orphaning their rules. With `health_death_spares_baked` on, raw node rules read 4.55 ± 0.55° at half a second (floor 3.9°) at 17 and at 31 nodes | 2026-12-11 |
 | P4 | **built, a signal** (§11.8): from a placed start the brain holds the pole 99.0 % of three minutes on its own learned rules, against 1–3 % for the one-tick floors and 100 % for the reference. In the Godot scene and the launcher from 2026-12-11 (key 6; bench and scene traces match) | 2026-12-11 |
-| P5–P9 | not started | |
+| P5 | **swing-up from hanging at rest: WORKING** (signal, n = 20). Two changes to the P4 brain, both needed: stillness asked only as far as the pole is up, and a 32-tick horizon. First hold 3.3 ± 3.8 s (median 2.3 s; reference 2.3 ± 0.5 s), every seed | §11.10 |
+| P6–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
 velocity reading is the path state (decision 2, §4.1). Rig choices made in P0 that the plan had left unsaid: the drive clips a
@@ -779,3 +780,79 @@ rig tick, so `tools/run_inspector.sh` shows them live. Start the scene, then the
   the heads per node. The host writes a module's diagnostics to the body log, so it is for watching, not for batteries.
   The new view serves any BeliefFilter; without `diag_detail` it shows the scalars and says so.
 - Not done: the readers of P2 (per-node rules) are still bench structs and are not in the graph.
+
+### 11.10 P5 results: swing-up from hanging (2026-12-11; n = 20, 60 s of babble, then 180 s acting, disturbance 0.3)
+
+Same bench (`pendulum_cart_p4 --start hanging`). After the babble a hand stills the pole where it hangs (named scaffold:
+without it the pole is still swinging from the babble, and that start is the easier `--start swinging`). The brain then
+chooses its own commands. Nothing resets the rig.
+
+**Baseline: the P4 brain unchanged.** It swings the pole up and holds it on 17 of 20 seeds; 14 of them within 12 s. Three
+seeds never leave hanging and three take over a minute.
+
+**Diagnosis (read on the stuck seeds before changing anything).**
+
+1. *The models are not the cause.* All 20 seeds learn the same pole rule to two digits.
+2. *The three stuck seeds are the three with the quietest babble* (rate spread 37 to 46 (rad/s)²; the others 54 to 183).
+   The prior's error asks for stillness everywhere. With a small rate spread that term is expensive, and at hanging no
+   sequence within the horizon lowers the summed error: every pump costs more in rate than it gains in angle. The summed
+   error sits at exactly 25 · 2 / spread and the brain sends almost nothing.
+3. *A longer horizon alone does not free them*: the same three seeds sit at 40 and at 60 ticks.
+
+**Lever 1: stillness asked only as far as the pole is up** (`rate_up_only`, default off, default trace unchanged). The
+rate term becomes `rate² · (1 + cos θ) / 2`, with its spread taken the same way. The prior is one state, up and still;
+ungated it also asked for stillness where the pole hangs, which is rule 4 of the rewrite rule (gate the bias by the state
+it exploits) violated by the prior itself.
+
+**Lever 2: the horizon.** With lever 1 the stuck seeds pump hard but two still never catch: the pole arrives near upright
+and slow 11 times in three minutes with the cart moving too fast to stay on the rail's term. Half a second is less than
+the time from the bottom to the top, so the arrival is not planned. 32 ticks (0.64 s) is enough.
+
+| Brain, from hanging at rest | Never held | First hold s (holders) | Median | Upright % | Within 10° % | Tips | Runs with no tip |
+|---|---|---|---|---|---|---|---|
+| P4 setting (25 ticks, stillness everywhere) | 3 / 20 | 22.3 ± 38.0 | 8.1 | 73.8 ± 37.1 | 74.4 | 0.6 | 11 / 20 |
+| lever 1 only (25 ticks) | 2 / 20 | 9.9 ± 21.9 | 4.1 | 84.1 ± 30.9 | 84.7 | 1.6 | 9 / 20 |
+| lever 2 only (32 ticks) | 1 / 20 | 5.2 ± 4.0 | 3.9 | 88.3 ± 20.9 | 92.6 | 0 | 20 / 20 |
+| **both (32 ticks, stillness where up)** | **0 / 20** | **3.3 ± 3.8** | **2.3** | **94.4 ± 1.8** | 98.1 | 0.1 | 19 / 20 |
+| both, 28 ticks | 0 / 20 | 3.9 ± 5.6 | 2.5 | 96.6 ± 3.0 | 98.0 | 0 | 20 / 20 |
+| both, 40 ticks | 0 / 20 | 5.1 ± 6.1 | 3.8 | 85.3 ± 3.1 | 95.7 | 0 | 20 / 20 |
+| both, 32 ticks, 600 candidates | 0 / 20 | 3.1 ± 2.1 | 2.6 | 96.3 ± 1.3 | 98.4 | 0 | 20 / 20 |
+| reference (true model, true state) | 0 / 20 | 2.3 ± 0.5 | | 98.7 ± 0.3 | 98.8 | 0.1 | 18 / 20 |
+| brain, one-tick horizon (with lever 1) | 17 / 20 | | | 1.3 | 3.1 | 25.9 | |
+| greedy one tick (true model) | 20 / 20 | | | 0 | 0 | | |
+
+Upright share includes the seconds spent swinging up. One seed (17) is the slow one in every row: 19.2 s at the chosen
+setting, 11.8 s with 600 candidates.
+
+**Arms of the chosen setting** (both levers, 32 ticks):
+
+| Arm | Result |
+|---|---|
+| quiet rig | first hold 2.6 ± 0.5 s on every seed (reference 3.2 s); upright 96.5 % |
+| disturbance 1.0 | holds on every seed, first hold 13.9 ± 10.1 s; within 10° 93.1 %, 1.2 tips per run (the P4 brain placed: 65 % upright, 28 tips; reference 98.8 %) |
+| placed start (the P4 test) | within 10° 99.9 %, 0 tips, 20 / 20 with no tip; upright 96.2 % (P4 setting: 99.0 %, 0.4 tips, 15 / 20) |
+| cart term `(x / travel)²`, 25 ticks | 2 / 20 never held, first hold 14.4 s: the quartic term matters here, unlike at P4 |
+| 50 ticks in blocks of 5 | every seed holds; 71.9 % upright, 2.5 tips: too coarse to balance |
+
+**What it says.**
+
+- **Swing-up was mostly already there.** The P4 brain was never told to swing up and does it on most seeds, because
+  `1 − cos θ` falls as the pole rises. What stopped the rest was the prior asking for stillness in the wrong place.
+- **The same setting balances with fewer tips** (0 against 0.4 placed; 1.2 against 28 at disturbance 1.0) but is busier
+  while holding: RMS command 2.7 against 2.1 m/s², and the rate passes 1 rad/s more often, which is why upright share
+  reads 96 % while within-10° reads 99.9 %. That is the cost of the longer horizon with the same 400 candidates.
+- **The plan's gate is met**: the one-tick floors fail where the horizon succeeds.
+
+**Not measured.** Catches per fall: at 0.1 tips per run there are two events in 20 runs, which is not a rate. It needs
+the perturbation stage, where falls are made.
+
+**Open.** The horizon, the candidate count and the block are still constants chosen by measurement (CLAUDE.md §5.5).
+The gate's form, `(1 + cos θ) / 2`, is a choice; a learned version would be the rate's spread taken per region of the
+angle, which is what an EPM over the reading provides.
+
+**Verdict.** Swing-up from hanging at rest by descent of the prior's error: **WORKING**, a signal (n = 20 fixed seeds).
+The P4 default is unchanged (trace hash `5cbba30da33ac3ab`).
+
+**Watching it.** Launcher → "Pendulum cart" → mode "THE BRAIN, swing-up (stage P5)", start "Hanging". Headless:
+`OGMA_PCART_CONTROLLER=brain_swingup OGMA_PCART_PLACED=0`. Scene and bench agree (seed 0: hash `f33d9cef736e4720`, first
+hold 3.3 s).
