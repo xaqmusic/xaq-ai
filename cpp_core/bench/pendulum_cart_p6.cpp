@@ -38,14 +38,14 @@ namespace {
 
 struct Cfg {
     std::string perturb = "tap"; int seeds = 20, events = 20, horizon = 32, candidates = 400, jobs = 0;
-    double gap = 8, settle = 20, disturbance = 0.3, babble = 60, after = 120, length0 = 0.30, length1 = 0, relearn = 0;
+    double gap = 8, settle = 20, disturbance = 0.3, babble = 60, after = 120, length0 = 0.30, length1 = 0, relearn = 0, reach_level = 0, efold = 0;
 };
 
 struct Event { bool broke = false, fell = false, recovered = false; double recovery = 0, surprise = 0; };
 
 struct RunOut {
     std::vector<Event> ev; int not_ready = 0, stops = 0; double upright = 0, band = 0, first_hold = -1;
-    double lost_m = 0, enc_off_deg = 0;                                   // what the brain's readings are wrong by at the end
+    double lost_m = 0, enc_off_deg = 0, h_mean = 0, h_end = 0;                                   // what the brain's readings are wrong by at the end
     // weight only: upright share and mean |prediction error| (encoder counts) before, just after and late
     double w_up[3] = {0, 0, 0}, w_err[3] = {0, 0, 0}; bool w_fell = false; double w_recovery = -1;
 };
@@ -55,7 +55,7 @@ const char* arm_name(Arm a) { return a == Arm::Brain ? "brain" : a == Arm::Told 
 
 RunOut run(Cfg const& c, Arm arm, double size, int seed) {
     PendulumCartParams p; p.disturbance = c.disturbance; p.pole_length = c.length0;
-    PendulumCartBrainOptions o; o.horizon = c.horizon; o.candidates = c.candidates; o.rate_up_only = true; o.relearn = c.relearn;
+    PendulumCartBrainOptions o; o.horizon = c.horizon; o.candidates = c.candidates; o.rate_up_only = true; o.relearn = c.relearn; o.reach_level = c.reach_level; o.efold_mult = c.efold;
     o.missing = arm == Arm::Coast ? 2 : arm == Arm::Told ? 1 : 0; o.freeze = false;
     const int hz = static_cast<int>(std::lround(1.0 / p.tick_dt)), TB = static_cast<int>(c.babble * hz);
     const bool mine = arm != Arm::Reference, weight = c.perturb == "weight";
@@ -99,6 +99,7 @@ RunOut run(Cfg const& c, Arm arm, double size, int seed) {
             }
         }
         bs.tick();
+        out.h_mean += static_cast<double>(bs.brain().horizon_now()) / T;
         auto const& s = bs.session().rig().truth();
         const double a = std::abs(wrap_pi(s.theta));
         const bool band = a < m.mp.band, up = band && std::abs(s.omega) < m.mp.rate;
@@ -121,7 +122,7 @@ RunOut run(Cfg const& c, Arm arm, double size, int seed) {
     }
     auto const& m = bs.session().metrics();
     out.upright = 100.0 * m.upright_share(); out.band = 100.0 * m.band_share(); out.first_hold = m.first_hold_tick >= 0 ? m.first_hold_tick * p.tick_dt : -1;
-    out.stops = static_cast<int>(bs.session().rig().stop_hits()) - stops0;
+    out.stops = static_cast<int>(bs.session().rig().stop_hits()) - stops0; out.h_end = bs.brain().horizon_now();
     out.lost_m = bs.session().rig().lost_steps(); out.enc_off_deg = bs.encoder_offset() * per_count * 180.0 / M_PI;
     if (weight) {
         for (int w = 0; w < 3; ++w) { out.w_up[w] = wn[w] ? 100.0 * wsum_up[w] / wn[w] : 0; out.w_err[w] = wn[w] ? wsum_err[w] / wn[w] : 0; }
@@ -156,6 +157,8 @@ int main(int argc, char** argv) {
         else if (a == "--after") c.after = std::atof(val());
         else if (a == "--jobs") c.jobs = std::atoi(val());
         else if (a == "--length0") c.length0 = std::atof(val());
+        else if (a == "--efold") c.efold = std::atof(val());
+        else if (a == "--reach-level") c.reach_level = std::atof(val());
         else if (a == "--relearn") c.relearn = std::atof(val());
         else if (a == "--length1") c.length1 = std::atof(val());
     }
@@ -186,6 +189,7 @@ int main(int argc, char** argv) {
             double up[3] = {0, 0, 0}, er[3] = {0, 0, 0}; int fell = 0, nohold = 0; double stops = 0; std::vector<double> rec;
             for (auto const& o : res[a][s]) { for (int w = 0; w < 3; ++w) { up[w] += o.w_up[w] / c.seeds; er[w] += o.w_err[w] / c.seeds; } fell += o.w_fell; if (o.w_recovery < 0) ++nohold; else rec.push_back(o.w_recovery); stops += static_cast<double>(o.stops) / c.seeds; }
             std::printf("  %-34s %7.2f | %8.1f %8.1f %8.1f | %10.2f %10.2f %10.2f | %3d/%d %10.1f %5d/%d %6.1f\n", arm_name(arms[a]), sizes[s], up[0], up[1], up[2], er[0], er[1], er[2], fell, c.seeds, pct(rec, 0.5), nohold, c.seeds, stops);
+            if (c.reach_level > 0 || c.efold > 0) { double hm = 0, he = 0; for (auto const& o : res[a][s]) { hm += o.h_mean / c.seeds; he += o.h_end / c.seeds; } std::printf("      look-ahead, learned (reach level %.0f deg, e-fold x %.1f): mean %.1f ticks, at the end %.1f\n", c.reach_level, c.efold, hm, he); }
         }
         std::printf("  back in: median time from the change until the pole was back within 10 degrees to stay for 1 s (0 = it never left).  no hold: runs where it never was.\n");
         return 0;
@@ -200,6 +204,7 @@ int main(int argc, char** argv) {
         }
         std::printf("  %-34s %7.3f %7d %9d %8.1f %8.1f %8.1f | %8.2f %8.2f %8.2f %9d | %9.2f %8.1f %7.1f %9.2f\n", arm_name(arms[a]), sizes[s], n, nr, pct(sur, 0.5),
                     n ? 100.0 * broke / n : 0, n ? 100.0 * fell / n : 0, pct(rec, 0.5), mean(rec), pct(rec, 0.9), never, pct(catches, 0.5), up, stops, off);
+        if (c.reach_level > 0 || c.efold > 0) { double hm = 0, he = 0; for (auto const& o : res[a][s]) { hm += o.h_mean / c.seeds; he += o.h_end / c.seeds; } std::printf("      look-ahead, learned (reach level %.0f deg, e-fold x %.1f): mean %.1f ticks, at the end %.1f\n", c.reach_level, c.efold, hm, he); }
     }
     std::printf("  surprise: median over events of the largest one-tick prediction error in the 0.5 s after, over its mean level in the 2 s before.\n");
     std::printf("  left: left the 10 degree band.  fell: passed 45 degrees.  rec: seconds from the event until the pole was back within 10 degrees to stay for 1 s (0 = it never left).  catch med: the same over events where the pole fell.\n");

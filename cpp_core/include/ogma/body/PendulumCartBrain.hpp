@@ -69,6 +69,14 @@ struct PendulumCartBrainOptions {
     // where the pole was `reach` ticks ago, along what the cart then in fact did, and its angle is compared with the
     // angle then read.  Nothing reads the result but reach_rms().
     int reach = 0;
+    // The look-ahead from the rule's reach (§11.14).  0 = off: the look-ahead is `horizon`.  Above 0 (degrees): the reach
+    // probe runs over `reach_max` ticks, keeps a running mean square of the rule's rolled-forward error at each distance
+    // (over the last `reach_memory` windows), and the look-ahead is the first distance at which that error reaches
+    // `reach_level` degrees.  `horizon` is where it starts, until the probe has 100 windows.
+    double reach_level = 0; int reach_max = 64, reach_min = 8, reach_memory = 1000;
+    // The comparison arm of §11.14: the look-ahead is `efold_mult` times the ticks a small lean takes to grow e-fold by
+    // the rule's own weights, read once a second.  0 = off.
+    double efold_mult = 0;
 };
 
 // The brain.  It is given: the tick length, the encoder's and the stepper's resolution, the rail's length (from the homing
@@ -80,7 +88,10 @@ public:
         : o_(o), dt_(p.tick_dt), per_(2.0 * M_PI / p.encoder_counts), step_(p.step_length), travel_(p.travel), umax_(p.accel_max),
           pole_(11), cart_(3), rng_(1300 + seed) {
         pole_.w[1] = 1.0; cart_.w[1] = 1.0;
-        nb_ = std::max(1, (o_.horizon + o_.block - 1) / o_.block);
+        h_ = o_.horizon;
+        if (o_.reach_level > 0) o_.reach = std::max(o_.reach_max, o_.horizon);
+        const int span = o_.reach_level > 0 ? o_.reach : o_.efold_mult > 0 ? std::max(o_.reach_max, o_.horizon) : o_.horizon;
+        nb_ = std::max(1, (span + o_.block - 1) / o_.block);
         best_.assign(nb_, 0.0);
     }
 
@@ -149,6 +160,10 @@ public:
 
     // Choose the command for the tick ahead.
     double choose() {
+        if (o_.efold_mult > 0 && pole_.n >= 500 && ++efold_wait_ >= 50) {
+            efold_wait_ = 0; const double e = lean_efold_ticks();
+            if (e > 0) h_ = std::max(o_.reach_min, std::min(std::max(o_.reach_max, o_.horizon), static_cast<int>(std::lround(o_.efold_mult * e))));
+        }
         const int K = std::max(4, o_.candidates);
         double c_sum = 0.0, c_max = 0.0;
         double best_cost = 1e300; std::vector<double> best_seq = best_, seq(nb_);
@@ -186,10 +201,12 @@ public:
     double relearn_total() const { return forgot_; }   // summed (1 - keep): how much forgetting the run has done
     // The reach probe's result: rms error of the angle `k` ticks ahead, radians, over windows that began with the pole
     // within 10 degrees of upright (near = true) or anywhere else.
+    int    horizon_now() const { return h_; }           // the look-ahead in use, ticks
+    double reach_recent_rms(int k) const { return (k >= 1 && k < static_cast<int>(reach_ms_.size())) ? std::sqrt(reach_ms_[k]) : 0.0; }
     double reach_rms(bool near, int k) const { const int b = near ? 0 : 1; return (k >= 1 && k <= o_.reach && reach_n_[b] > 0) ? std::sqrt(reach_sq_[b][k] / reach_n_[b]) : 0.0; }
     int64_t reach_windows(bool near) const { return reach_n_[near ? 0 : 1]; }
     void reach_break() { snaps_.clear(); }             // something outside the rule's world happened (a knock)
-    void reach_restart() { for (auto& v : reach_sq_) std::fill(v.begin(), v.end(), 0.0); reach_n_[0] = reach_n_[1] = 0; snaps_.clear(); }
+    void reach_restart() { for (auto& v : reach_sq_) std::fill(v.begin(), v.end(), 0.0); reach_n_[0] = reach_n_[1] = 0; if (o_.reach_level <= 0) snaps_.clear(); }
     // Ticks for a small lean to grow e-fold with the cart at rest, by the rule's own weights (0 = it does not grow).
     double lean_efold_ticks() const {
         double th = 0.01, ch = 0, pr = 0;
@@ -224,7 +241,7 @@ private:
     }
     void reach_probe() {
         const int H = o_.reach;
-        if (reach_sq_[0].empty()) { reach_sq_[0].assign(H + 1, 0.0); reach_sq_[1].assign(H + 1, 0.0); }
+        if (reach_sq_[0].empty()) { reach_sq_[0].assign(H + 1, 0.0); reach_sq_[1].assign(H + 1, 0.0); reach_ms_.assign(H + 1, 0.0); }
         snaps_.push_back({theta_, change_, prior_, acc_});
         if (static_cast<int>(snaps_.size()) <= H) return;
         Snap const& a = snaps_.front();
@@ -235,8 +252,14 @@ private:
             double f[PendulumCartRls::MAXD]; pole_features(f, th, ch, acc, up, pr);
             const double nch = pole_.predict(f); th += nch; ch = nch; pr = nch; up = acc;
             const double e = th - snaps_[k].th; reach_sq_[b][k] += e * e;
+            if (o_.reach_level > 0) reach_ms_[k] += (e * e - reach_ms_[k]) / std::min<double>(reach_seen_ + 1.0, o_.reach_memory);
         }
-        ++reach_n_[b]; snaps_.pop_front();
+        ++reach_n_[b]; ++reach_seen_; snaps_.pop_front();
+        if (o_.reach_level > 0 && reach_seen_ >= 100) {
+            const double lv = o_.reach_level * M_PI / 180.0; int k = 1;
+            while (k < H && reach_ms_[k] < lv * lv) ++k;
+            h_ = std::max(o_.reach_min, k);
+        }
     }
     // Summed error of one command sequence, rolled through the brain's own rules.
     double roll(std::vector<double> const& seq, std::vector<double>* out_theta = nullptr, std::vector<double>* out_x = nullptr) const {
@@ -244,7 +267,7 @@ private:
         if (out_x) out_x->clear();
         double th = theta_, ch = change_, pr = prior_, x = x_, dx = dx_, up = acc_, cost = 0.0;
         const double s0 = spread(0), s1 = spread(1), s2 = spread(2);
-        for (int k = 0; k < o_.horizon; ++k) {
+        for (int k = 0; k < h_; ++k) {
             const double u = seq[std::min(nb_ - 1, k / o_.block)];
             double g[3] = {1.0, dx, u}; const double ndx = cart_.n > 0 ? cart_.predict(g) : dx + u * dt_ * dt_;
             const double acc = (ndx - dx) / (dt_ * dt_);
@@ -269,7 +292,7 @@ private:
     std::vector<double> plan_theta_, plan_x_;
     int64_t coasted_ = 0; int resync_ = 0;
     struct Snap { double th, ch, pr, acc; };
-    std::deque<Snap> snaps_; std::vector<double> reach_sq_[2]; int64_t reach_n_[2] = {0, 0};
+    std::deque<Snap> snaps_; std::vector<double> reach_sq_[2], reach_ms_; int64_t reach_n_[2] = {0, 0}, reach_seen_ = 0; int h_ = 25, efold_wait_ = 0;
 };
 
 // A brain that lives somewhere else (inside a bus module, so the inspector can show it) and is stepped by a run here.

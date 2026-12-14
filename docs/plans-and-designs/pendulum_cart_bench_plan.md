@@ -1098,3 +1098,53 @@ fitted on these five poles. The data do not separate them. The brain at its work
 error of about 17 degrees at the end of its look-ahead; re-planning every tick is what makes that usable.
 
 **Verdict.** No lever yet. IN_FLIGHT: which constant, and where it comes from, is open. 0.60 m needs its own diagnosis.
+
+### 11.14 The look-ahead from the rule's reach (2026-12-14; n = 20 seeds; operator's choice of §11.13's two)
+
+**The lever.** `PendulumCartBrainOptions::reach_level` (degrees; 0 = off, both seed-0 hashes unchanged). The reach probe of
+§11.13 runs on every tick over 64 ticks and keeps a running mean square of the rule's rolled-forward error at each distance
+(last 1000 windows, 20 s). The look-ahead is the first distance at which that error reaches the level. It starts at
+`horizon` until the probe has 100 windows, which the random motion supplies. Comparison arm, built to grade the choice:
+`efold_mult`, the look-ahead as a multiple of the rule's own time constant. Bench: `--reach-level`, `--efold`.
+
+**Born on each pole**, swing-up from hanging, upright % (look-ahead the lever settled at, ticks):
+
+| pole | fixed 32 | best fixed (§11.13) | reach 8 deg | 12 | 17 | 24 | time constant x 1.8 | x 2.1 |
+|---|---|---|---|---|---|---|---|---|
+| 0.20 m | 80.0 | 94.7 | 95.1 | 90.7 | 86.2 (28) | 80.7 | 92.9 (20) | 95.0 (24) |
+| 0.30 m | 93.2 | 95.1 | 96.4 | 94.6 | 91.5 (32) | 89.0 | 70.5 (24) | 93.9 (29) |
+| 0.40 m | 91.4 | 91.4 | 60.7 | 87.9 | 93.0 | 87.0 | 52.1 (28) | 83.3 (34) |
+| 0.50 m | 39.7 | 86.7 | 35.9 | 71.1 | 83.7 (38) | 85.1 | 44.8 (32) | 81.6 (38) |
+| 0.60 m | 9.6 | 61.0 | 15.3 | 34.4 | 49.2 | 55.3 | 24.9 (37) | 48.2 (43) |
+
+**The length changed mid-run** (§11.11's battery, re-learning 0.02), within 10 degrees in the last 30 s, %:
+
+| new length | fixed 32 | reach 17 deg | time constant x 2.1 |
+|---|---|---|---|
+| 0.15 m | 86.7 | 96.4 | 98.9 |
+| 0.20 m | 96.4 | 98.8 | 99.5 |
+| 0.40 m | 95.7 | 97.1 | 92.9 |
+| 0.50 m | 53.2 | 88.5 | 78.9 |
+| 0.60 m | 29.9 | 69.7 | 62.2 |
+
+The look-ahead followed the pole: 26, 28, 35, 37, 40 ticks at the end of the run for 0.15 to 0.60 m. The cost §11.12 found
+on the short pole (87 %) is gone with it.
+
+**One tap after a length change** (§11.12's test), recovery median / p90, s:
+
+| new length | fixed 32 | reach 17 deg | time constant x 2.1 |
+|---|---|---|---|
+| 0.20 m | 2.4 / 5.6 | 4.3 / 9.0 | 4.2 / 16.6 |
+| 0.40 m | 2.4 / 5.0 | 2.8 / 7.2 | 4.5 / 13.0 |
+| 0.50 m | 3.8 / 5.6 | 3.6 / 24.8 | 2.7 / 33.9 |
+
+**Reading.** At one level, 17 degrees, the reach lever holds every pole from 0.15 to 0.50 m where the fixed look-ahead holds
+0.20 to 0.40 m, and it doubles 0.60 m. It does not reach the best fixed look-ahead on every pole: the level each pole would
+like differs (short poles 8, long poles 24), so the level is a real constant, with a broad middle (12 to 24 holds 0.20 to
+0.40 m above 80 %). The time constant arm is as good at 2.1 and collapses at 1.8, so its constant is the touchier of the
+two. Cost of the reach lever: getting back up after a change is slower than with the fixed look-ahead on the 0.20 m pole,
+and its slowest cases are slower on 0.50 m.
+
+**Verdict.** WORKING for balance across poles and through a length change, at 17 degrees. Signal: 20 fixed seeds. PARTIAL:
+the level is a fitted constant, recovery after a change is slower in places, and 0.60 m is not held. Off by default. Open:
+a level taken from the brain's own quantities; why 0.60 m stops near 60 to 70 %.
