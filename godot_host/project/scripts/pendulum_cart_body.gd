@@ -15,6 +15,8 @@ extends Node3D
 ## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|brain_swingup|brain_p6|brain_demo|babble   (default reference_encoder)
 ##        OGMA_PCART_BABBLE      seconds the brain moves at random before it acts  (default 60)
 ##        OGMA_PCART_RELEARN     re-learning gain of the pole rule (plan §11.12)    (default 0: off; 0.02 is the measured setting and brain_demo's default); [L] toggles it live
+##        OGMA_PCART_REACH       the look-ahead from the pole rule's reach (plan §11.14): the forecast error, degrees, at which it ends
+##                               (default 0: the fixed look-ahead; 17 is the measured setting); [F] toggles it live
 ##        OGMA_PCART_PLACED      1 = start with the pole placed near upright       (default 0: hanging, 1 s jostle)
 ##                               with the brain: the pole is placed when its random motion ends
 ##        OGMA_PCART_HZ          brain tick rate                                   (default 50)
@@ -53,6 +55,8 @@ const WEIGHT_LENGTHS: Array = [0.40, 0.20, 0.30]   # [W] cycles the pole's effec
 var _weight_i: int = 0
 var _relearn: float = 0.0
 var _relearn_on: float = 0.02   # the gain [L] switches back to
+var _reach: float = 0.0
+var _reach_on: float = 17.0     # the error level, degrees, [F] switches back to
 
 var _cart: MeshInstance3D
 var _pole_pivot: Node3D
@@ -80,6 +84,10 @@ func _ready() -> void:
 	if _relearn > 0.0:
 		_relearn_on = _relearn
 	rig.set_brain_relearn(_relearn)
+	_reach = float(_env("OGMA_PCART_REACH", "0"))
+	if _reach > 0.0:
+		_reach_on = _reach
+	rig.set_brain_reach(_reach)
 	if _env("OGMA_PCART_GRAPH", "1") != "0":
 		ogma = OgmaBrain.new()
 		ogma.name = "Brain"
@@ -148,6 +156,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif k == KEY_L:
 		_relearn = 0.0 if _relearn > 0.0 else _relearn_on
 		rig.set_brain_relearn(_relearn)
+	elif k == KEY_F:
+		_reach = 0.0 if _reach > 0.0 else _reach_on
+		rig.set_brain_reach(_reach)
 	elif k == KEY_R:
 		rig.reset_metrics()
 
@@ -266,6 +277,9 @@ func _draw() -> void:
 			rig.pole_length(), 1000.0 * rig.lost_steps(), rig.brain_coasted()],
 		"re-learning:      %s" % ("off  ([L] turns it on)" if _relearn <= 0.0 else "gain %.3f   the pole rule's squared error is %.1f x its usual level   %s" % [
 			_relearn, rig.brain_relearn_level(), "FORGETTING, keeps %.3f a tick" % rig.brain_relearn_keep() if rig.brain_relearn_keep() < 1.0 else "not forgetting"]),
+		"look-ahead:       %d ticks (%.2f s)   %s" % [rig.brain_horizon(), rig.brain_horizon() * rig.tick_dt(),
+			"fixed  ([F] sets it from the pole rule's reach)" if _reach <= 0.0 else "from the pole rule's reach: its forecasts are wrong by %.0f deg that far ahead (now %.1f)" % [
+				_reach, rig.brain_reach_deg(rig.brain_horizon())]],
 		"",
 		_brain_line(),
 		"",
@@ -276,7 +290,7 @@ func _draw() -> void:
 		"",
 		"inspector: tools/run_inspector.sh  (sense, epm_pole, bf_pole, brain)" if ogma != null else "no bus graph (OGMA_PCART_GRAPH=0)",
 		"[1] rest  [2] random  [3] greedy  [4] reference, true  [5] reference, encoder  [6] BRAIN  [7] brain babble     [H] hang  [P] place  [R] restart metrics",
-		"perturb:  [T] tap the pole 3 rad/s   [W] weight: pole length 0.40 / 0.20 / 0.30 m   [K] motor skips 2 cm   [E] encoder silent 0.4 s   [L] re-learning on/off",
+		"perturb:  [T] tap the pole 3 rad/s   [W] weight: pole length 0.40 / 0.20 / 0.30 m   [K] motor skips 2 cm   [E] encoder silent 0.4 s   [L] re-learning on/off   [F] look-ahead fixed / from the rule's reach",
 	])
 
 func _brain_line() -> String:

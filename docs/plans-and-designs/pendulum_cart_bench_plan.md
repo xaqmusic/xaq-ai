@@ -1148,3 +1148,37 @@ and its slowest cases are slower on 0.50 m.
 **Verdict.** WORKING for balance across poles and through a length change, at 17 degrees. Signal: 20 fixed seeds. PARTIAL:
 the level is a fitted constant, recovery after a change is slower in places, and 0.60 m is not held. Off by default. Open:
 a level taken from the brain's own quantities; why 0.60 m stops near 60 to 70 %.
+
+### 11.15 The look-ahead and its error band in the inspector, and what the hand-over showed (2026-12-14; 5 seeds, a signal)
+
+**Built.** The scene's brain runs the reach probe as an instrument in every brain mode (it reads; both default traces are
+unchanged with it running). The brain's panel in the inspector draws three things from it:
+
+- on the plan, a band round the predicted angle: the rms error of the rule's own forecasts that far ahead over recent
+  windows. It is measured, from forecasts the rule made and what the encoder then read; it is not a spread propagated
+  through the rule.
+- a new plot, the error against the distance ahead out to 64 ticks, with the level at which the look-ahead ends (red) and
+  the look-ahead in use (white).
+- the look-ahead in the readout, and whether it is fixed or set from the reach.
+
+The scene has `OGMA_PCART_REACH` (degrees, default 0) and `[F]`, which switches between the fixed look-ahead and the reach
+at 17 degrees on a live brain; the HUD carries a look-ahead line. `PendulumCartBrain::set_reach_level` is the live setter.
+
+**Found: the reach lever is slower at the hand-over from a hanging pole.** Demo mode (no hand on the rig), headless, seeds
+0, 1, 2, 3, 42, 60 s after the hand-over:
+
+| Random phase | Look-ahead | Seconds to the first hold, by seed | Within 10 degrees |
+|---|---|---|---|
+| 12 s | fixed 32 | 1.1, 0.7, 1.3, 0.4, 0.7 | 98.3 to 99.7 % |
+| 12 s | reach 17 | 5.2, 5.2, 5.3, never, 5.1 | 94.7 to 98.2 %, and 0.6 % on the seed that never rose |
+| 60 s | fixed 32 | 3.2, 1.8, 3.1, 1.1, 1.0 | 98.5 to 99.0 % |
+| 60 s | reach 17 | 2.3, 4.0, 3.0, 5.6, 1.0 | 95.0 to 99.0 % |
+
+At the hand-over after 12 s the look-ahead read 54 ticks. The error curve is then made of windows from the random phase,
+where the pole hangs and swings, and those the rule forecasts well a long way ahead; §11.13 showed that a look-ahead that
+is too long costs as much as one that is too short. This reading is a hypothesis: it is not tested (the test is the
+error curve kept separately for windows that start near upright, which the probe already takes).
+
+**Consequence.** The demo mode keeps the fixed look-ahead; the reach is on `[F]`. §11.14's verdict stands for balance
+across poles and gains a context: REGRESSION at the hand-over from hanging with a short random phase (signal, 5 seeds).
+Re-use context: a reach curve that is taken where the pole is, or that starts when the brain takes the cart.

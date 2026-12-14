@@ -43,6 +43,11 @@ public:
     void   set_brain_relearn(double gain);
     double brain_relearn_level() const;       // the pole rule's recent squared error over its long-run mean (1 = as usual)
     double brain_relearn_keep() const;        // 1 = the rule is not forgetting
+    // The look-ahead from the pole rule's reach (plan §11.14): the error level in degrees, 0 = the fixed look-ahead.
+    // Before configure() it sets the run's option; after, it changes the brain live.
+    void   set_brain_reach(double level_deg);
+    int64_t brain_horizon() const;            // the look-ahead in use, ticks
+    double brain_reach_deg(int64_t k) const;  // recent rms error of the rule's forecast k ticks ahead, degrees
     // Step the brain that a PendulumCartBrain module in an OgmaBrain graph owns (by the module's id), so the inspector
     // shows the brain that acts.  Call before configure(); returns false if no such module is set up.  detach before the
     // OgmaBrain is freed.
@@ -102,7 +107,7 @@ private:
 
     ogma::body::PendulumCartBrainSession b_;
     bool swingup_ = false, demo_ = false;
-    double babble_s_ = 60.0, relearn_ = 0.0;
+    double babble_s_ = 60.0, relearn_ = 0.0, reach_ = 0.0;
 };
 
 }  // namespace godot

@@ -9,12 +9,16 @@ pole up and still, the cart off the rail's ends), each term divided by its own s
 snapshot (diag_snapshot): driver_name, babble_left_s, learned, has_spread, angle_deg, rate, cart_m, cart_v,
 pole_names / pole_w / pole_sd, prediction_deg, last_error_deg, innovation_sd_deg, cart_w, cart_gain_true,
 term_names / terms / spreads / terms_scaled, term_angle / term_rate / term_cart, plan_angle_deg / plan_cart_m /
-plan_command, plan_cost, candidate_mean, candidate_max, horizon, block, candidates, tick_dt, travel.
+plan_command, plan_cost, candidate_mean, candidate_max, horizon (the look-ahead in use), horizon_fixed, reach_rms_deg,
+reach_level_deg, reach_windows, block, candidates, tick_dt, travel.
 
 Panels:
   * The pole rule as a belief: each weight with a bar of two standard deviations, drawn relative to that weight's own
     largest size so far (the weights differ by orders of magnitude).  Watch the bars close while it babbles.
-  * The plan it just chose: the pole's angle its own rules predict over the horizon, and the commands.
+  * The plan it just chose: the pole's angle its own rules predict over the look-ahead, and the commands.  The band
+    round the angle is how wrong the rule's forecasts that far ahead have been over recent windows (rms, plan §11.14).
+  * How far the rule sees: that error against the distance ahead, the level at which the look-ahead ends, and the
+    look-ahead in use.
   * One-tick prediction error against the spread it has seen; the three scaled error terms.
   * Readout.
 """
@@ -119,7 +123,7 @@ class _PlanView(QWidget):
         layout = QVBoxLayout(self)
         layout.setContentsMargins(2, 2, 2, 2)
         split = QSplitter(Qt.Orientation.Vertical)
-        self._angle = pg.PlotWidget(title="the chosen plan: the pole's angle its own rules predict (degrees from upright)")
+        self._angle = pg.PlotWidget(title="the plan: predicted pole angle (deg from upright) · band: recent error of such forecasts")
         self._angle.setBackground("k")
         self._angle.showGrid(x=True, y=True, alpha=0.2)
         self._angle.setLabel("bottom", "seconds ahead")
@@ -127,6 +131,11 @@ class _PlanView(QWidget):
         self._angle.addItem(pg.LinearRegionItem(values=(-10, 10), orientation="horizontal", movable=False,
                                                 brush=pg.mkBrush(27, 175, 122, 35), pen=pg.mkPen(None)))
         self._angle.addItem(pg.InfiniteLine(pos=0, angle=0, pen=pg.mkPen(90, 90, 90)))
+        # the band: the plan, plus and minus the rms error of the rule's forecasts that far ahead
+        self._a_hi = self._angle.plot([], [], pen=pg.mkPen(255, 210, 0, 90))
+        self._a_lo = self._angle.plot([], [], pen=pg.mkPen(255, 210, 0, 90))
+        self._a_band = pg.FillBetweenItem(self._a_hi, self._a_lo, brush=pg.mkBrush(255, 210, 0, 45))
+        self._angle.addItem(self._a_band)
         self._a_curve = self._angle.plot([], [], pen=pg.mkPen(*_YELLOW, width=2))
         self._a_now = pg.ScatterPlotItem(symbol="o", size=9, brush=pg.mkBrush(255, 255, 255), pen=None)
         self._angle.addItem(self._a_now)
@@ -140,6 +149,19 @@ class _PlanView(QWidget):
         self._x_curve = self._cmd.plot([], [], pen=pg.mkPen(*_GREEN, width=2))
         self._cmd.addItem(pg.InfiniteLine(pos=0, angle=0, pen=pg.mkPen(90, 90, 90)))
         split.addWidget(self._cmd)
+        self._reach = pg.PlotWidget(title="how far the rule sees")
+        self._reach.setBackground("k")
+        self._reach.showGrid(x=True, y=True, alpha=0.2)
+        self._reach.setLabel("bottom", "seconds ahead")
+        self._reach.setLabel("left", "forecast error, deg rms")
+        self._reach.getAxis("bottom").enableAutoSIPrefix(False)
+        self._r_curve = self._reach.plot([], [], pen=pg.mkPen(*_YELLOW, width=2))
+        self._r_level = pg.InfiniteLine(pos=0, angle=0, pen=pg.mkPen(*_RED, width=1, style=Qt.PenStyle.DashLine))
+        self._r_now = pg.InfiniteLine(pos=0, angle=90, pen=pg.mkPen(255, 255, 255, width=2))
+        self._reach.addItem(self._r_level)
+        self._reach.addItem(self._r_now)
+        split.addWidget(self._reach)
+        split.setSizes([300, 180, 220])
         layout.addWidget(split, 1)
         self._latest = None
         self._dirty = False
@@ -162,7 +184,23 @@ class _PlanView(QWidget):
         a = np.asarray(s.get("plan_angle_deg") or [], dtype=float)
         u = np.asarray(s.get("plan_command") or [], dtype=float)
         x = np.asarray(s.get("plan_cart_m") or [], dtype=float)
+        # how far the rule sees: drawn whoever drives, once the probe has windows
+        r = np.asarray(s.get("reach_rms_deg") or [], dtype=float)
+        h = int(num(s, "horizon"))
+        level = num(s, "reach_level_deg")
+        self._r_curve.setData(dt * np.arange(1, len(r) + 1), r)
+        self._r_now.setPos(dt * h)
+        self._r_level.setVisible(level > 0)
+        self._r_level.setPos(level)
+        at = f"{r[h - 1]:.1f} deg there" if 0 < h <= len(r) else "no windows yet"
+        how = f"where the error reaches {level:.0f} deg (red)" if level > 0 else "fixed"
+        self._reach.setTitle(f"look-ahead {h} ticks = {dt * h:.2f} s (white), {how} · {at}")
+        self._reach.setYRange(0.0, max(40.0, 2.5 * level), padding=0)
+        if len(r):
+            self._reach.setXRange(0.0, dt * len(r), padding=0)
         if s.get("driver_name") != "brain" or len(a) == 0:
+            self._a_hi.setData([], [])
+            self._a_lo.setData([], [])
             self._a_curve.setData([], [])
             self._u_curve.setData([], [])
             self._x_curve.setData([], [])
@@ -171,6 +209,13 @@ class _PlanView(QWidget):
         t = dt * np.arange(1, len(a) + 1)
         self._a_curve.setData(np.concatenate([[0.0], t]), np.concatenate([[num(s, "angle_deg")], a]))
         self._a_now.setData(x=[0.0], y=[num(s, "angle_deg")])
+        n = min(len(a), len(r))
+        if n > 0:
+            self._a_hi.setData(np.concatenate([[0.0], t[:n]]), np.concatenate([[num(s, "angle_deg")], a[:n] + r[:n]]))
+            self._a_lo.setData(np.concatenate([[0.0], t[:n]]), np.concatenate([[num(s, "angle_deg")], a[:n] - r[:n]]))
+        else:
+            self._a_hi.setData([], [])
+            self._a_lo.setData([], [])
         self._u_curve.setData(dt * np.arange(len(u)), u)
         self._x_curve.setData(t[: len(x)], 100.0 * x)
 
@@ -195,7 +240,8 @@ def _rows(s: dict):
         ("spreads taken", "yes" if s.get("has_spread") else "NOT YET"),
         ("plan error", f"{num(s, 'plan_cost'):.3g}  (field {num(s, 'candidate_mean'):.3g})"),
         ("candidates", f"{int(num(s, 'candidates'))}"),
-        ("horizon", f"{int(num(s, 'horizon'))} ticks, blocks of {int(num(s, 'block'))}"),
+        ("look-ahead", f"{int(num(s, 'horizon'))} ticks, blocks of {int(num(s, 'block'))}"
+                       + (f", reach {num(s, 'reach_level_deg'):.0f} deg" if num(s, 'reach_level_deg') > 0 else ", fixed")),
     ]
     return rows
 

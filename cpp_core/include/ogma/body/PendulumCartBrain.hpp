@@ -202,6 +202,20 @@ public:
     // The reach probe's result: rms error of the angle `k` ticks ahead, radians, over windows that began with the pole
     // within 10 degrees of upright (near = true) or anywhere else.
     int    horizon_now() const { return h_; }           // the look-ahead in use, ticks
+    int64_t reach_seen() const { return reach_seen_; }  // windows the running error curve has taken
+    // Live: the error level, in degrees, at which the look-ahead ends (0 = the fixed `horizon`).  The plan's length changes
+    // with it; the error curve is kept if the probe was already running at that span.
+    void set_reach_level(double deg) {
+        o_.reach_level = deg > 0.0 ? deg : 0.0;
+        const int wide = std::max(o_.reach_max, o_.horizon);
+        int span = o_.efold_mult > 0 ? wide : o_.horizon;
+        if (o_.reach_level > 0) {
+            if (o_.reach != wide) { o_.reach = wide; reach_sq_[0].clear(); reach_sq_[1].clear(); reach_ms_.clear(); reach_n_[0] = reach_n_[1] = 0; reach_seen_ = 0; snaps_.clear(); }
+            span = wide; reach_apply();
+        } else if (o_.efold_mult <= 0) h_ = o_.horizon;
+        nb_ = std::max(1, (span + o_.block - 1) / o_.block);
+        best_.resize(nb_, best_.empty() ? 0.0 : best_.back());
+    }
     double reach_recent_rms(int k) const { return (k >= 1 && k < static_cast<int>(reach_ms_.size())) ? std::sqrt(reach_ms_[k]) : 0.0; }
     double reach_rms(bool near, int k) const { const int b = near ? 0 : 1; return (k >= 1 && k <= o_.reach && reach_n_[b] > 0) ? std::sqrt(reach_sq_[b][k] / reach_n_[b]) : 0.0; }
     int64_t reach_windows(bool near) const { return reach_n_[near ? 0 : 1]; }
@@ -252,14 +266,17 @@ private:
             double f[PendulumCartRls::MAXD]; pole_features(f, th, ch, acc, up, pr);
             const double nch = pole_.predict(f); th += nch; ch = nch; pr = nch; up = acc;
             const double e = th - snaps_[k].th; reach_sq_[b][k] += e * e;
-            if (o_.reach_level > 0) reach_ms_[k] += (e * e - reach_ms_[k]) / std::min<double>(reach_seen_ + 1.0, o_.reach_memory);
+            reach_ms_[k] += (e * e - reach_ms_[k]) / std::min<double>(reach_seen_ + 1.0, o_.reach_memory);   // read by reach_apply and the inspector
         }
         ++reach_n_[b]; ++reach_seen_; snaps_.pop_front();
-        if (o_.reach_level > 0 && reach_seen_ >= 100) {
-            const double lv = o_.reach_level * M_PI / 180.0; int k = 1;
-            while (k < H && reach_ms_[k] < lv * lv) ++k;
-            h_ = std::max(o_.reach_min, k);
-        }
+        reach_apply();
+    }
+    void reach_apply() {
+        if (o_.reach_level <= 0 || reach_seen_ < 100 || reach_ms_.empty()) return;
+        const int H = static_cast<int>(reach_ms_.size()) - 1;
+        const double lv = o_.reach_level * M_PI / 180.0; int k = 1;
+        while (k < H && reach_ms_[k] < lv * lv) ++k;
+        h_ = std::max(o_.reach_min, k);
     }
     // Summed error of one command sequence, rolled through the brain's own rules.
     double roll(std::vector<double> const& seq, std::vector<double>* out_theta = nullptr, std::vector<double>* out_x = nullptr) const {
@@ -385,6 +402,7 @@ public:
     // Step a brain owned elsewhere (see pendulum_cart_brain_registry).  nullptr = this run's own.  Call before configure().
     void use_brain(PendulumCartBrain* b) { ext_ = b; }
     void set_relearn(double gain) { opt_.relearn = gain; B().set_relearn(gain); }
+    void set_reach_level(double deg) { opt_.reach_level = deg; B().set_reach_level(deg); }
 
     PendulumCartSession const& session() const { return ses_; }
     PendulumCartBrain const&   brain()   const { return ext_ ? *ext_ : brain_; }
