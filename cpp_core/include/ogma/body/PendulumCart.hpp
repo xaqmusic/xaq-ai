@@ -88,6 +88,7 @@ public:
         t_.x = x; t_.v = v; t_.theta = theta; t_.omega = omega;
         encoder_zero_ = M_PI;
         ticks_ = 0; stop_hits_ = 0; clipped_ticks_ = 0;
+        lost_ = 0.0; slip_left_ = 0; slip_dv_ = 0.0; slip_start_ = false;
     }
 
     // One brain tick under a commanded acceleration held for the tick.
@@ -105,9 +106,22 @@ public:
     // A tap on the pole: a sudden change of its rate that no command produced (perturbation tests; the watcher's key).
     void disturb(double d_omega) { t_.omega += d_omega; }
 
+    // A weight clipped onto the pole mid-run.  For a point mass the mass itself cancels; what a second weight changes is
+    // where the combined weight sits, so the perturbation is a new effective length.  Angle and rate carry over.
+    void set_pole_length(double length) { p_.pole_length = length; }
+
+    // Skipped steps: the motor loses its place by `lost` metres of belt.  The step count keeps counting the commanded
+    // motion; the cart falls behind by `lost` (signed) over one tick, as a dip in its speed that the pole feels at both
+    // ends.  From then on the step count is wrong by that much and nothing in the count says so.
+    void skip_steps(double lost) {
+        if (slip_left_ > 0 || lost == 0.0) return;
+        slip_dv_ = lost / p_.tick_dt; slip_left_ = p_.substeps; slip_start_ = true;
+    }
+    double lost_steps() const { return lost_; }                    // metres the count is ahead of the cart (grading only)
+
     PendulumCartObservation observe() const {
         PendulumCartObservation o;
-        o.steps = static_cast<int64_t>(std::llround(t_.x / p_.step_length));
+        o.steps = static_cast<int64_t>(std::llround((t_.x + lost_) / p_.step_length));
         const double per_count = 2.0 * M_PI / static_cast<double>(p_.encoder_counts);
         o.encoder = static_cast<int64_t>(std::llround((t_.theta - encoder_zero_) / per_count));
         o.switch_low  = t_.x <= -p_.travel;
@@ -142,6 +156,13 @@ private:
         if ((t_.v >=  p_.speed_max && a > 0.0) || (t_.v <= -p_.speed_max && a < 0.0)) a = 0.0;
         if ((t_.x >=  stop && a > 0.0) || (t_.x <= -stop && a < 0.0)) a = 0.0;
 
+        // Skipped steps: the cart's speed drops by slip_dv_ for the length of the slip, then comes back.
+        if (slip_left_ > 0) {
+            if (slip_start_) { t_.v -= slip_dv_; t_.omega += slip_dv_ * std::cos(t_.theta) / p_.pole_length; slip_start_ = false; }
+            lost_ += slip_dv_ * h;
+            if (--slip_left_ == 0) { t_.v += slip_dv_; t_.omega -= slip_dv_ * std::cos(t_.theta) / p_.pole_length; }
+        }
+
         // Pole: classical Runge-Kutta, the cart's acceleration held over the step.
         const double th = t_.theta, om = t_.omega;
         const double k1t = om,                 k1o = pole_accel(th,                om,                a);
@@ -172,6 +193,8 @@ private:
     PendulumCartTruth  t_;
     PendulumCartRng    noise_{0};
     double   encoder_zero_  = M_PI;
+    double   lost_ = 0.0, slip_dv_ = 0.0;                          // skipped steps
+    int      slip_left_ = 0; bool slip_start_ = false;
     uint64_t ticks_         = 0;
     uint64_t stop_hits_     = 0;
     uint64_t clipped_ticks_ = 0;

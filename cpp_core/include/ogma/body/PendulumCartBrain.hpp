@@ -48,6 +48,11 @@ struct PendulumCartBrainOptions {
     // P5: the "still" term of the prior counts only as far as the pole is up: rate^2 * (1 + cos)/2.  The prior is one
     // state, up AND still; ungated, stillness is asked for everywhere and holds the pole where it hangs (§11.10).
     bool rate_up_only = false;
+    // P6: a tick with no encoder reading (§11.11).
+    //   0  the brain is handed the last reading again and not told, as a bus that repeats a stale value does
+    //   1  told: it keeps the last reading and does not learn the pole rule from a tick it did not see
+    //   2  told, and it carries the angle forward on its own rule's prediction (the filter's predict step, no correction)
+    int missing = 0;
 };
 
 // The brain.  It is given: the tick length, the encoder's and the stepper's resolution, the rail's length (from the homing
@@ -64,21 +69,39 @@ public:
     }
 
     // A new reading.  `sent` is the command the brain sent for the tick that just ended.
-    void observe(int64_t steps, int64_t enc, double sent, bool learn) {
-        const double theta = M_PI + enc * per_, x = steps * step_;
+    // `enc_valid` false: no encoder reading arrived this tick; `enc` is then the last one that did (see `missing`).
+    void observe(int64_t steps, int64_t enc, double sent, bool learn, bool enc_valid = true) {
+        double theta = M_PI + enc * per_; const double x = steps * step_;
+        bool learn_pole = learn, graded = true;
+        if (o_.missing > 0) {
+            if (!enc_valid) {
+                learn_pole = false; graded = false; ++coasted_; resync_ = 2;
+                if (o_.missing == 2) {
+                    // the prediction step of the filter with no correction: the angle moves by what the rule expects
+                    double pred = change_;
+                    if (have_ >= 3) { const double acc = (x - x_ - dx_) / (dt_ * dt_); double f[PendulumCartRls::MAXD]; pole_features(f, theta_, change_, acc, acc_, prior_); pred = pole_.predict(f); }
+                    theta = theta_ + pred;
+                }
+            } else if (resync_ > 0) { learn_pole = false; graded = false; --resync_; }   // the first readings back carry the gap's error
+        }
         if (have_ >= 1) {
             const double change = theta - theta_, dx = x - x_;
             if (have_ >= 2) {
                 const double acc = (dx - dx_) / (dt_ * dt_);                  // what the cart in fact did over that tick
-                if (have_ >= 3 && learn) {
+                if (have_ >= 3) {
+                    // The rule predicts on every tick, learning or not: its own earlier prediction is one of its inputs.
+                    // (Before 2026-12-14 a tick without learning fed the measured change there instead, which no run with
+                    // learning on ever did; the --freeze arm of §11.8 was measured that way.)
                     double f[PendulumCartRls::MAXD]; pole_features(f, theta_, change_, acc, acc_, prior_);
                     const double pred = pole_.predict(f);
-                    last_pred_ = pred; last_err_ = change - pred;                // diagnostics only
-                    innov_var_ = innov_n_ < 1 ? last_err_ * last_err_ : innov_var_ + (last_err_ * last_err_ - innov_var_) / std::min(innov_n_ + 1.0, 500.0);
-                    innov_n_ += 1;
-                    pole_.update(f, change);
+                    if (graded) { last_pred_ = pred; last_err_ = change - pred; }             // diagnostics only
+                    if (learn && learn_pole) {
+                        innov_var_ = innov_n_ < 1 ? last_err_ * last_err_ : innov_var_ + (last_err_ * last_err_ - innov_var_) / std::min(innov_n_ + 1.0, 500.0);
+                        innov_n_ += 1;
+                        pole_.update(f, change);
+                    }
                     prior_ = pred;
-                    double g[3] = {1.0, dx_, sent}; cart_.update(g, dx);
+                    if (learn) { double g[3] = {1.0, dx_, sent}; cart_.update(g, dx); }
                 } else prior_ = change;
                 acc_ = acc;
             } else prior_ = change;
@@ -145,6 +168,7 @@ public:
     PendulumCartBrainOptions const& options() const { return o_; }
     double tick_dt() const { return dt_; }
     double travel() const { return travel_; }
+    int64_t coasted() const { return coasted_; }               // ticks carried on the rule's own prediction
     int    driver_code = 0;                                    // set by the run: 0 watching, 1 babbling, 2 choosing
     int64_t babble_left = 0;
 
@@ -184,6 +208,7 @@ private:
     std::vector<double> best_;
     double last_pred_ = 0, last_err_ = 0, innov_var_ = 0, innov_n_ = 0, cand_mean_ = 0, cand_max_ = 0;
     std::vector<double> plan_theta_, plan_x_;
+    int64_t coasted_ = 0; int resync_ = 0;
 };
 
 // A brain that lives somewhere else (inside a bus module, so the inspector can show it) and is stepped by a run here.
@@ -212,6 +237,7 @@ public:
         rnd_ = PendulumCartRandom(700 + seed, p.accel_max);
         hz_ = static_cast<int>(std::lround(1.0 / p.tick_dt));
         driver_ = PendulumCartDriver::Instrument; babble_left_ = 0; ses_.set_controller(PendulumCartController::Rest);
+        dropout_left_ = 0; dropout_loses_ = false; enc_seen_ = 0; enc_offset_ = 0;
     }
     // A run driven by one of the session's own controllers, exactly as PendulumCartSession runs it; the brain watches.
     void configure_instrument(PendulumCartParams const& p, PendulumCartController c, bool placed, uint64_t seed, PendulumCartBrainOptions o = {}) {
@@ -235,6 +261,14 @@ public:
     void place() { ses_.place(); told(); }
     void hang()  { ses_.hang(); told(); }
     void tap(double d_omega) { ses_.tap(d_omega); }
+    void set_pole_length(double length) { ses_.set_pole_length(length); }
+    void skip_steps(double lost) { ses_.skip_steps(lost); }
+    // The encoder's readings stop arriving for `ticks`.  lose_counts: the counter itself was off, so the motion during
+    // the gap is never counted and every later reading is wrong by it (an incremental encoder has no way back).
+    void dropout(int ticks, bool lose_counts = false) { dropout_left_ = ticks; dropout_loses_ = lose_counts; }
+    bool in_dropout() const { return dropout_left_ > 0; }
+    int64_t encoder_seen() const { return enc_seen_; }           // the encoder count as the brain is handed it
+    int64_t encoder_offset() const { return enc_offset_; }       // counts the reading is wrong by (grading only)
     void reset_metrics() { ses_.reset_metrics(); }
 
     double tick() {
@@ -244,7 +278,14 @@ public:
         const double sent = ses_.tick(u);
         const PendulumCartObservation ob = ses_.rig().observe();
         const bool learn = driver_ == PendulumCartDriver::Babble || (driver_ == PendulumCartDriver::Brain && !opt_.freeze);
-        B().observe(ob.steps, ob.encoder, sent, learn);
+        if (dropout_left_ > 0) {
+            --dropout_left_;
+            if (dropout_left_ == 0 && dropout_loses_) enc_offset_ += ob.encoder - enc_offset_ - enc_seen_;   // the gap's motion is gone
+            B().observe(ob.steps, enc_seen_, sent, learn, false);
+        } else {
+            enc_seen_ = ob.encoder - enc_offset_;
+            B().observe(ob.steps, enc_seen_, sent, learn);
+        }
         if (driver_ == PendulumCartDriver::Babble) {
             if (ses_.ticks() > hz_ + 1) B().take_spread();
             if (babble_left_ > 0 && --babble_left_ == 0) {
@@ -267,13 +308,14 @@ public:
 
 private:
     PendulumCartBrain& B() { return ext_ ? *ext_ : brain_; }
-    void told() { B().handled(); const PendulumCartObservation ob = ses_.rig().observe(); B().observe(ob.steps, ob.encoder, 0.0, false); }
+    void told() { B().handled(); const PendulumCartObservation ob = ses_.rig().observe(); enc_seen_ = ob.encoder - enc_offset_; B().observe(ob.steps, enc_seen_, 0.0, false); }
 
     PendulumCartSession ses_; PendulumCartBrain brain_; PendulumCartBrain* ext_ = nullptr; PendulumCartRandom rnd_;
     PendulumCartBrainOptions opt_; uint64_t seed_ = 0; int hz_ = 50;
     PendulumCartDriver driver_ = PendulumCartDriver::Instrument, after_ = PendulumCartDriver::Brain;
     PendulumCartController after_c_ = PendulumCartController::Rest;
     int64_t babble_left_ = 0; bool place_after_ = false, hang_after_ = false;
+    int dropout_left_ = 0; bool dropout_loses_ = false; int64_t enc_seen_ = 0, enc_offset_ = 0;
 };
 
 }  // namespace ogma::body

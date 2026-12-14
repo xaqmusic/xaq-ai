@@ -18,6 +18,9 @@ void PendulumCartNode::_bind_methods() {
     ClassDB::bind_method(D_METHOD("place"), &PendulumCartNode::place);
     ClassDB::bind_method(D_METHOD("hang"), &PendulumCartNode::hang);
     ClassDB::bind_method(D_METHOD("tap", "d_omega"), &PendulumCartNode::tap);
+    ClassDB::bind_method(D_METHOD("set_pole_length", "length"), &PendulumCartNode::set_pole_length);
+    ClassDB::bind_method(D_METHOD("skip_steps", "lost"), &PendulumCartNode::skip_steps);
+    ClassDB::bind_method(D_METHOD("dropout", "seconds"), &PendulumCartNode::dropout);
     ClassDB::bind_method(D_METHOD("reset_metrics"), &PendulumCartNode::reset_metrics);
     ClassDB::bind_method(D_METHOD("set_brain_babble", "seconds"), &PendulumCartNode::set_brain_babble);
     ClassDB::bind_method(D_METHOD("attach_brain", "module_id"), &PendulumCartNode::attach_brain);
@@ -29,6 +32,7 @@ void PendulumCartNode::_bind_methods() {
     PC_GET(travel); PC_GET(stop); PC_GET(pole_length); PC_GET(tick_dt); PC_GET(accel_max); PC_GET(disturbance);
     PC_GET(upright_share); PC_GET(band_share); PC_GET(longest_hold_s); PC_GET(current_hold_s); PC_GET(first_hold_s);
     PC_GET(holds); PC_GET(falls); PC_GET(rms_x); PC_GET(rms_accel);
+    PC_GET(encoder_missing); PC_GET(lost_steps); PC_GET(brain_coasted);
     PC_GET(brain_driver); PC_GET(brain_babble_left_s); PC_GET(brain_learned); PC_GET(brain_has_spread); PC_GET(brain_rate); PC_GET(brain_cost);
 #undef PC_GET
 }
@@ -40,8 +44,11 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     const std::string c = controller.utf8().get_data();
     // "brain_swingup": the stage P5 setting (plan §11.10): stillness asked only as far as the pole is up, a 32-tick
     // horizon, and, with no placed start, a hand stills the pole where it hangs when the babble ends.
-    swingup_ = c == "brain_swingup";
+    // "brain_p6": the same, and the brain is told when an encoder reading is missing and carries the angle on its own
+    // rule's prediction (plan §11.11).
+    swingup_ = c == "brain_swingup" || c == "brain_p6";
     PendulumCartBrainOptions o; if (swingup_) { o.rate_up_only = true; o.horizon = 32; }
+    if (c == "brain_p6") o.missing = 2;
     if (c == "brain" || c == "babble" || swingup_) { b_.configure(p, static_cast<uint64_t>(seed), o); start(controller, placed); }
     else b_.configure_instrument(p, controller_from_name(c), placed, static_cast<uint64_t>(seed));
 }
@@ -56,12 +63,18 @@ void PendulumCartNode::start(const String& controller, bool placed) {
 double PendulumCartNode::tick(double) { return b_.tick(); }
 void   PendulumCartNode::set_controller(const String& controller) {
     const std::string c = controller.utf8().get_data();
-    if (c == "brain" || c == "babble" || c == "brain_swingup") start(controller, false);
+    if (c == "brain" || c == "babble" || c == "brain_swingup" || c == "brain_p6") start(controller, false);
     else b_.drive(PendulumCartDriver::Instrument, controller_from_name(c));
 }
 void   PendulumCartNode::place() { b_.place(); }
 void   PendulumCartNode::hang() { b_.hang(); }
 void   PendulumCartNode::tap(double d_omega) { b_.tap(d_omega); }
+void   PendulumCartNode::set_pole_length(double length) { if (length > 0.05) b_.set_pole_length(length); }
+void   PendulumCartNode::skip_steps(double lost) { b_.skip_steps(lost); }
+void   PendulumCartNode::dropout(double seconds) { b_.dropout(static_cast<int>(std::lround(seconds / b_.session().params().tick_dt)), false); }
+bool   PendulumCartNode::encoder_missing() const { return b_.in_dropout(); }
+double PendulumCartNode::lost_steps() const { return b_.session().rig().lost_steps(); }
+int64_t PendulumCartNode::brain_coasted() const { return b_.brain().coasted(); }
 void   PendulumCartNode::reset_metrics() { b_.reset_metrics(); }
 bool   PendulumCartNode::attach_brain(const String& module_id) {
     auto& r = pendulum_cart_brain_registry();
@@ -83,7 +96,7 @@ double  PendulumCartNode::brain_rate() const { return b_.brain().rate(); }
 double  PendulumCartNode::brain_cost() const { return b_.brain().last_cost(); }
 
 int64_t PendulumCartNode::steps() const { return b_.session().rig().observe().steps; }
-int64_t PendulumCartNode::encoder() const { return b_.session().rig().observe().encoder; }
+int64_t PendulumCartNode::encoder() const { return b_.in_dropout() ? b_.encoder_seen() : b_.session().rig().observe().encoder; }   // as the brain is handed it
 bool    PendulumCartNode::switch_low() const { return b_.session().rig().observe().switch_low; }
 bool    PendulumCartNode::switch_high() const { return b_.session().rig().observe().switch_high; }
 
@@ -105,7 +118,7 @@ String  PendulumCartNode::trace_hash() const {
 
 double PendulumCartNode::travel() const { return b_.session().params().travel; }
 double PendulumCartNode::stop() const { return b_.session().params().travel + b_.session().params().stop_margin; }
-double PendulumCartNode::pole_length() const { return b_.session().params().pole_length; }
+double PendulumCartNode::pole_length() const { return b_.session().rig().params().pole_length; }
 double PendulumCartNode::tick_dt() const { return b_.session().params().tick_dt; }
 double PendulumCartNode::accel_max() const { return b_.session().params().accel_max; }
 double PendulumCartNode::disturbance() const { return b_.session().params().disturbance; }

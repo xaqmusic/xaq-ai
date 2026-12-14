@@ -94,10 +94,10 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <div class="wrap">
 
 <header class="doc">
-  <div class="eyebrow">Design explainer · plan stage · 10 December 2026</div>
+  <div class="eyebrow">Design explainer · stages P0 to P6 measured in simulation · 14 December 2026</div>
   <h1>Pendulum cart bench</h1>
   <p class="lede col">Can a brain that is told nothing about a machine learn enough about it, from its own sensors, to swing a pole upright and keep it there?</p>
-  <p class="meta col">A plan, written before anything is built. The engineering plan with parameters and gates is the pendulum cart bench plan in the project repository (<span class="mono">docs/plans-and-designs/pendulum_cart_bench_plan.md</span>). This page is updated as each stage lands.</p>
+  <p class="meta col">Written as a plan before anything was built, and extended with each result since. The engineering plan with parameters and gates is the pendulum cart bench plan in the project repository (<span class="mono">docs/plans-and-designs/pendulum_cart_bench_plan.md</span>). This page is updated as each stage lands.</p>
 </header>
 
 <section class="col">
@@ -106,8 +106,8 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <p>A broomstick balanced on an open palm stays up because the hand keeps moving under it. The pendulum cart is that game as a machine: a small cart slides along a rail, a pole hangs from it on a free bearing with a weight at its end, and the only thing a controller can do is move the cart left and right. Engineers have used it for decades as a first test of a controller, because it is easy to build and impossible to hold upright by luck.</p>
 <p>This project builds robot brains that are given no reward and no script. A brain here does one thing: it predicts what its sensors will report next, and it acts so that its predictions come true. Its expectations include how it would like the world to be. For the pendulum cart the expectation is a single sentence: <em>I sense the weight above the pivot, and it is still.</em></p>
 <p>To act on that expectation the brain needs three things it is not given. It needs a set of situations it can tell apart (the pole hanging, swinging fast through the bottom, leaning a little near the top). It needs a running estimate of which situation it is in, including quantities no sensor reports, such as how fast the pole is turning. And it needs to know what moving the cart does in each situation. We call the combination a <strong>growing Bayesian filter</strong>: "Bayesian filter" is the standard name for an estimator that predicts, compares with the sensors and corrects, and "growing" because it adds situations to its own list as it meets them.</p>
-<p>The first two parts exist and have been measured on test signals. The third, and the step of choosing an action by looking ahead through the learned model, are what this bench is for. We have been developing them on a four-legged walking robot, where so much is going on at once that it is hard to tell whether the filter is right. On the pendulum cart the true state is four numbers, the best possible estimate and the best possible controller can both be computed, and a fallen pole breaks nothing.</p>
-<p>The outcome so far is a design and a staged plan with a measured gate at each stage. Nothing has been built or measured on this rig yet.</p>
+<p>The first two parts existed before this bench and had been measured on test signals. The third, and the step of choosing an action by looking ahead through the learned model, are what this bench is for. We have been developing them on a four-legged walking robot, where so much is going on at once that it is hard to tell whether the filter is right. On the pendulum cart the true state is four numbers, the best possible estimate and the best possible controller can both be computed, and a fallen pole breaks nothing.</p>
+<p>The outcome so far, on a simulated rig: a brain that is told nothing about the machine learns its behaviour from a minute of random motion, then swings the pole up from hanging in about 2 seconds and keeps it within 10° of upright for 98% of the time, on all 20 random starts. A controller given the true equations is a little faster and steadier. The same brain looking only one tick ahead fails. Disturbed while it holds the pole, the brain recovers: knocked down about 1,800 times across the test runs, it brought the pole back every time, in about a second. The stages that add a motion sensor and a camera are still to come, and nothing has been tried on a real bench.</p>
 </div>
 </section>
 
@@ -178,7 +178,7 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <section>
 <div class="col">
 <h2>What the brain is made of</h2>
-<p>Four parts sit between the sensors and the motor. Two exist today and have been measured on test signals; two are to be built on this rig.</p>
+<p>Four parts sit between the sensors and the motor. Two existed before this bench and had been measured on test signals; the other two have now been built on this rig, in a first form described under the results below.</p>
 </div>
 <figure>
 <div class="fig">
@@ -199,12 +199,12 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
   <text class="s" x="485" y="106" text-anchor="middle">which situation now;</text>
   <text class="s" x="485" y="121" text-anchor="middle">predict, then correct</text>
 
-  <rect class="pl" x="410" y="190" width="150" height="70" rx="5"/>
+  <rect class="ln" x="410" y="190" width="150" height="70" rx="5"/>
   <text x="485" y="218" text-anchor="middle">Effect of action</text>
   <text class="s" x="485" y="236" text-anchor="middle">per situation: what a</text>
   <text class="s" x="485" y="251" text-anchor="middle">cart command will do</text>
 
-  <rect class="pl" x="620" y="110" width="130" height="90" rx="5"/>
+  <rect class="ln" x="620" y="110" width="130" height="90" rx="5"/>
   <text x="685" y="140" text-anchor="middle">Chooser</text>
   <text class="s" x="685" y="158" text-anchor="middle">looks ahead; picks</text>
   <text class="s" x="685" y="173" text-anchor="middle">the command whose</text>
@@ -229,7 +229,7 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 </svg>
 </div>
 <figcaption>The loop under test. Each prediction is compared with what the sensors report on the next tick, and that difference is the only teaching signal anywhere in the diagram.</figcaption>
-<div class="legend"><span><i class="sw se"></i>body and senses</span><span><i class="sw ln"></i>built, measured on test signals</span><span><i class="sw pl"></i>to be built on this rig</span></div>
+<div class="legend"><span><i class="sw se"></i>body and senses</span><span><i class="sw ln"></i>built and measured</span></div>
 </figure>
 <div class="col">
 <h3>Situations</h3>
@@ -239,7 +239,7 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <h3>Effect of action</h3>
 <p>For each situation, a small model of what moving the cart does next. Near upright the pole behaves almost like a straight-line system and one small model suffices. Across the whole swing it does not, and the list of situations is what lets many small models cover a curved whole.</p>
 <h3>Chooser</h3>
-<p>The chooser tries candidate commands in imagination, rolling each forward through the belief and the action models, and picks the one whose predicted future is least surprising under the brain's expectation that the weight is overhead and still. It also values commands that would teach the model something where the model is unsure.</p>
+<p>The chooser tries candidate commands in imagination, rolling each forward through the belief and the action models, and picks the one whose predicted future is least surprising under the brain's expectation that the weight is overhead and still. The design also has it value commands that would teach the model something where the model is unsure; the chooser built so far does not do that yet.</p>
 </div>
 </section>
 
@@ -332,8 +332,8 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <tr><td class="n">P1</td><td>The two references and the grading script</td><td>The reference controller swings up and holds within the motor's limits</td><td><span class="pill ln">done</span></td></tr>
 <tr><td class="n">P2</td><td>Situations and a per-situation rule, watching only, while the cart is moved at random (this stage absorbed P3)</td><td>The list of situations settles; the inferred turning rate beats simple differencing of clicks; predictions beat "nothing changes" up to half a second ahead</td><td><span class="pill ln">done</span></td></tr>
 <tr><td class="n">P4</td><td>The chooser, with the pole started near upright</td><td>Holds lasting minutes, within minutes of starting, on every random start</td><td><span class="pill ln">done</span></td></tr>
-<tr><td class="n">P5</td><td>Swing-up from hanging</td><td>The brain reaches a hold and recovers after falls; the one-tick control arm does not</td><td><span class="pill pl">planned</span></td></tr>
-<tr><td class="n">P6</td><td>Disturbances: a tap on the pole, weight added mid-run, the motor losing steps, the encoder cutting out</td><td>Surprise rises, the model adapts, the hold returns; recovery time reported</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">P5</td><td>Swing-up from hanging</td><td>The brain reaches a hold and recovers after falls; the one-tick control arm does not</td><td><span class="pill ln">done</span></td></tr>
+<tr><td class="n">P6</td><td>Disturbances: a tap on the pole, weight added mid-run, the motor losing steps, the encoder cutting out</td><td>Surprise rises, the model adapts, the hold returns; recovery time reported</td><td><span class="pill ln">done, with open items</span></td></tr>
 <tr><td class="n">P7</td><td>The motion sensor on the pole; then the encoder switched off</td><td>Two sensors beat either one; the hold survives losing the encoder</td><td><span class="pill pl">planned</span></td></tr>
 <tr><td class="n">P8</td><td>The camera</td><td>The brain tells pole angles apart from images; a hold on vision alone, at a stated cost</td><td><span class="pill pl">planned</span></td></tr>
 </tbody>
@@ -379,12 +379,55 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <tr><td>Reference controller, given the true equations</td><td>100%</td><td>20</td></tr>
 <tr><td>Cart left at rest</td><td>0.3%</td><td>0</td></tr>
 </table>
-<p>Three things stand out. Looking ahead is what makes it work: with a one-tick view the same brain fails, and so does a controller given the true equations. Five seconds of random experience is already enough for 90%. And when the pole does fall, the brain brings it back up unprompted, which is the next stage arriving early; we have not yet measured it from a hanging start.</p>
+<p>Three things stand out. Looking ahead is what makes it work: with a one-tick view the same brain fails, and so does a controller given the true equations. Five seconds of random experience is already enough for 90%. And when the pole does fall, the brain brings it back up unprompted, which is the next stage arriving early. The fourth result measures it from a hanging start.</p>
 <p>The reference controller is still better. It moves the cart about half as far, drives more gently, and survives a disturbance three times stronger, under which the brain holds the pole 65% of the time.</p>
+
+<h2>Fourth result: the brain swings the pole up</h2>
+<p>Here nobody sets the pole upright. After its minute of random motion the pole is left hanging at rest, and the brain has to raise it and then hold it, with the same expectation and the same way of choosing as before.</p>
+<p>Unchanged, the balancing brain already did this on 17 of 20 random starts, because its expectation is met a little better with every degree the pole rises. On the other three it sent almost no command and the pole stayed hanging. What it had learned about the rig was the same in all 20. The three were the runs whose random minute happened to be the quietest, and that made "be still" weigh more against "be up". Raising a hanging pole means making it move a great deal first, and for those three no pumping motion paid for itself within the half second the brain looked ahead.</p>
+<p>Two changes fixed it, and each alone did not.</p>
+<ul>
+  <li><strong>Stillness is expected only as far as the pole is up.</strong> The expectation is one state, up and still. As first written it also asked a hanging pole to be still, which is a different state and the one the brain was stuck in.</li>
+  <li><strong>The brain looks ahead 0.64 seconds in place of 0.5.</strong> With the first change alone, the stuck runs pumped hard and brought the pole to the top with the cart still moving too fast to catch it.</li>
+</ul>
+<table>
+<tr><th>Brain, pole hanging at rest</th><th>Runs that never held (of 20)</th><th>Time to the first hold, typical run</th><th>Runs with no fall after the first hold</th></tr>
+<tr><td>The balancing brain, unchanged</td><td>3</td><td>8.1 s</td><td>11</td></tr>
+<tr><td>First change only</td><td>2</td><td>4.1 s</td><td>9</td></tr>
+<tr><td>Second change only</td><td>1</td><td>3.9 s</td><td>20</td></tr>
+<tr><td>Both changes</td><td>0</td><td>2.3 s</td><td>19</td></tr>
+<tr><td>Reference controller, given the true equations</td><td>0</td><td>2.3 s</td><td>18</td></tr>
+<tr><td>The brain, looking one tick ahead</td><td>17</td><td>never</td><td>0</td></tr>
+</table>
+<p>With both changes the pole is upright and nearly still for 94% of the three minutes, against 99% for the reference controller, and within 10° of upright for 98%. The one-tick brain fails, as this stage's gate requires. The same setting also handles the rough rig that defeated the balancing brain: under a disturbance three times stronger it now keeps the pole within 10° for 93% of the time, where before it managed 65%.</p>
+<p>Three cautions. One of the 20 starts is slow, taking 19 seconds to its first hold. The new setting works the cart harder while holding than the balancing setting did. And with only two falls in 20 runs, there were too few to say how reliably the brain recovers from one. The fifth result knocks the pole down on purpose and measures that.</p>
+
+<h2>Fifth result: the brain is disturbed, and recovers</h2>
+<p>In this stage the rig is interfered with while the brain holds the pole, and nothing tells the brain it happened. Each kind of interference was applied about 390 times across 20 runs. For comparison, left alone, the pole wanders more than 10° from upright after 2% of the moments chosen for an event, and never falls.</p>
+<h3>A tap on the pole</h3>
+<p>A light tap (the pole's turning rate jumps by 1 radian per second) is absorbed without a fall. A tap twice as hard knocks the pole down two times in three, and anything harder knocks it down every time. Across all the taps the pole fell about 1,800 times, and the brain brought it back every time, typically in one second, without the cart touching an end of the rail.</p>
+<p>The reference controller, which is given the true equations and the true state, stands up to harder taps: it shrugs off the tap that fells the brain two times in three. Once the pole has fallen the brain is the quicker of the two, and the reference controller runs the cart into the rail ends while recovering, because its swing-up does not watch the rail.</p>
+<h3>The motor loses its place</h3>
+<p>A stepper motor that is pushed too hard skips, and its step count no longer matches where the cart is. Skips of up to 2 cm caused no falls. A 5 cm skip jerks the cart enough to fell the pole every time, for the reference controller as well, and the brain recovers in a second. The step count stays wrong afterwards, and the brain has no way yet to notice or correct that.</p>
+<h3>The encoder goes silent</h3>
+<p>Here the pole's angle sensor stops reporting for a moment. Three versions of the brain were compared.</p>
+<table>
+<tr><th>Sensor silent for</th><th>Not told: the last reading is repeated</th><th>Told, and waits</th><th>Told, and carries on from its own prediction</th></tr>
+<tr><td>0.1 s</td><td>falls 7% of the time</td><td>10%</td><td>never</td></tr>
+<tr><td>0.2 s</td><td>51%</td><td>65%</td><td>never</td></tr>
+<tr><td>0.4 s</td><td>89%</td><td>96%</td><td>12%</td></tr>
+<tr><td>1 s</td><td>100%, and the run is ruined</td><td>100%, recovers in 2 s</td><td>96%, recovers in 2 s</td></tr>
+</table>
+<p>Two different things are going on, and the middle column separates them. A brain that is not told goes on learning from readings that never arrived, and after a one-second gap what it has learned is damaged badly enough that it holds the pole for only 14% of the run. Simply not learning from a missing reading prevents that. Riding through the gap without falling takes more: the brain has to keep the pole's angle moving in its head, using its own learned rule for how the pole behaves. With that it rides through a fifth of a second with no falls. This is the "predict, then correct" of the filter doing its job with the correction taken away.</p>
+<h3>A weight is added to the pole</h3>
+<p>Clipping a weight onto the pole changes how quickly it falls and swings, so what the brain learned no longer fits. The comparison is the same brain with its learning switched off.</p>
+<p>With the pole made a third longer in effect, the learning brain wobbles for a few seconds, its predictions go wrong and then come right again, and it ends holding the pole 99.9% of the time. The brain that cannot learn decays to 40%. That is the result the stage was after: surprise, re-learning, and the hold coming back.</p>
+<p>Larger changes showed two limits. First, how far the brain looks ahead is a fixed length of time that we chose for the original pole, and a much longer pole moves more slowly and needs a longer look. Second, re-learning is slow: with the look-ahead lengthened to suit, every run recovered, but typically after a minute and a half, because the brain weighs each new reading against everything it has ever seen.</p>
 
 <h2>Claims we are not making</h2>
 <ul>
-  <li>Nothing on this page has been measured on the rig. The two existing parts were measured on synthetic test signals and, partly, on the walking robot's recordings.</li>
+  <li>Every result on this page comes from a simulated rig. No real cart has been built.</li>
+  <li>The results use 20 fixed random starts. That is enough to decide a stage is worth building on. A firm result needs more, and differently chosen, random starts.</li>
   <li>Balancing a pole is a solved problem for a controller that is handed the equations. The interest here is in a brain that is handed none.</li>
   <li>A pass on a simulated rig says nothing yet about a real one. Belt stretch, bearing friction and electrical noise are simpler in the simulator than on a bench.</li>
   <li>A pass here does not show the same filter will work on the walking robot. It would show the filter can close a loop on a body small enough to check, which the walking robot cannot tell us.</li>
@@ -394,14 +437,17 @@ td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: 
 <h2>Open questions for the build</h2>
 <ol>
   <li><strong>How the brain should decide what to forget.</strong> Protecting every earned situation works here. The open design question is a single brain-wide signal that slows forgetting while the world is being predicted well.</li>
-  <li><strong>Whether the simulated pole should be jostled.</strong> With no disturbance, estimating the pole's motion is easier than on a real rig. A small random push on the pole would make the estimator yardstick more like a bench in a room.</li>
-  <li><strong>How the chooser reaches a one-second horizon.</strong> Tick by tick, fifty steps deep, or in a few larger steps from situation to situation. The second is the one that would carry over to a legged robot.</li>
+  <li><strong>How hard the simulated pole should be jostled.</strong> The results from the second onward add a small random push on the pole, so that estimating its motion is not easier than on a bench in a room. The size of that push is a guess until a real rig is measured.</li>
+  <li><strong>How the chooser should look further ahead.</strong> The swing-up needed 0.64 seconds, reached tick by tick, 32 steps deep. A few larger steps from situation to situation would be cheaper, and is the form that would carry over to a legged robot. It has not been tried.</li>
   <li><strong>Where the motion sensor is mounted</strong> in step 2, given the result above.</li>
-  <li><strong>Whether 50 decisions a second is enough</strong> for this pole. The reference controller in stage P1 answers it before any learner is graded.</li>
+  <li><strong>How the look-ahead should set itself.</strong> Its length, and the number of candidate commands tried each tick, were found by measurement for one pole, and the fifth result shows the length stops fitting when the pole changes. The brain's own learned rule contains the pole's natural time scale, which is the obvious thing to set it from.</li>
+  <li><strong>How the brain should re-learn faster after a change.</strong> It should give new readings more weight while its predictions stay worse than usual, and go back to weighing everything once they recover.</li>
+  <li><strong>What happens when the angle sensor loses count.</strong> If the sensor misses motion while it is silent, every later reading is wrong by a fixed amount and the brain's idea of "upright" is off. A few lost degrees are enough to spoil the hold. Gravity still marks the true upright: it is the place where the brain's own rule says a still pole stays still. Using that is not built.</li>
+  <li><strong>Why a moderate tap fells the brain and not the reference controller.</strong> Trying four times as many candidate commands barely helps, so the cause is elsewhere.</li>
 </ol>
 
 <h2>What comes next</h2>
-<p>Putting the balancing brain into the viewer so it can be watched, then stage P5: raising the pole from hanging, which needs a look-ahead of about a second. If the simulated stages pass, the same parts list (a stepper, a belt, an encoder and a microcontroller) is a small build on a real bench.</p>
+<p>Either closing the open items the disturbance stage exposed, or stage P7: a motion sensor on the pole as a second source, then the encoder switched off for good. The balancing brain, the swing-up brain and the disturbances can all be watched in the project's viewer, where a key press taps the pole, adds the weight, makes the motor skip or silences the encoder. If the simulated stages pass, the same parts list (a stepper, a belt, an encoder and a microcontroller) is a small build on a real bench.</p>
 
 <p class="foot">Method notes for a replicator: parameters, file locations, the equations with their sign conventions and the full gate criteria are in the bench plan named at the top of this page. Related project documents, in the same folder: the filter's design note (<span class="mono">generator_and_belief_filter.md</span>) and the Kalman-filter comparison (<span class="mono">epm_kalman_lessons_plan.md</span>).</p>
 </section>

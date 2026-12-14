@@ -824,5 +824,9 @@ add_executable(pendulum_cart_p2 bench/pendulum_cart_p2.cpp)
 target_link_libraries(pendulum_cart_p2 PRIVATE ogma_core pthread)
 add_executable(pendulum_cart_p4 bench/pendulum_cart_p4.cpp)
 target_include_directories(pendulum_cart_p4 PRIVATE include)
+find_package(Threads REQUIRED)
+add_executable(pendulum_cart_p6 bench/pendulum_cart_p6.cpp)
+target_include_directories(pendulum_cart_p6 PRIVATE include)
+target_link_libraries(pendulum_cart_p6 PRIVATE Threads::Threads)
 
 endif() # OGMA_BUILD_TESTS

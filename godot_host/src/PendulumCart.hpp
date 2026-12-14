@@ -29,6 +29,14 @@ public:
     void   place();
     void   hang();
     void   tap(double d_omega);
+    // Stage P6 perturbations (plan §11.11).  Nothing tells the brain, except that with the "brain_p6" controller it is
+    // told when an encoder reading is missing.
+    void   set_pole_length(double length);    // a weight clipped on: a new effective length, m
+    void   skip_steps(double lost);           // the motor loses `lost` metres of belt; the step count does not know
+    void   dropout(double seconds);           // the encoder's readings stop arriving, then come back correct
+    bool   encoder_missing() const;
+    double lost_steps() const;                // metres the step count is ahead of the cart
+    int64_t brain_coasted() const;            // ticks the brain carried the angle on its own prediction
     void   reset_metrics();
     void   set_brain_babble(double seconds);
     // Step the brain that a PendulumCartBrain module in an OgmaBrain graph owns (by the module's id), so the inspector

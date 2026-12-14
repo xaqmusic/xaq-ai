@@ -10,8 +10,9 @@ extends Node3D
 ## Keys   1 cart at rest   2 random   3 one-tick greedy   4 reference (true state)   5 reference (encoder only)
 ##        6 the brain (babbles first if it has not yet)   7 the brain's random motion, learning
 ##        H hang the pole   P place it near upright   T tap the pole   R restart the metrics
+##        W weight (pole length 0.40 / 0.20 / 0.30 m)   K the motor skips 2 cm   E the encoder goes silent for 0.4 s
 ##
-## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|brain_swingup|babble   (default reference_encoder)
+## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|brain_swingup|brain_p6|babble   (default reference_encoder)
 ##        OGMA_PCART_BABBLE      seconds the brain moves at random before it acts  (default 60)
 ##        OGMA_PCART_PLACED      1 = start with the pole placed near upright       (default 0: hanging, 1 s jostle)
 ##                               with the brain: the pole is placed when its random motion ends
@@ -32,6 +33,7 @@ const LABELS: Dictionary = {
 	"brain": "THE BRAIN: its own learned rules, looking half a second ahead",
 	"babble": "the brain's random motion (learning)",
 	"brain_swingup": "THE BRAIN, swing-up setting: looking 0.64 s ahead, stillness asked only where the pole is up",
+	"brain_p6": "THE BRAIN, perturbation setting: swing-up, and it carries the angle on its own prediction when a reading is missing",
 }
 
 var rig: PendulumCartNode
@@ -44,6 +46,9 @@ var controller: String = "reference_encoder"
 var _acc: float = 0.0
 var _max_ticks: int = 0
 var _done: bool = false
+var _length0: float = 0.30
+const WEIGHT_LENGTHS: Array = [0.40, 0.20, 0.30]   # [W] cycles the pole's effective length through these
+var _weight_i: int = 0
 
 var _cart: MeshInstance3D
 var _pole_pivot: Node3D
@@ -125,6 +130,13 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		rig.place()
 	elif k == KEY_T:
 		rig.tap(3.0 if randf() < 0.5 else -3.0)
+	elif k == KEY_W:
+		rig.set_pole_length(WEIGHT_LENGTHS[_weight_i])
+		_weight_i = (_weight_i + 1) % WEIGHT_LENGTHS.size()
+	elif k == KEY_K:
+		rig.skip_steps(0.02 if randf() < 0.5 else -0.02)
+	elif k == KEY_E:
+		rig.dropout(0.4)
 	elif k == KEY_R:
 		rig.reset_metrics()
 
@@ -182,6 +194,7 @@ func _build() -> void:
 	var stop: float = rig.stop()
 	var travel: float = rig.travel()
 	var L: float = rig.pole_length()
+	_length0 = L
 	var end: float = stop + 0.06
 	# Rail, belt (two runs) and the two pulleys.
 	_box(self, Vector3(2.0 * end, 0.012, 0.03), Vector3(0.0, -0.03, 0.0), Color(0.35, 0.37, 0.42))
@@ -221,6 +234,7 @@ func _draw() -> void:
 	_cart.position = Vector3(rig.x(), 0.0, 0.0)
 	# theta is from upright, positive toward +x; a rotation about +z turns +y toward -x.
 	_pole_pivot.rotation = Vector3(0.0, 0.0, -rig.theta())
+	_pole_pivot.scale = Vector3(1.0, rig.pole_length() / _length0, 1.0)      # [W]: the weight sits further out or in
 	_est_pivot.rotation = Vector3(0.0, 0.0, -rig.est_theta())
 	_sw_lo.material_override = _mat_sw_on if rig.switch_low() else _mat_sw_off
 	_sw_hi.material_override = _mat_sw_on if rig.switch_high() else _mat_sw_off
@@ -231,11 +245,14 @@ func _draw() -> void:
 		"PENDULUM CART   %s" % LABELS.get(controller, controller),
 		"t = %.1f s   %s   disturbance %.2f rad/s per sqrt(s)" % [rig.ticks() * rig.tick_dt(), phase, rig.disturbance()],
 		"",
-		"brain may read:   steps %d   encoder %d   switches %s %s" % [rig.steps(), rig.encoder(),
+		"brain may read:   steps %d   encoder %d%s   switches %s %s" % [rig.steps(), rig.encoder(),
+			"  (NO READING)" if rig.encoder_missing() else "",
 			"LO" if rig.switch_low() else "--", "HI" if rig.switch_high() else "--"],
 		"truth:            angle %+7.1f deg   rate %+6.2f rad/s   cart %+.3f m  %+.2f m/s   command %+5.1f m/s^2" % [
 			th, rig.omega(), rig.x(), rig.v(), rig.accel()],
 		"estimator:        rate %+6.2f rad/s  (green pole)" % rig.est_omega(),
+		"perturbations:    pole length %.2f m   step count ahead of the cart by %+.1f mm   ticks the brain carried on its own prediction %d" % [
+			rig.pole_length(), 1000.0 * rig.lost_steps(), rig.brain_coasted()],
 		"",
 		_brain_line(),
 		"",
@@ -245,7 +262,8 @@ func _draw() -> void:
 		"cart rms %.3f m   command rms %.2f m/s^2   stop hits %d" % [rig.rms_x(), rig.rms_accel(), rig.stop_hits()],
 		"",
 		"inspector: tools/run_inspector.sh  (sense, epm_pole, bf_pole, brain)" if ogma != null else "no bus graph (OGMA_PCART_GRAPH=0)",
-		"[1] rest  [2] random  [3] greedy  [4] reference, true  [5] reference, encoder  [6] BRAIN  [7] brain babble     [H] hang  [P] place  [T] tap  [R] restart metrics",
+		"[1] rest  [2] random  [3] greedy  [4] reference, true  [5] reference, encoder  [6] BRAIN  [7] brain babble     [H] hang  [P] place  [R] restart metrics",
+		"perturb:  [T] tap the pole 3 rad/s   [W] weight: pole length 0.40 / 0.20 / 0.30 m   [K] motor skips 2 cm   [E] encoder silent 0.4 s",
 	])
 
 func _brain_line() -> String:
