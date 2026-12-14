@@ -1056,3 +1056,45 @@ wherever it is. The start option is not used. `[L]` switches re-learning off and
 the HUD's "re-learning" line shows the rule's squared error against its usual level and when it is forgetting. Headless,
 seeds 0, 1, 2, 3, 42: first hold 3.2, 1.8, 3.1, 1.1, 1.0 s after the hand-over, 99.4 to 99.6 % within 10 degrees over
 180 s, no stop hits. The two default hashes are unchanged. `[L]` has not been pressed in a window.
+
+### 11.13 The look-ahead: what the brain can measure about it (2026-12-14; n = 20 seeds; an instrument, no behaviour changed)
+
+The operator's requirement: the look-ahead is to be learned, not set by hand. Before building, two quantities the brain can
+measure about itself were logged against the look-ahead each pole in fact needs.
+
+**The answer key.** Brain born on each pole, swing-up from hanging, upright % over the run by look-ahead (ticks):
+
+| pole | 16 | 20 | 24 | 28 | 32 | 36 | 40 | 44 | 48 | 52 | 56 | 64 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0.20 m | 7.9 | 91.6 | 94.7 | 88.9 | 80.0 | | 57.8 | | 38.5 | | | 17.2 |
+| 0.30 m | | | 61.0 | 95.1 | 93.2 | 88.9 | 83.7 | | 68.8 | | | 29.6 |
+| 0.40 m | | | 4.1 | | 91.4 | 91.2 | 85.2 | | 83.4 | | | 46.2 |
+| 0.50 m | | | 5.7 | | 39.7 | | 86.7 | 86.6 | 84.9 | | | 62.9 |
+| 0.60 m | | | 1.8 | | 9.6 | | 48.5 | 59.0 | 61.0 | 60.0 | 58.3 | 51.2 |
+
+Each pole has a best look-ahead. Too short fails at a sharp edge; too long decays slowly (0.20 m: 95 % at 24, 17 % at 64).
+The 0.60 m pole is flat near 60 % from 44 to 56 ticks: there the look-ahead is not what limits it (§11.11 had said it
+was; that holds for 0.50 m only).
+
+**Two self-measured quantities** (`pendulum_cart_reach`; option `reach`, off by default, hashes unchanged):
+
+- *The rule's own time constant*: ticks for a small lean to grow e-fold with the cart at rest, rolled through the learned
+  weights.
+- *The rule's reach*: each tick the rule is rolled forward from where the pole was K ticks ago, along what the cart then
+  did, and compared with the angle then read. Rms error by K, reference driving with a 3 rad/s tap every 8 s; windows
+  that began away from upright.
+
+| pole | best look-ahead | e-fold, ticks | 2.1 x e-fold | error at K = 16 / 32 / 48, deg | K where error passes 10 deg | passes 17 deg |
+|---|---|---|---|---|---|---|
+| 0.20 m | 20-28 | 11.9 | 25 | 3.3 / 30 / 165 | 24 | 27 |
+| 0.30 m | 28-32 | 14.4 | 30 | 2.7 / 17 / 84 | 28 | 32 |
+| 0.40 m | 32-36 | 16.6 | 35 | 2.2 / 11 / 46 | 32 | 36 |
+| 0.50 m | 40-44 | 21.9 | 46 | 2.3 / 8.1 / 29 | 35 | 41 |
+| 0.60 m | 44-56, flat | 26.2 | 55 | 2.2 / 7.1 / 22 | 37 | 44 |
+
+**Reading.** Both quantities move with the pole and either lands inside the best range on 0.20 to 0.50 m. Neither is free of
+a constant: the time constant needs a multiplier (2.1 here) and the reach needs an error level (17 degrees here), each
+fitted on these five poles. The data do not separate them. The brain at its working setting plans through an uncorrected
+error of about 17 degrees at the end of its look-ahead; re-planning every tick is what makes that usable.
+
+**Verdict.** No lever yet. IN_FLIGHT: which constant, and where it comes from, is open. 0.60 m needs its own diagnosis.

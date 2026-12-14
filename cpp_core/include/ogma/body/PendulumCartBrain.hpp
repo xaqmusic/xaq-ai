@@ -22,6 +22,7 @@
 #include <unordered_map>
 #include <vector>
 
+#include <deque>
 #include "ogma/body/PendulumCartReference.hpp"
 
 namespace ogma::body {
@@ -64,6 +65,10 @@ struct PendulumCartBrainOptions {
     // keep = 1 / (1 + relearn * (z - 1)) per tick and never below relearn_floor, where z is the recent mean of the
     // squared error over its long-run mean, each tick counted for at most 9 so that one knock is not read as a new pole.
     double relearn = 0, relearn_floor = 0.9;
+    // Reach probe (§11.13), an instrument: 0 = off.  Above 0: each tick the pole rule is rolled forward `reach` ticks from
+    // where the pole was `reach` ticks ago, along what the cart then in fact did, and its angle is compared with the
+    // angle then read.  Nothing reads the result but reach_rms().
+    int reach = 0;
 };
 
 // The brain.  It is given: the tick length, the encoder's and the stepper's resolution, the rail's length (from the homing
@@ -124,8 +129,9 @@ public:
             change_ = change; dx_ = dx;
         }
         theta_ = theta; x_ = x; if (have_ < 3) ++have_;
+        if (o_.reach > 0) { if (have_ >= 3 && graded) reach_probe(); else snaps_.clear(); }
     }
-    void handled() { have_ = 0; change_ = 0; dx_ = 0; acc_ = 0; prior_ = 0; std::fill(best_.begin(), best_.end(), 0.0); }
+    void handled() { snaps_.clear(); have_ = 0; change_ = 0; dx_ = 0; acc_ = 0; prior_ = 0; std::fill(best_.begin(), best_.end(), 0.0); }
 
     // running means of the error's terms, taken while babbling
     void take_spread() {
@@ -178,6 +184,22 @@ public:
     double relearn_level() const { return z_; }        // recent squared error over its long-run mean (1 = as usual)
     double relearn_keep() const { return keep_; }      // 1 = not forgetting
     double relearn_total() const { return forgot_; }   // summed (1 - keep): how much forgetting the run has done
+    // The reach probe's result: rms error of the angle `k` ticks ahead, radians, over windows that began with the pole
+    // within 10 degrees of upright (near = true) or anywhere else.
+    double reach_rms(bool near, int k) const { const int b = near ? 0 : 1; return (k >= 1 && k <= o_.reach && reach_n_[b] > 0) ? std::sqrt(reach_sq_[b][k] / reach_n_[b]) : 0.0; }
+    int64_t reach_windows(bool near) const { return reach_n_[near ? 0 : 1]; }
+    void reach_break() { snaps_.clear(); }             // something outside the rule's world happened (a knock)
+    void reach_restart() { for (auto& v : reach_sq_) std::fill(v.begin(), v.end(), 0.0); reach_n_[0] = reach_n_[1] = 0; snaps_.clear(); }
+    // Ticks for a small lean to grow e-fold with the cart at rest, by the rule's own weights (0 = it does not grow).
+    double lean_efold_ticks() const {
+        double th = 0.01, ch = 0, pr = 0;
+        for (int k = 1; k <= 2000; ++k) {
+            double f[PendulumCartRls::MAXD]; pole_features(f, th, ch, 0.0, 0.0, pr);
+            const double nch = pole_.predict(f); const double prev = th; th += nch; ch = nch; pr = nch;
+            if (std::abs(th) >= 0.01 * M_E) return (k - 1) + (0.01 * M_E - std::abs(prev)) / std::max(1e-12, std::abs(th) - std::abs(prev));
+        }
+        return 0.0;
+    }
     double innovation_sd() const { return std::sqrt(std::max(0.0, innov_var_)); }
     double term(int i) const { return i == 0 ? 1.0 - std::cos(theta_) : i == 1 ? rate_term(theta_, rate()) : cart_term(x_); }
     double candidate_mean() const { return cand_mean_; }
@@ -199,6 +221,22 @@ private:
     static void pole_features(double* f, double theta, double change, double u, double up, double prior) {
         const double s = std::sin(theta), c = std::cos(theta);
         f[0] = 1.0; f[1] = change; f[2] = u; f[3] = s; f[4] = c; f[5] = u * s; f[6] = u * c; f[7] = prior; f[8] = up; f[9] = up * s; f[10] = up * c;
+    }
+    void reach_probe() {
+        const int H = o_.reach;
+        if (reach_sq_[0].empty()) { reach_sq_[0].assign(H + 1, 0.0); reach_sq_[1].assign(H + 1, 0.0); }
+        snaps_.push_back({theta_, change_, prior_, acc_});
+        if (static_cast<int>(snaps_.size()) <= H) return;
+        Snap const& a = snaps_.front();
+        double th = a.th, ch = a.ch, pr = a.pr, up = a.acc;
+        const int b = std::abs(std::remainder(a.th, 2.0 * M_PI)) < 10.0 * M_PI / 180.0 ? 0 : 1;
+        for (int k = 1; k <= H; ++k) {
+            const double acc = snaps_[k].acc;                                  // what the cart did over that tick
+            double f[PendulumCartRls::MAXD]; pole_features(f, th, ch, acc, up, pr);
+            const double nch = pole_.predict(f); th += nch; ch = nch; pr = nch; up = acc;
+            const double e = th - snaps_[k].th; reach_sq_[b][k] += e * e;
+        }
+        ++reach_n_[b]; snaps_.pop_front();
     }
     // Summed error of one command sequence, rolled through the brain's own rules.
     double roll(std::vector<double> const& seq, std::vector<double>* out_theta = nullptr, std::vector<double>* out_x = nullptr) const {
@@ -230,6 +268,8 @@ private:
     double last_pred_ = 0, last_err_ = 0, innov_var_ = 0, innov_n_ = 0, cand_mean_ = 0, cand_max_ = 0;
     std::vector<double> plan_theta_, plan_x_;
     int64_t coasted_ = 0; int resync_ = 0;
+    struct Snap { double th, ch, pr, acc; };
+    std::deque<Snap> snaps_; std::vector<double> reach_sq_[2]; int64_t reach_n_[2] = {0, 0};
 };
 
 // A brain that lives somewhere else (inside a bus module, so the inspector can show it) and is stepped by a run here.
@@ -325,6 +365,7 @@ public:
 
     PendulumCartSession const& session() const { return ses_; }
     PendulumCartBrain const&   brain()   const { return ext_ ? *ext_ : brain_; }
+    PendulumCartBrain&         brain_mut()     { return ext_ ? *ext_ : brain_; }
     PendulumCartDriver         driver()  const { return driver_; }
     int64_t babble_left() const { return babble_left_; }
 

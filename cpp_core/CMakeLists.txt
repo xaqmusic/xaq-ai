@@ -829,4 +829,8 @@ add_executable(pendulum_cart_p6 bench/pendulum_cart_p6.cpp)
 target_include_directories(pendulum_cart_p6 PRIVATE include)
 target_link_libraries(pendulum_cart_p6 PRIVATE Threads::Threads)
 
+add_executable(pendulum_cart_reach bench/pendulum_cart_reach.cpp)
+target_include_directories(pendulum_cart_reach PRIVATE include)
+target_link_libraries(pendulum_cart_reach PRIVATE Threads::Threads)
+
 endif() # OGMA_BUILD_TESTS
