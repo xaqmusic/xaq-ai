@@ -1046,5 +1046,13 @@ does not follow the pole (§11.11).
 PARTIAL as a general setting, for the cost on the 0.15 m pole. Off by default. Re-use context for the cost: read which
 weights move while the short pole is balanced and the rule forgets.
 
-**Watching it.** `OGMA_PCART_RELEARN=0.02` before the launcher; the HUD's "re-learning" line shows the rule's squared
-error against its usual level and when it is forgetting. Not yet watched in a window.
+**Watched** (operator, 2026-12-14, `OGMA_PCART_RELEARN=0.02`, the stage P6 mode): the length changed by hand during the
+random motion and again under the brain, then taps; the pole came back "in a reasonable amount of time". That run's brain
+had seen three lengths before it acted, which the bench has not measured.
+
+**The demo mode** (2026-12-14). Launcher mode "THE BRAIN, demo" (`OGMA_PCART_CONTROLLER=brain_demo`): the stage P6 brain
+with re-learning at 0.02, and no hand on the rig when the random motion ends: the brain takes the cart with the pole
+wherever it is. The start option is not used. `[L]` switches re-learning off and on in any mode (the gain is now live);
+the HUD's "re-learning" line shows the rule's squared error against its usual level and when it is forgetting. Headless,
+seeds 0, 1, 2, 3, 42: first hold 3.2, 1.8, 3.1, 1.1, 1.0 s after the hand-over, 99.4 to 99.6 % within 10 degrees over
+180 s, no stop hits. The two default hashes are unchanged. `[L]` has not been pressed in a window.

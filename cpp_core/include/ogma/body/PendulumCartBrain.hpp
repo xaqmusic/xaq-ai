@@ -174,6 +174,7 @@ public:
     double theta() const { return theta_; }
     double last_prediction() const { return last_pred_; }      // of the change just measured, radians
     double last_error() const { return last_err_; }
+    void   set_relearn(double gain) { o_.relearn = gain > 0.0 ? gain : 0.0; if (o_.relearn <= 0.0) { z_ = 1; keep_ = 1; } }   // live
     double relearn_level() const { return z_; }        // recent squared error over its long-run mean (1 = as usual)
     double relearn_keep() const { return keep_; }      // 1 = not forgetting
     double relearn_total() const { return forgot_; }   // summed (1 - keep): how much forgetting the run has done
@@ -320,6 +321,7 @@ public:
 
     // Step a brain owned elsewhere (see pendulum_cart_brain_registry).  nullptr = this run's own.  Call before configure().
     void use_brain(PendulumCartBrain* b) { ext_ = b; }
+    void set_relearn(double gain) { opt_.relearn = gain; B().set_relearn(gain); }
 
     PendulumCartSession const& session() const { return ses_; }
     PendulumCartBrain const&   brain()   const { return ext_ ? *ext_ : brain_; }

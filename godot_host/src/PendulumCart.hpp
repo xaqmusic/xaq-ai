@@ -39,7 +39,7 @@ public:
     int64_t brain_coasted() const;            // ticks the brain carried the angle on its own prediction
     void   reset_metrics();
     void   set_brain_babble(double seconds);
-    // Re-learning (plan §11.12): 0 = off.  Call before configure().
+    // Re-learning (plan §11.12): 0 = off.  Before configure() it sets the run's option; after, it changes the brain live.
     void   set_brain_relearn(double gain);
     double brain_relearn_level() const;       // the pole rule's recent squared error over its long-run mean (1 = as usual)
     double brain_relearn_keep() const;        // 1 = the rule is not forgetting
@@ -101,7 +101,7 @@ private:
     void start(const String& controller, bool placed);
 
     ogma::body::PendulumCartBrainSession b_;
-    bool swingup_ = false;
+    bool swingup_ = false, demo_ = false;
     double babble_s_ = 60.0, relearn_ = 0.0;
 };
 

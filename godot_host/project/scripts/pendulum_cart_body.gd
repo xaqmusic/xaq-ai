@@ -12,9 +12,9 @@ extends Node3D
 ##        H hang the pole   P place it near upright   T tap the pole   R restart the metrics
 ##        W weight (pole length 0.40 / 0.20 / 0.30 m)   K the motor skips 2 cm   E the encoder goes silent for 0.4 s
 ##
-## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|brain_swingup|brain_p6|babble   (default reference_encoder)
+## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|brain_swingup|brain_p6|brain_demo|babble   (default reference_encoder)
 ##        OGMA_PCART_BABBLE      seconds the brain moves at random before it acts  (default 60)
-##        OGMA_PCART_RELEARN     re-learning gain of the pole rule (plan §11.12)    (default 0: off; 0.02 is the measured setting)
+##        OGMA_PCART_RELEARN     re-learning gain of the pole rule (plan §11.12)    (default 0: off; 0.02 is the measured setting and brain_demo's default); [L] toggles it live
 ##        OGMA_PCART_PLACED      1 = start with the pole placed near upright       (default 0: hanging, 1 s jostle)
 ##                               with the brain: the pole is placed when its random motion ends
 ##        OGMA_PCART_HZ          brain tick rate                                   (default 50)
@@ -34,6 +34,7 @@ const LABELS: Dictionary = {
 	"brain": "THE BRAIN: its own learned rules, looking half a second ahead",
 	"babble": "the brain's random motion (learning)",
 	"brain_swingup": "THE BRAIN, swing-up setting: looking 0.64 s ahead, stillness asked only where the pole is up",
+	"brain_demo": "THE BRAIN, demo: it takes the cart with the pole wherever it is; swing-up, re-learning on, carries a missing reading",
 	"brain_p6": "THE BRAIN, perturbation setting: swing-up, and it carries the angle on its own prediction when a reading is missing",
 }
 
@@ -51,6 +52,7 @@ var _length0: float = 0.30
 const WEIGHT_LENGTHS: Array = [0.40, 0.20, 0.30]   # [W] cycles the pole's effective length through these
 var _weight_i: int = 0
 var _relearn: float = 0.0
+var _relearn_on: float = 0.02   # the gain [L] switches back to
 
 var _cart: MeshInstance3D
 var _pole_pivot: Node3D
@@ -74,7 +76,9 @@ func _ready() -> void:
 	_max_ticks = int(_env("OGMA_PCART_MAX_TICKS", "0"))
 	rig = PendulumCartNode.new()
 	rig.set_brain_babble(float(_env("OGMA_PCART_BABBLE", "60")))
-	_relearn = float(_env("OGMA_PCART_RELEARN", "0"))
+	_relearn = float(_env("OGMA_PCART_RELEARN", "0.02" if controller == "brain_demo" else "0"))
+	if _relearn > 0.0:
+		_relearn_on = _relearn
 	rig.set_brain_relearn(_relearn)
 	if _env("OGMA_PCART_GRAPH", "1") != "0":
 		ogma = OgmaBrain.new()
@@ -141,6 +145,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		rig.skip_steps(0.02 if randf() < 0.5 else -0.02)
 	elif k == KEY_E:
 		rig.dropout(0.4)
+	elif k == KEY_L:
+		_relearn = 0.0 if _relearn > 0.0 else _relearn_on
+		rig.set_brain_relearn(_relearn)
 	elif k == KEY_R:
 		rig.reset_metrics()
 
@@ -257,7 +264,7 @@ func _draw() -> void:
 		"estimator:        rate %+6.2f rad/s  (green pole)" % rig.est_omega(),
 		"perturbations:    pole length %.2f m   step count ahead of the cart by %+.1f mm   ticks the brain carried on its own prediction %d" % [
 			rig.pole_length(), 1000.0 * rig.lost_steps(), rig.brain_coasted()],
-		"re-learning:      %s" % ("off  (OGMA_PCART_RELEARN=0.02 turns it on)" if _relearn <= 0.0 else "gain %.3f   the pole rule's squared error is %.1f x its usual level   %s" % [
+		"re-learning:      %s" % ("off  ([L] turns it on)" if _relearn <= 0.0 else "gain %.3f   the pole rule's squared error is %.1f x its usual level   %s" % [
 			_relearn, rig.brain_relearn_level(), "FORGETTING, keeps %.3f a tick" % rig.brain_relearn_keep() if rig.brain_relearn_keep() < 1.0 else "not forgetting"]),
 		"",
 		_brain_line(),
@@ -269,7 +276,7 @@ func _draw() -> void:
 		"",
 		"inspector: tools/run_inspector.sh  (sense, epm_pole, bf_pole, brain)" if ogma != null else "no bus graph (OGMA_PCART_GRAPH=0)",
 		"[1] rest  [2] random  [3] greedy  [4] reference, true  [5] reference, encoder  [6] BRAIN  [7] brain babble     [H] hang  [P] place  [R] restart metrics",
-		"perturb:  [T] tap the pole 3 rad/s   [W] weight: pole length 0.40 / 0.20 / 0.30 m   [K] motor skips 2 cm   [E] encoder silent 0.4 s",
+		"perturb:  [T] tap the pole 3 rad/s   [W] weight: pole length 0.40 / 0.20 / 0.30 m   [K] motor skips 2 cm   [E] encoder silent 0.4 s   [L] re-learning on/off",
 	])
 
 func _brain_line() -> String:

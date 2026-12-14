@@ -47,9 +47,12 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     // horizon, and, with no placed start, a hand stills the pole where it hangs when the babble ends.
     // "brain_p6": the same, and the brain is told when an encoder reading is missing and carries the angle on its own
     // rule's prediction (plan §11.11).
-    swingup_ = c == "brain_swingup" || c == "brain_p6";
+    // "brain_demo": the "brain_p6" brain, and no hand touches the rig when the babble ends: the brain takes the cart with
+    // the pole wherever it is (plan §11.12).  `placed` is ignored.
+    demo_ = c == "brain_demo";
+    swingup_ = c == "brain_swingup" || c == "brain_p6" || demo_;
     PendulumCartBrainOptions o; if (swingup_) { o.rate_up_only = true; o.horizon = 32; }
-    if (c == "brain_p6") o.missing = 2;
+    if (c == "brain_p6" || demo_) o.missing = 2;
     o.relearn = relearn_;
     if (c == "brain" || c == "babble" || swingup_) { b_.configure(p, static_cast<uint64_t>(seed), o); start(controller, placed); }
     else b_.configure_instrument(p, controller_from_name(c), placed, static_cast<uint64_t>(seed));
@@ -60,12 +63,12 @@ void PendulumCartNode::start(const String& controller, bool placed) {
     if (c == "babble") { b_.drive(PendulumCartDriver::Babble); return; }
     if (b_.brain().has_spread()) { b_.drive(PendulumCartDriver::Brain); return; }
     const double dt = b_.session().params().tick_dt;
-    b_.begin(static_cast<int>(std::lround(babble_s_ / dt)), placed, PendulumCartDriver::Brain, PendulumCartController::Rest, swingup_ && !placed);
+    b_.begin(static_cast<int>(std::lround(babble_s_ / dt)), placed && !demo_, PendulumCartDriver::Brain, PendulumCartController::Rest, swingup_ && !placed && !demo_);
 }
 double PendulumCartNode::tick(double) { return b_.tick(); }
 void   PendulumCartNode::set_controller(const String& controller) {
     const std::string c = controller.utf8().get_data();
-    if (c == "brain" || c == "babble" || c == "brain_swingup" || c == "brain_p6") start(controller, false);
+    if (c == "brain" || c == "babble" || c == "brain_swingup" || c == "brain_p6" || c == "brain_demo") start(controller, false);
     else b_.drive(PendulumCartDriver::Instrument, controller_from_name(c));
 }
 void   PendulumCartNode::place() { b_.place(); }
@@ -86,7 +89,7 @@ bool   PendulumCartNode::attach_brain(const String& module_id) {
     return true;
 }
 void   PendulumCartNode::detach_brain() { b_.use_brain(nullptr); }
-void   PendulumCartNode::set_brain_relearn(double gain) { relearn_ = gain > 0.0 ? gain : 0.0; }
+void   PendulumCartNode::set_brain_relearn(double gain) { relearn_ = gain > 0.0 ? gain : 0.0; b_.set_relearn(relearn_); }
 double PendulumCartNode::brain_relearn_level() const { return b_.brain().relearn_level(); }
 double PendulumCartNode::brain_relearn_keep() const { return b_.brain().relearn_keep(); }
 void   PendulumCartNode::set_brain_babble(double seconds) { babble_s_ = seconds > 0.0 ? seconds : 0.0; }
