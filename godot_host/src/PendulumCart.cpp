@@ -23,6 +23,7 @@ void PendulumCartNode::_bind_methods() {
     ClassDB::bind_method(D_METHOD("dropout", "seconds"), &PendulumCartNode::dropout);
     ClassDB::bind_method(D_METHOD("reset_metrics"), &PendulumCartNode::reset_metrics);
     ClassDB::bind_method(D_METHOD("set_brain_babble", "seconds"), &PendulumCartNode::set_brain_babble);
+    ClassDB::bind_method(D_METHOD("set_brain_relearn", "gain"), &PendulumCartNode::set_brain_relearn);
     ClassDB::bind_method(D_METHOD("attach_brain", "module_id"), &PendulumCartNode::attach_brain);
     ClassDB::bind_method(D_METHOD("detach_brain"), &PendulumCartNode::detach_brain);
 #define PC_GET(name) ClassDB::bind_method(D_METHOD(#name), &PendulumCartNode::name)
@@ -32,7 +33,7 @@ void PendulumCartNode::_bind_methods() {
     PC_GET(travel); PC_GET(stop); PC_GET(pole_length); PC_GET(tick_dt); PC_GET(accel_max); PC_GET(disturbance);
     PC_GET(upright_share); PC_GET(band_share); PC_GET(longest_hold_s); PC_GET(current_hold_s); PC_GET(first_hold_s);
     PC_GET(holds); PC_GET(falls); PC_GET(rms_x); PC_GET(rms_accel);
-    PC_GET(encoder_missing); PC_GET(lost_steps); PC_GET(brain_coasted);
+    PC_GET(encoder_missing); PC_GET(lost_steps); PC_GET(brain_coasted); PC_GET(brain_relearn_level); PC_GET(brain_relearn_keep);
     PC_GET(brain_driver); PC_GET(brain_babble_left_s); PC_GET(brain_learned); PC_GET(brain_has_spread); PC_GET(brain_rate); PC_GET(brain_cost);
 #undef PC_GET
 }
@@ -49,6 +50,7 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     swingup_ = c == "brain_swingup" || c == "brain_p6";
     PendulumCartBrainOptions o; if (swingup_) { o.rate_up_only = true; o.horizon = 32; }
     if (c == "brain_p6") o.missing = 2;
+    o.relearn = relearn_;
     if (c == "brain" || c == "babble" || swingup_) { b_.configure(p, static_cast<uint64_t>(seed), o); start(controller, placed); }
     else b_.configure_instrument(p, controller_from_name(c), placed, static_cast<uint64_t>(seed));
 }
@@ -84,6 +86,9 @@ bool   PendulumCartNode::attach_brain(const String& module_id) {
     return true;
 }
 void   PendulumCartNode::detach_brain() { b_.use_brain(nullptr); }
+void   PendulumCartNode::set_brain_relearn(double gain) { relearn_ = gain > 0.0 ? gain : 0.0; }
+double PendulumCartNode::brain_relearn_level() const { return b_.brain().relearn_level(); }
+double PendulumCartNode::brain_relearn_keep() const { return b_.brain().relearn_keep(); }
 void   PendulumCartNode::set_brain_babble(double seconds) { babble_s_ = seconds > 0.0 ? seconds : 0.0; }
 
 String  PendulumCartNode::brain_driver() const {

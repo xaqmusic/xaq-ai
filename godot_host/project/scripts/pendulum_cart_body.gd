@@ -14,6 +14,7 @@ extends Node3D
 ##
 ## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|brain_swingup|brain_p6|babble   (default reference_encoder)
 ##        OGMA_PCART_BABBLE      seconds the brain moves at random before it acts  (default 60)
+##        OGMA_PCART_RELEARN     re-learning gain of the pole rule (plan §11.12)    (default 0: off; 0.02 is the measured setting)
 ##        OGMA_PCART_PLACED      1 = start with the pole placed near upright       (default 0: hanging, 1 s jostle)
 ##                               with the brain: the pole is placed when its random motion ends
 ##        OGMA_PCART_HZ          brain tick rate                                   (default 50)
@@ -49,6 +50,7 @@ var _done: bool = false
 var _length0: float = 0.30
 const WEIGHT_LENGTHS: Array = [0.40, 0.20, 0.30]   # [W] cycles the pole's effective length through these
 var _weight_i: int = 0
+var _relearn: float = 0.0
 
 var _cart: MeshInstance3D
 var _pole_pivot: Node3D
@@ -72,6 +74,8 @@ func _ready() -> void:
 	_max_ticks = int(_env("OGMA_PCART_MAX_TICKS", "0"))
 	rig = PendulumCartNode.new()
 	rig.set_brain_babble(float(_env("OGMA_PCART_BABBLE", "60")))
+	_relearn = float(_env("OGMA_PCART_RELEARN", "0"))
+	rig.set_brain_relearn(_relearn)
 	if _env("OGMA_PCART_GRAPH", "1") != "0":
 		ogma = OgmaBrain.new()
 		ogma.name = "Brain"
@@ -253,6 +257,8 @@ func _draw() -> void:
 		"estimator:        rate %+6.2f rad/s  (green pole)" % rig.est_omega(),
 		"perturbations:    pole length %.2f m   step count ahead of the cart by %+.1f mm   ticks the brain carried on its own prediction %d" % [
 			rig.pole_length(), 1000.0 * rig.lost_steps(), rig.brain_coasted()],
+		"re-learning:      %s" % ("off  (OGMA_PCART_RELEARN=0.02 turns it on)" if _relearn <= 0.0 else "gain %.3f   the pole rule's squared error is %.1f x its usual level   %s" % [
+			_relearn, rig.brain_relearn_level(), "FORGETTING, keeps %.3f a tick" % rig.brain_relearn_keep() if rig.brain_relearn_keep() < 1.0 else "not forgetting"]),
 		"",
 		_brain_line(),
 		"",

@@ -40,6 +40,12 @@ struct PendulumCartRls {
         for (int i = 0; i < d; ++i) for (int j = 0; j < d; ++j) P[i][j] -= Px[i] * Px[j] / xPx;
         n += 1;
     }
+    // Forget: every direction of the rule becomes less certain by 1/keep, bounded by the uncertainty it was born with.
+    void forget(double keep) {
+        double top = 0; for (int i = 0; i < d; ++i) top = std::max(top, P[i][i]);
+        const double k = std::min(1.0 / keep, 1e4 / std::max(top, 1e-300));
+        if (k > 1.0) for (int i = 0; i < d; ++i) for (int j = 0; j < d; ++j) P[i][j] *= k;
+    }
 };
 
 struct PendulumCartBrainOptions {
@@ -53,6 +59,11 @@ struct PendulumCartBrainOptions {
     //   1  told: it keeps the last reading and does not learn the pole rule from a tick it did not see
     //   2  told, and it carries the angle forward on its own rule's prediction (the filter's predict step, no correction)
     int missing = 0;
+    // Re-learning (§11.12).  0 = off: the pole rule weighs every tick it has ever seen equally, so after a minute a new
+    // tick barely moves it.  Above 0: while the rule's error stays above its own usual level, the rule forgets, at
+    // keep = 1 / (1 + relearn * (z - 1)) per tick and never below relearn_floor, where z is the recent mean of the
+    // squared error over its long-run mean, each tick counted for at most 9 so that one knock is not read as a new pole.
+    double relearn = 0, relearn_floor = 0.9;
 };
 
 // The brain.  It is given: the tick length, the encoder's and the stepper's resolution, the rail's length (from the homing
@@ -96,6 +107,11 @@ public:
                     const double pred = pole_.predict(f);
                     if (graded) { last_pred_ = pred; last_err_ = change - pred; }             // diagnostics only
                     if (learn && learn_pole) {
+                        if (o_.relearn > 0 && innov_n_ >= 50 && innov_var_ > 0) {
+                            z_ += (std::min(last_err_ * last_err_ / innov_var_, 9.0) - z_) / 25.0;
+                            keep_ = std::max(o_.relearn_floor, 1.0 / (1.0 + o_.relearn * std::max(0.0, z_ - 1.0)));
+                            if (keep_ < 1.0) { pole_.forget(keep_); forgot_ += 1.0 - keep_; }
+                        }
                         innov_var_ = innov_n_ < 1 ? last_err_ * last_err_ : innov_var_ + (last_err_ * last_err_ - innov_var_) / std::min(innov_n_ + 1.0, 500.0);
                         innov_n_ += 1;
                         pole_.update(f, change);
@@ -158,6 +174,9 @@ public:
     double theta() const { return theta_; }
     double last_prediction() const { return last_pred_; }      // of the change just measured, radians
     double last_error() const { return last_err_; }
+    double relearn_level() const { return z_; }        // recent squared error over its long-run mean (1 = as usual)
+    double relearn_keep() const { return keep_; }      // 1 = not forgetting
+    double relearn_total() const { return forgot_; }   // summed (1 - keep): how much forgetting the run has done
     double innovation_sd() const { return std::sqrt(std::max(0.0, innov_var_)); }
     double term(int i) const { return i == 0 ? 1.0 - std::cos(theta_) : i == 1 ? rate_term(theta_, rate()) : cart_term(x_); }
     double candidate_mean() const { return cand_mean_; }
@@ -206,6 +225,7 @@ private:
     int have_ = 0, nb_ = 1; double theta_ = M_PI, x_ = 0, change_ = 0, dx_ = 0, acc_ = 0, prior_ = 0, last_cost_ = 0;
     double m_[3] = {0, 0, 0}; int64_t mn_ = 0;
     std::vector<double> best_;
+    double z_ = 1, keep_ = 1, forgot_ = 0;
     double last_pred_ = 0, last_err_ = 0, innov_var_ = 0, innov_n_ = 0, cand_mean_ = 0, cand_max_ = 0;
     std::vector<double> plan_theta_, plan_x_;
     int64_t coasted_ = 0; int resync_ = 0;

@@ -107,6 +107,7 @@ int main(int argc, char** argv) {
         else if (a == "--cart") o.cart_quartic = std::string(val()) == "quartic";
         else if (a == "--freeze") o.freeze = true;
         else if (a == "--rate") o.rate_up_only = std::string(val()) == "up";
+        else if (a == "--relearn") o.relearn = std::atof(val());
         else if (a == "--trace") trace = val();
         else if (a == "--start") { const std::string v = val(); start = v == "hanging" ? 1 : v == "swinging" ? 2 : 0; }
         else if (a == "--per-seed") per_seed = true;

@@ -39,6 +39,10 @@ public:
     int64_t brain_coasted() const;            // ticks the brain carried the angle on its own prediction
     void   reset_metrics();
     void   set_brain_babble(double seconds);
+    // Re-learning (plan §11.12): 0 = off.  Call before configure().
+    void   set_brain_relearn(double gain);
+    double brain_relearn_level() const;       // the pole rule's recent squared error over its long-run mean (1 = as usual)
+    double brain_relearn_keep() const;        // 1 = the rule is not forgetting
     // Step the brain that a PendulumCartBrain module in an OgmaBrain graph owns (by the module's id), so the inspector
     // shows the brain that acts.  Call before configure(); returns false if no such module is set up.  detach before the
     // OgmaBrain is freed.
@@ -98,7 +102,7 @@ private:
 
     ogma::body::PendulumCartBrainSession b_;
     bool swingup_ = false;
-    double babble_s_ = 60.0;
+    double babble_s_ = 60.0, relearn_ = 0.0;
 };
 
 }  // namespace godot

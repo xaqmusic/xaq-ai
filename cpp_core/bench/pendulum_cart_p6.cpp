@@ -38,7 +38,7 @@ namespace {
 
 struct Cfg {
     std::string perturb = "tap"; int seeds = 20, events = 20, horizon = 32, candidates = 400, jobs = 0;
-    double gap = 8, settle = 20, disturbance = 0.3, babble = 60, after = 120, length0 = 0.30;
+    double gap = 8, settle = 20, disturbance = 0.3, babble = 60, after = 120, length0 = 0.30, length1 = 0, relearn = 0;
 };
 
 struct Event { bool broke = false, fell = false, recovered = false; double recovery = 0, surprise = 0; };
@@ -55,7 +55,7 @@ const char* arm_name(Arm a) { return a == Arm::Brain ? "brain" : a == Arm::Told 
 
 RunOut run(Cfg const& c, Arm arm, double size, int seed) {
     PendulumCartParams p; p.disturbance = c.disturbance; p.pole_length = c.length0;
-    PendulumCartBrainOptions o; o.horizon = c.horizon; o.candidates = c.candidates; o.rate_up_only = true;
+    PendulumCartBrainOptions o; o.horizon = c.horizon; o.candidates = c.candidates; o.rate_up_only = true; o.relearn = c.relearn;
     o.missing = arm == Arm::Coast ? 2 : arm == Arm::Told ? 1 : 0; o.freeze = false;
     const int hz = static_cast<int>(std::lround(1.0 / p.tick_dt)), TB = static_cast<int>(c.babble * hz);
     const bool mine = arm != Arm::Reference, weight = c.perturb == "weight";
@@ -85,6 +85,7 @@ RunOut run(Cfg const& c, Arm arm, double size, int seed) {
         // make an event
         if (weight) {
             if (t == settle) { bs.set_pole_length(size); out.ev.push_back(Event{}); open = 0; open_t = t; base = std::max(err_ema, 0.25 * per_count); peak = 0; peak_left = hz / 2; was_up = holding; }
+        } else if (c.length1 > 0 && t == settle / 2) { bs.set_pole_length(c.length1);          // a second pole, before the events
         } else if (t >= settle && (t - settle) % gap == 0 && static_cast<int>(out.ev.size()) + out.not_ready < c.events) {
             const double sign = r.uniform() < 0.5 ? -1.0 : 1.0;
             if (!holding || open >= 0) ++out.not_ready;
@@ -155,6 +156,8 @@ int main(int argc, char** argv) {
         else if (a == "--after") c.after = std::atof(val());
         else if (a == "--jobs") c.jobs = std::atoi(val());
         else if (a == "--length0") c.length0 = std::atof(val());
+        else if (a == "--relearn") c.relearn = std::atof(val());
+        else if (a == "--length1") c.length1 = std::atof(val());
     }
     std::vector<double> sizes; for (auto const& s : split(sizes_s)) sizes.push_back(std::atof(s.c_str()));
     std::vector<Arm> arms; for (auto const& s : split(arms_s)) arms.push_back(s == "coast" ? Arm::Coast : s == "told" ? Arm::Told : s == "frozen" ? Arm::Frozen : s == "reference" ? Arm::Reference : Arm::Brain);
