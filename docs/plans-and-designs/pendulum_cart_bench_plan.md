@@ -1182,3 +1182,43 @@ error curve kept separately for windows that start near upright, which the probe
 **Consequence.** The demo mode keeps the fixed look-ahead; the reach is on `[F]`. §11.14's verdict stands for balance
 across poles and gains a context: REGRESSION at the hand-over from hanging with a short random phase (signal, 5 seeds).
 Re-use context: a reach curve that is taken where the pole is, or that starts when the brain takes the cart.
+
+### 11.16 The reach look-ahead under repeated knocks (2026-12-14; n = 20 seeds; operator's observation)
+
+**Observed (operator, in the scene).** With the look-ahead from the reach, it drops to about 22 ticks and does not come
+back once the pole has fallen; re-learning helps a little.
+
+**Reproduced.** Demo setting, 60 s of random motion, then 240 s with a 3 rad/s tap every 10 s, alternating sides. Mean
+look-ahead and share within 10 degrees over the last 120 s; "lost" is the number of runs under 50 %.
+
+| Pole | Re-learning | Look-ahead | Taps | Look-ahead, ticks | Within 10 degrees | Lost |
+|---|---|---|---|---|---|---|
+| 0.30 m | off | fixed 32 | none | 32 | 99.9 % | 0 |
+| 0.30 m | off | fixed 32 | every 10 s | 32 | 87.3 % | 1 |
+| 0.30 m | off | reach 17 | none | 31.4 | 99.9 % | 0 |
+| 0.30 m | off | reach 17 | every 10 s | 23.7 | 33.7 % | 16 |
+| 0.30 m | off | reach 17 | every 30 s | 26.4 | 90.4 % | 0 |
+| 0.30 m | 0.02 | reach 17 | every 10 s | 23.7 | 35.8 % | 16 |
+| 0.30 m | off | reach 17, windows holding a tap left out | every 10 s | 31.6 | 87.6 % | 1 |
+| 0.40 m from 60 s | 0.02 | fixed 32 | every 10 s | 32 | 85.5 % | 0 |
+| 0.40 m from 60 s | 0.02 | reach 17 | every 10 s | 23.4 | 24.8 % | 17 |
+| 0.40 m from 60 s | 0.02 | reach 17, windows holding a tap left out | every 10 s | 28.9 | 78.0 % | 2 |
+
+**Cause.** The reach is a mean of squared forecast errors. A knock is not in the rule's world, so every window that holds
+one carries an error of tens of degrees, and a few such windows set the mean: one tap every 10 s moves the error at 22
+ticks from 6 to about 23 degrees among windows that start upright. The look-ahead then falls to 23 ticks, which §11.13
+measured as too short for this pole (24 ticks: 61 % upright), the pole falls, and a falling or turning pole makes large
+forecast errors of its own, which keep the look-ahead short. The state holds itself. Leaving out the windows that hold a
+tap (the brain is told of the tap; a diagnostic, since the brain may not be told) brings the 0.30 m pole back to the
+fixed look-ahead's figures, which confirms the trigger. On the 0.40 m pole the same control still ends 3 ticks short of
+the fixed look-ahead and 7 points under it, so the second half of the loop (failure shortens the look-ahead) acts
+without the taps too.
+
+**Why §11.14 did not show it.** Its batteries had one tap or none after the change; this needs knocks closer together
+than the curve's memory (1000 windows, 20 s).
+
+**Verdict.** §11.14's lever: REGRESSION under knocks every 10 s (signal, n = 20), WORKING without them. Two defects in the
+measure, not in the idea of a look-ahead that ends where the rule stops seeing: a mean of squares is set by rare events
+from outside, and the error is in degrees, so it grows with how hard the pole is moving, which is largest exactly when a
+longer look-ahead is needed. Re-use context: a reach taken from the typical window (a median or a quantile, which 13 % of
+windows cannot move), and an error scaled by the motion in the window.
