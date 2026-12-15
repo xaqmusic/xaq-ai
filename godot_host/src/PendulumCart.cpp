@@ -49,12 +49,14 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     // horizon, and, with no placed start, a hand stills the pole where it hangs when the babble ends.
     // "brain_p6": the same, and the brain is told when an encoder reading is missing and carries the angle on its own
     // rule's prediction (plan §11.11).
+    // "brain_p7": the "brain_p6" brain, unchanged; the scene runs it with the stage P7 graph, whose second EPM and per-node
+    // reach reader watch it (plan §11.17).
     // "brain_demo": the "brain_p6" brain, and no hand touches the rig when the babble ends: the brain takes the cart with
     // the pole wherever it is (plan §11.12).  `placed` is ignored.
     demo_ = c == "brain_demo";
-    swingup_ = c == "brain_swingup" || c == "brain_p6" || demo_;
+    swingup_ = c == "brain_swingup" || c == "brain_p6" || c == "brain_p7" || demo_;
     PendulumCartBrainOptions o; if (swingup_) { o.rate_up_only = true; o.horizon = 32; }
-    if (c == "brain_p6" || demo_) o.missing = 2;
+    if (c == "brain_p6" || c == "brain_p7" || demo_) o.missing = 2;
     o.relearn = relearn_;
     o.reach = 64;                       // the reach probe runs as an instrument (it reads; the trace is the same without it)
     o.reach_level = reach_;
@@ -72,7 +74,7 @@ void PendulumCartNode::start(const String& controller, bool placed) {
 double PendulumCartNode::tick(double) { return b_.tick(); }
 void   PendulumCartNode::set_controller(const String& controller) {
     const std::string c = controller.utf8().get_data();
-    if (c == "brain" || c == "babble" || c == "brain_swingup" || c == "brain_p6" || c == "brain_demo") start(controller, false);
+    if (c == "brain" || c == "babble" || c == "brain_swingup" || c == "brain_p6" || c == "brain_p7" || c == "brain_demo") start(controller, false);
     else b_.drive(PendulumCartDriver::Instrument, controller_from_name(c));
 }
 void   PendulumCartNode::place() { b_.place(); }

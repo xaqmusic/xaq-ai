@@ -1169,6 +1169,41 @@ DOCS["PendulumCartSense"] = ModuleDoc(
     ),
 )
 
+DOCS["PendulumCartMeta"] = ModuleDoc(
+    title="Pendulum cart, stage P7 — what the second EPM is shown",
+    summary=(
+        "An instrument. The first level already publishes facts about its own knowing: where the pole EPM puts the "
+        "pole, how surprised that EPM is, how fast the brain thinks the pole is moving, how wrong the brain's pole rule "
+        "was a tick ago, and whether the belief over the pole EPM's nodes is sharp. This module puts those in one "
+        "vector a tick, for a second EPM to earn its nodes over. The scalars are small and spiky beside the angle, so "
+        "each is measured in units of its own usual spread. It reads the brain and changes nothing in it."
+    ),
+    formulas=(
+        "<code>out = [sin, cos, z(rate), z(log(1 + |e| / sd_e)), z(log(1 + TLE / expected TLE)), z(belief surprise), z(belief entropy)]</code><br>"
+        "<code>z(x) = weight · clip((x − running mean) / running spread, ±4)</code>, the mean and spread taken before this reading<br><br>"
+        "<b>Glossary</b> — e: the pole rule's one-tick prediction error; sd_e: its usual size; TLE: the pole EPM's error "
+        "this tick; a spike: the rule's surprise at its clip, which is how a knock from outside shows."
+    ),
+)
+
+DOCS["PendulumCartReachByNode"] = ModuleDoc(
+    title="Pendulum cart, stage P7 — the look-ahead each situation would give",
+    summary=(
+        "An instrument. Every tick the brain checks a forecast it made 64 ticks ago against what the encoder then read. "
+        "This module files each of those checks under the node of the second EPM the brain was in when the forecast "
+        "began, so every node keeps its own curve of forecast error against distance ahead. From a curve it reads a "
+        "look-ahead: the distance at which the error reaches a set level. It keeps two versions, from every window and "
+        "from the windows in which the pole rule was never sharply surprised (a knock from outside is such a surprise). "
+        "Nothing reads these numbers yet: the brain's look-ahead is the green line."
+    ),
+    formulas=(
+        "<code>rms_node(k) = √(mean over the node's windows of (forecast k ticks ahead − reading)²)</code><br>"
+        "<code>look-ahead_node = first k with rms_node(k) ≥ level</code><br><br>"
+        "<b>Glossary</b> — window: one 64-tick forecast and its check; spike-free: no tick in the window had the rule's "
+        "surprise at its clip; pooled: every node's windows together."
+    ),
+)
+
 # ------------------------------------------------------------------ the duck's look and chase loops (2026-10-12)
 DOCS["LookLoop"] = ModuleDoc(
     title="Look loop — will stopping here to look around pay off?",

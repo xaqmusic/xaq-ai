@@ -322,6 +322,7 @@ here.
 | P5 | **swing-up from hanging at rest: WORKING** (signal, n = 20). Two changes to the P4 brain, both needed: stillness asked only as far as the pole is up, and a 32-tick horizon. First hold 3.3 ± 3.8 s (median 2.3 s; reference 2.3 ± 0.5 s), every seed | §11.10 |
 | P6 | **perturbation: WORKING for the tap, skipped steps, a silent encoder and a weight within the look-ahead's reach** (signal, n = 20, about 390 events per row; §11.11). Every fall made was caught, in about 1 s. One lever, off by default: told a reading is missing, the brain carries the angle on its own rule. Open: lost encoder counts, a look-ahead that does not follow the pole. Slow re-learning: §11.12 | 2026-12-14 |
 | P6b | **re-learning: WORKING for getting back up on a changed pole** (signal, n = 20; §11.12). One lever, off by default (`relearn`, measured at 0.02). Cost: balance on the shortest pole, 94 % to 87 % | 2026-12-14 |
+| P7 | **a second EPM over the first level's own outputs: an instrument, built** (§11.17). The pole rule's own surprise marks every tap, and a reach taken from spike-free windows does not collapse under knocks (signal, n = 20). The second EPM's vocabulary bakes; PARTIAL as the source of the look-ahead | 2026-12-14 |
 | P7–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -1222,3 +1223,80 @@ measure, not in the idea of a look-ahead that ends where the rule stops seeing: 
 from outside, and the error is in degrees, so it grows with how hard the pole is moving, which is largest exactly when a
 longer look-ahead is needed. Re-use context: a reach taken from the typical window (a median or a quantile, which 13 % of
 windows cannot move), and an error scaled by the motion in the window.
+
+### 11.17 Stage P7: a second EPM over the first level's own outputs, as an instrument (2026-12-14; n = 20 seeds; operator's design)
+
+**The question.** §11.16 left the reach with two defects. The operator's proposal: a second EPM whose observation is what
+the first level already publishes about its own knowing, so that the brain has a vocabulary of situations, each with its
+own forecast-error curve and its own confidence. Built as an instrument first: the brain's commands are those of stage P6.
+
+**Built** (`configs/pendulum_cart_p7.json`, scene mode `brain_p7`, launcher entry "THE BRAIN, stage P7"):
+
+| Module | Type | What it does |
+|---|---|---|
+| `meta` | `PendulumCartMeta` (new) | one vector a tick: the pole EPM's latent (sin, cos), the brain's rate, the pole rule's one-tick error over its usual size, the pole EPM's TLE over its expected TLE, the belief filter's surprise and entropy. Each scalar is centred and scaled by its own running spread and held within 4 spreads |
+| `epm_meta` | `EPM`, identity encoder, 7 inputs | earns its nodes over that vector. The first live EPM stacked on another's outputs (register O5) |
+| `reach_by_node` | `PendulumCartReachByNode` (new) | files each finished forecast window under the `epm_meta` node it began in; keeps the curve from every window and from the windows with no spike of the pole rule's surprise; reports the look-ahead each would give |
+
+`brain_p7` runs the stage P6 brain unchanged: seed 0's trace is the stage P6 trace (`f33d9cef736e4720`) with the P7 graph
+attached, and both default traces are unchanged. The inspector has a panel for `meta` and one for `reach_by_node`.
+`OGMA_PCART_TAP_EVERY` taps the pole on a timer in any mode. Bench: `pendulum_cart_p7` (one process per seed).
+
+**Measured.** 60 s of random motion, 240 s acting on the fixed 32-tick look-ahead, 3 rad/s taps every 10 s.
+
+*Which signal marks a tap* (share of taps marked at one false alarm in a hundred; the bench knows the tap times, the
+brain does not):
+
+| Signal | 0.30 m | 0.40 m from 60 s, re-learning | 0.50 m from 60 s, re-learning |
+|---|---|---|---|
+| the pole rule's one-tick surprise | 100 % | 100 % | 100 % |
+| `epm_meta`'s TLE | 55 % | 61 % | 65 % |
+| the pole EPM's TLE | 29 % | 30 % | 23 % |
+| the belief filter's surprise | 22 % | 20 % | 19 % |
+
+`epm_meta` calls a tick novel within 3 ticks of every tap, and within 3 ticks of 22 % of places with no tap.
+
+*The look-ahead a set of windows gives at 17 degrees* (ticks; "spike-free" leaves out windows in which the rule's
+surprise reached its clip, 13 % of windows; "no tap" uses the bench's truth):
+
+| Windows | 0.30 m, no taps | 0.30 m | 0.40 m | 0.50 m |
+|---|---|---|---|---|
+| pooled, all | 31.5 | 22.1 | 21.9 | 23.2 |
+| pooled, no tap (truth) | 31.5 | 31.8 | 27.8 | 30.6 |
+| pooled, spike-free | 31.5 | 31.8 | 27.7 | 30.6 |
+| the node with most windows, all | 31.6 | 21.9 | 22.8 | 23.3 |
+| the node with most windows, spike-free | 31.6 | 31.6 | 31.1 | 32.9 |
+| by node, spike-free: least / median / most | 30 / 31 / 33 | 30 / 32 / 42 | 18 / 31 / 36 | 19 / 34 / 46 |
+
+*Is a node's error its own?* Correlation, across nodes, of a node's error at 32 ticks between alternate 10 s blocks:
+`epm_meta` -0.03 (no taps), 0.22, -0.02, 0.37; the pole EPM's nodes -0.12, -0.35, -0.69, -0.19.
+
+*Where a tap lands.* About 4 to 6 distinct `epm_meta` nodes a run take all 23 taps; each has 140 to 215 visits, 91 to
+98 % are alive at the end and 70 to 85 % baked. They are the "rule was surprised" nodes, shared with ordinary ticks.
+
+The 0.50 m column was repeated with the scalar weight at 0.25, 0.5 and 1.0 and `min_insertion_error` at 0.15, 0.3 and 0.6
+(63 to 166 nodes): the same figures to within a tick.
+
+**Reading.**
+
+1. *The knock defect is answered by one signal, with no vocabulary.* The pole rule's own one-tick surprise marks every
+   tap, and leaving out the windows that hold such a spike gives the look-ahead that the bench's truth gives (31.8
+   against 22.1). This is the legitimate form of §11.16's diagnostic: the brain is not told, it notices. The pole EPM's
+   TLE does not carry it, as predicted (a tap changes the rate, and to an EPM over the angle the next tick is a step to a
+   neighbour).
+2. *The second EPM earns a vocabulary, and on these runs it adds little to the look-ahead.* Its nodes bake, the nodes a
+   tap lands on survive, and nodes away from upright give look-aheads from 18 to 46 ticks. But the pole spends its time
+   on upright nodes that all give 30 to 33, a node's error is weakly its own (0.2 to 0.4 with taps, none without), and
+   the per-node figure differs from the pooled one only on the 0.40 m pole (31.1 against 27.7).
+3. *No set of windows gives the longer look-ahead a longer pole needs* (§11.13: about 36 ticks at 0.40 m, 44 at 0.50 m).
+   Confound: these curves span the whole acting phase, the first 60 s of it on the 0.30 m pole.
+
+**Verdict.** The instrument: WORKING (it runs beside the P6 brain without moving its trace; its panels are live). The
+second EPM as the source of the look-ahead: PARTIAL, a signal at n = 20: a vocabulary that bakes and separates the
+regimes away from upright, not yet shown to carry what the look-ahead needs. Not refuted: no lever was built on it, and
+the case it is for (a look-ahead chosen per situation on the brain's own error, stage 3 of the proposal) is not what was
+measured. Re-use context: a selection per node on the brain's own error; a scenario that spends time away from upright
+(the hand-over, the long poles).
+
+**Next lever, proposed:** the reach of §11.14 from spike-free windows only, pooled. One change, and it is the one this
+instrument measured as sufficient for the collapse of §11.16.

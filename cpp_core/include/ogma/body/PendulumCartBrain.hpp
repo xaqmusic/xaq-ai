@@ -203,6 +203,9 @@ public:
     // within 10 degrees of upright (near = true) or anywhere else.
     int    horizon_now() const { return h_; }           // the look-ahead in use, ticks
     int64_t reach_seen() const { return reach_seen_; }  // windows the running error curve has taken
+    int    reach_span() const { return o_.reach; }      // ticks a window runs (0 = the probe is off)
+    // |error| of the angle k ticks into the window that just finished (it began reach_span() ticks ago), radians
+    double reach_last(int k) const { return (k >= 1 && k < static_cast<int>(reach_last_.size())) ? reach_last_[k] : 0.0; }
     // Live: the error level, in degrees, at which the look-ahead ends (0 = the fixed `horizon`).  The plan's length changes
     // with it; the error curve is kept if the probe was already running at that span.
     void set_reach_level(double deg) {
@@ -256,6 +259,7 @@ private:
     void reach_probe() {
         const int H = o_.reach;
         if (reach_sq_[0].empty()) { reach_sq_[0].assign(H + 1, 0.0); reach_sq_[1].assign(H + 1, 0.0); reach_ms_.assign(H + 1, 0.0); }
+        if (static_cast<int>(reach_last_.size()) != H + 1) reach_last_.assign(H + 1, 0.0);
         snaps_.push_back({theta_, change_, prior_, acc_});
         if (static_cast<int>(snaps_.size()) <= H) return;
         Snap const& a = snaps_.front();
@@ -265,7 +269,7 @@ private:
             const double acc = snaps_[k].acc;                                  // what the cart did over that tick
             double f[PendulumCartRls::MAXD]; pole_features(f, th, ch, acc, up, pr);
             const double nch = pole_.predict(f); th += nch; ch = nch; pr = nch; up = acc;
-            const double e = th - snaps_[k].th; reach_sq_[b][k] += e * e;
+            const double e = th - snaps_[k].th; reach_sq_[b][k] += e * e; reach_last_[k] = std::abs(e);
             reach_ms_[k] += (e * e - reach_ms_[k]) / std::min<double>(reach_seen_ + 1.0, o_.reach_memory);   // read by reach_apply and the inspector
         }
         ++reach_n_[b]; ++reach_seen_; snaps_.pop_front();
@@ -309,7 +313,7 @@ private:
     std::vector<double> plan_theta_, plan_x_;
     int64_t coasted_ = 0; int resync_ = 0;
     struct Snap { double th, ch, pr, acc; };
-    std::deque<Snap> snaps_; std::vector<double> reach_sq_[2], reach_ms_; int64_t reach_n_[2] = {0, 0}, reach_seen_ = 0; int h_ = 25, efold_wait_ = 0;
+    std::deque<Snap> snaps_; std::vector<double> reach_sq_[2], reach_ms_, reach_last_; int64_t reach_n_[2] = {0, 0}, reach_seen_ = 0; int h_ = 25, efold_wait_ = 0;
 };
 
 // A brain that lives somewhere else (inside a bus module, so the inspector can show it) and is stepped by a run here.

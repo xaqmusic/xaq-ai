@@ -829,6 +829,9 @@ add_executable(pendulum_cart_p6 bench/pendulum_cart_p6.cpp)
 target_include_directories(pendulum_cart_p6 PRIVATE include)
 target_link_libraries(pendulum_cart_p6 PRIVATE Threads::Threads)
 
+# pendulum_cart_p7 — stage P7's instrument: a second EPM over the first level's own outputs, on one bus with the P6 brain
+add_executable(pendulum_cart_p7 bench/pendulum_cart_p7.cpp)
+target_link_libraries(pendulum_cart_p7 PRIVATE ogma_core pthread)
 add_executable(pendulum_cart_reach bench/pendulum_cart_reach.cpp)
 target_include_directories(pendulum_cart_reach PRIVATE include)
 target_link_libraries(pendulum_cart_reach PRIVATE Threads::Threads)

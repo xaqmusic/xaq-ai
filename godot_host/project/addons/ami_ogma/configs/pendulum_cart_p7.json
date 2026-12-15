@@ -1,0 +1,75 @@
+{
+  "metadata": {
+    "name": "Pendulum cart — stage P7: a second EPM over the first level's own outputs (an instrument)",
+    "description": "The stage P6 graph (sense, epm_pole, bf_pole, brain) and three instruments (docs/plans-and-designs/pendulum_cart_bench_plan.md §11.17). meta fuses what the first level publishes about its own knowing (the pole EPM's latent and TLE, the brain's rate and its pole rule's one-tick surprise, the belief filter's surprise and entropy), each scalar scaled by its own running spread; epm_meta earns its nodes over that vector; reach_by_node keeps the brain's forecast-error curve per node of epm_meta and reports the look-ahead each node's curve would give. Nothing here is read by the brain: its commands are those of stage P6.",
+    "env_target": "pendulum_cart",
+    "phase_tag": "pcart P7"
+  },
+  "version": 1,
+  "runtime": {
+    "thread_pool": "per_instance",
+    "num_threads": 0
+  },
+  "modules": [
+    {
+      "id": "sense",
+      "type": "PendulumCartSense",
+      "params": {}
+    },
+    {
+      "id": "epm_pole",
+      "type": "EPM",
+      "params": {
+        "modality_group": "pcart",
+        "modality_name": "pole",
+        "encoder_kind": "identity",
+        "input_topic": "obs.pcart.pole",
+        "projection_dim": 2,
+        "subtract_descending_prediction": false,
+        "baking_threshold": 50,
+        "min_insertion_error": 0.02,
+        "health_death_spares_baked": true
+      }
+    },
+    {
+      "id": "bf_pole",
+      "type": "BeliefFilter",
+      "params": {
+        "reality_topic": "reality.pcart.pole",
+        "obs_topic": "obs.pcart.pole_raw",
+        "head_update": "own",
+        "diag_detail": true
+      }
+    },
+    {
+      "id": "brain",
+      "type": "PendulumCartBrain",
+      "params": {}
+    },
+    {
+      "id": "meta",
+      "type": "PendulumCartMeta",
+      "params": {}
+    },
+    {
+      "id": "epm_meta",
+      "type": "EPM",
+      "params": {
+        "modality_group": "pcart",
+        "modality_name": "meta",
+        "encoder_kind": "identity",
+        "input_topic": "obs.pcart.meta",
+        "projection_dim": 7,
+        "subtract_descending_prediction": false,
+        "baking_threshold": 50,
+        "min_insertion_error": 0.3,
+        "health_death_spares_baked": true
+      }
+    },
+    {
+      "id": "reach_by_node",
+      "type": "PendulumCartReachByNode",
+      "params": {}
+    }
+  ]
+}
