@@ -241,7 +241,7 @@ def _rows(s: dict):
         ("plan error", f"{num(s, 'plan_cost'):.3g}  (field {num(s, 'candidate_mean'):.3g})"),
         ("candidates", f"{int(num(s, 'candidates'))}"),
         ("look-ahead", f"{int(num(s, 'horizon'))} ticks, blocks of {int(num(s, 'block'))}"
-                       + (f", reach {num(s, 'reach_level_deg'):.0f} deg" if num(s, 'reach_level_deg') > 0 else ", fixed")),
+                       + (f", reach {num(s, 'reach_level_deg'):.0f} deg" + (f", {int(num(s, 'reach_left_out'))} windows left out" if num(s, 'reach_spike') > 0 else "") if num(s, 'reach_level_deg') > 0 else ", fixed")),
     ]
     return rows
 

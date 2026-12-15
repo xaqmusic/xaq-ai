@@ -38,7 +38,7 @@ namespace {
 
 struct Cfg {
     std::string perturb = "tap"; int seeds = 20, events = 20, horizon = 32, candidates = 400, jobs = 0;
-    double gap = 8, settle = 20, disturbance = 0.3, babble = 60, after = 120, length0 = 0.30, length1 = 0, relearn = 0, reach_level = 0, efold = 0;
+    double gap = 8, settle = 20, disturbance = 0.3, babble = 60, after = 120, length0 = 0.30, length1 = 0, relearn = 0, reach_level = 0, efold = 0, reach_spike = 0; bool reach_fresh = false;
 };
 
 struct Event { bool broke = false, fell = false, recovered = false; double recovery = 0, surprise = 0; };
@@ -55,7 +55,7 @@ const char* arm_name(Arm a) { return a == Arm::Brain ? "brain" : a == Arm::Told 
 
 RunOut run(Cfg const& c, Arm arm, double size, int seed) {
     PendulumCartParams p; p.disturbance = c.disturbance; p.pole_length = c.length0;
-    PendulumCartBrainOptions o; o.horizon = c.horizon; o.candidates = c.candidates; o.rate_up_only = true; o.relearn = c.relearn; o.reach_level = c.reach_level; o.efold_mult = c.efold;
+    PendulumCartBrainOptions o; o.horizon = c.horizon; o.candidates = c.candidates; o.rate_up_only = true; o.relearn = c.relearn; o.reach_level = c.reach_level; o.efold_mult = c.efold; o.reach_spike = c.reach_spike; o.reach_fresh = c.reach_fresh;
     o.missing = arm == Arm::Coast ? 2 : arm == Arm::Told ? 1 : 0; o.freeze = false;
     const int hz = static_cast<int>(std::lround(1.0 / p.tick_dt)), TB = static_cast<int>(c.babble * hz);
     const bool mine = arm != Arm::Reference, weight = c.perturb == "weight";
@@ -159,6 +159,8 @@ int main(int argc, char** argv) {
         else if (a == "--length0") c.length0 = std::atof(val());
         else if (a == "--efold") c.efold = std::atof(val());
         else if (a == "--reach-level") c.reach_level = std::atof(val());
+        else if (a == "--reach-spike") c.reach_spike = std::atof(val());
+        else if (a == "--reach-fresh") c.reach_fresh = true;
         else if (a == "--relearn") c.relearn = std::atof(val());
         else if (a == "--length1") c.length1 = std::atof(val());
     }

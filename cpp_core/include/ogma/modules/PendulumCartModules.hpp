@@ -16,9 +16,29 @@
 //                     that owns the rig (ogma::body::PendulumCartBrainSession, in the Godot scene) steps that very
 //                     object.  The module's tick does nothing: it is the brain's window for the inspector, and what
 //                     it shows is the brain that acts, not a copy.  With no run attached it shows an idle brain.
+//
+// PendulumCartMeta    stage P7, an instrument (plan §11.17).  The observation of a SECOND EPM: what the first level
+//                     already publishes about its own knowing, fused into one vector a tick:
+//                         the pole EPM's latent (sin, cos)            where the pole is
+//                         the brain's rate estimate                    how fast it moves
+//                         the pole rule's one-tick error / its spread  was the rule just surprised
+//                         the pole EPM's TLE / its expected TLE        is this territory it knows
+//                         the belief filter's surprise and entropy     is the belief sharp or lost
+//                     The scalars are heavy-tailed and small beside the latent, so each is centred and scaled by its
+//                     own running spread before it is published (CLAUDE.md §0 rule 2).  It reads the brain; it
+//                     changes nothing in it.
+//
+// PendulumCartReachByNode   stage P7, an instrument.  Keeps the brain's reach (the error of its own forecasts k ticks
+//                     ahead, plan §11.13) per node of the second EPM: each finished window is filed under the node
+//                     that was the winner when the window began.  It reports the look-ahead each node's own curve
+//                     would give, from every window and from the windows with no spike of the pole rule's own surprise
+//                     (a knock shows there within a tick, plan §11.17).  Nothing reads it yet.
 #pragma once
 
+#include <deque>
+#include <map>
 #include <string>
+#include <vector>
 #include <nlohmann/json.hpp>
 
 #include "ogma/Module.hpp"
@@ -65,6 +85,59 @@ public:
 private:
     body::PendulumCartBrain brain_;
     std::string key_;
+};
+
+class PendulumCartMeta : public Module {
+public:
+    static constexpr int kDim = 7;
+    static const char* feature_name(int i);
+    std::string_view       type_name()      const override { return "PendulumCartMeta"; }
+    std::vector<TopicSpec> input_topics()   const override;
+    std::vector<TopicSpec> output_topics()  const override;
+    ParamSchema            params_schema()  const override;
+    ParamMap               current_params() const override;
+    void on_setup(Bus* bus, ParamMap const& params) override;
+    void tick(uint64_t tick_id) override;
+    nlohmann::json snapshot_state() const override;
+    nlohmann::json diag_snapshot() const override { return snapshot_state(); }
+    double raw(int i) const { return raw_[i]; }        // before the scaling
+    double scaled(int i) const { return out_[i]; }     // as published
+
+private:
+    std::string brain_id_ = "brain", reality_topic_ = "reality.pcart.pole", belief_topic_ = "belief.bf_pole", output_topic_ = "obs.pcart.meta";
+    double memory_ = 5000.0, clip_ = 4.0, weight_ = 0.5;
+    bool   fresh_ = false;
+    double sin_ = 0, cos_ = -1, tle_ = 0, tle_expected_ = 0, bf_surprise_ = 0, bf_entropy_ = 0;
+    double raw_[kDim] = {0}, out_[kDim] = {0}, mean_[kDim] = {0}, var_[kDim] = {0}, n_ = 0;
+    uint64_t ticks_ = 0;
+};
+
+class PendulumCartReachByNode : public Module {
+public:
+    // n, sq: every window; nq, sqq: the windows in which the pole rule's surprise never reached `spike_at`
+    struct Stat { int64_t n = 0, nq = 0; std::vector<double> sq, sqq; bool baked = false, pruned = false; };
+    std::string_view       type_name()      const override { return "PendulumCartReachByNode"; }
+    std::vector<TopicSpec> input_topics()   const override;
+    std::vector<TopicSpec> output_topics()  const override { return {}; }
+    ParamSchema            params_schema()  const override;
+    ParamMap               current_params() const override;
+    void on_setup(Bus* bus, ParamMap const& params) override;
+    void tick(uint64_t tick_id) override;
+    nlohmann::json snapshot_state() const override;
+    nlohmann::json diag_snapshot() const override { return snapshot_state(); }
+    std::map<int, Stat> const& stats() const { return stats_; }
+    int  winner() const { return winner_; }
+    int  lookahead_of(Stat const& s, bool quiet = true) const;   // first k where the node's rms error reaches the level; 0 = too few windows
+    Stat const& pooled() const { return pooled_; }
+    int64_t filed() const { return filed_; }
+
+private:
+    std::string brain_id_ = "brain", reality_topic_ = "reality.pcart.meta", meta_topic_ = "obs.pcart.meta";
+    double level_deg_ = 17.0, spike_at_ = 2.0; int64_t min_windows_ = 50;
+    bool   spike_now_ = false; std::deque<char> spikes_; Stat pooled_;
+    int    winner_ = -1; bool fresh_ = false, baked_now_ = false; std::vector<int> pruned_now_;
+    std::deque<int> ring_; int64_t seen_ = 0, filed_ = 0;
+    std::map<int, Stat> stats_;
 };
 
 }  // namespace ogma
