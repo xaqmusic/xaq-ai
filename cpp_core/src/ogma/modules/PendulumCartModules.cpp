@@ -132,10 +132,14 @@ nlohmann::json PendulumCartBrainModule::snapshot_state() const {
     for (double th : b.plan_theta()) pa.push_back(std::remainder(th, 2.0 * M_PI) * kDeg);
     for (double x : b.plan_x()) px.push_back(x);
     const auto& o = b.options();
-    for (int k = 0; k < o.horizon; ++k) { const auto& seq = b.plan_commands(); if (seq.empty()) break; pu.push_back(seq[std::min<size_t>(seq.size() - 1, size_t(k / std::max(1, o.block)))]); }
+    for (int k = 0; k < b.horizon_now(); ++k) { const auto& seq = b.plan_commands(); if (seq.empty()) break; pu.push_back(seq[std::min<size_t>(seq.size() - 1, size_t(k / std::max(1, o.block)))]); }
     j["plan_angle_deg"] = pa; j["plan_cart_m"] = px; j["plan_command"] = pu;
     j["candidate_mean"] = b.candidate_mean(); j["candidate_max"] = b.candidate_max();
-    j["horizon"] = o.horizon; j["block"] = o.block; j["candidates"] = o.candidates; j["tick_dt"] = dt; j["travel"] = b.travel();
+    // the look-ahead in use, and the error of the rule's own forecasts k ticks ahead over recent windows (plan §11.14)
+    nlohmann::json rr = nlohmann::json::array();
+    for (int k = 1; k <= o.reach && b.reach_seen() > 0; ++k) rr.push_back(b.reach_recent_rms(k) * kDeg);
+    j["reach_rms_deg"] = rr; j["reach_level_deg"] = o.reach_level; j["reach_windows"] = b.reach_seen(); j["horizon_fixed"] = o.horizon;
+    j["horizon"] = b.horizon_now(); j["block"] = o.block; j["candidates"] = o.candidates; j["tick_dt"] = dt; j["travel"] = b.travel();
     return j;
 }
 

@@ -320,7 +320,9 @@ here.
 | P2, the tail | **explained** (§11.7, operator's hypothesis): the EPM's health sweep was pruning earned nodes, orphaning their rules. With `health_death_spares_baked` on, raw node rules read 4.55 ± 0.55° at half a second (floor 3.9°) at 17 and at 31 nodes | 2026-12-11 |
 | P4 | **built, a signal** (§11.8): from a placed start the brain holds the pole 99.0 % of three minutes on its own learned rules, against 1–3 % for the one-tick floors and 100 % for the reference. In the Godot scene and the launcher from 2026-12-11 (key 6; bench and scene traces match) | 2026-12-11 |
 | P5 | **swing-up from hanging at rest: WORKING** (signal, n = 20). Two changes to the P4 brain, both needed: stillness asked only as far as the pole is up, and a 32-tick horizon. First hold 3.3 ± 3.8 s (median 2.3 s; reference 2.3 ± 0.5 s), every seed | §11.10 |
-| P6–P9 | not started | |
+| P6 | **perturbation: WORKING for the tap, skipped steps, a silent encoder and a weight within the look-ahead's reach** (signal, n = 20, about 390 events per row; §11.11). Every fall made was caught, in about 1 s. One lever, off by default: told a reading is missing, the brain carries the angle on its own rule. Open: lost encoder counts, a look-ahead that does not follow the pole. Slow re-learning: §11.12 | 2026-12-14 |
+| P6b | **re-learning: WORKING for getting back up on a changed pole** (signal, n = 20; §11.12). One lever, off by default (`relearn`, measured at 0.02). Cost: balance on the shortest pole, 94 % to 87 % | 2026-12-14 |
+| P7–P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
 velocity reading is the path state (decision 2, §4.1). Rig choices made in P0 that the plan had left unsaid: the drive clips a
@@ -721,6 +723,7 @@ disturbance 1.0. After a tip the brain brings the pole back up by itself: over 6
 | disturbance 1.0 (reference: 99.7 %, 0 tips) | 65.2 ± 16.5 | 28.4 | 0 / 20 |
 | babble 5 s / 10 s / 20 s | 89.7 / 91.2 / 96.7 | 2.4 / 2.9 / 0.8 | 12 / 11 / 14 |
 | learning frozen at the placement | 98.7 | 0.4 | 13 / 20 |
+| the same, re-measured 2026-12-14 with the frozen brain fed its own prediction (§11.11, harness note) | 99.1 | 0.2 | 17 / 20 |
 | error terms not scaled by their spread | 1.5 | 1.0 | 0 / 20 |
 | horizon 15 ticks | 5.4 | 22.0 | 0 / 20 |
 | horizon 40 ticks | 86.2 (within 10°: 98.2) | 0 | 20 / 20 |
@@ -856,3 +859,326 @@ The P4 default is unchanged (trace hash `5cbba30da33ac3ab`).
 **Watching it.** Launcher → "Pendulum cart" → mode "THE BRAIN, swing-up (stage P5)", start "Hanging". Headless:
 `OGMA_PCART_CONTROLLER=brain_swingup OGMA_PCART_PLACED=0`. Scene and bench agree (seed 0: hash `f33d9cef736e4720`, first
 hold 3.3 s).
+
+### 11.11 P6 results: perturbation (2026-12-14; n = 20 seeds, about 390 events per row, disturbance 0.3)
+
+Bench: `cpp_core/bench/pendulum_cart_p6.cpp`. Each run is the P5 run (60 s of babble, a hand stills the pole where it hangs,
+the swing-up setting of §11.10). From 20 s after the brain takes the cart, an event is made every 8 s while the pole is up
+(within 10° for the last second), up to 20 per run. Nothing tells the brain an event happened. Per event: whether the pole
+left the 10° band, whether it fell (passed 45°), and the time until it was back within 10° to stay for a second.
+"Surprise" is the largest one-tick prediction error of the brain's pole rule in the half second after the event, over its
+mean level in the two seconds before.
+
+**Base rate (a sham event, nothing done).** The pole leaves the band on its own after 2.1 % of events and never falls;
+surprise reads 2.6. Every row below is read against that.
+
+**The perturbations, as built on the rig.**
+
+| Perturbation | What happens on the rig | What the brain's readings show |
+|---|---|---|
+| tap | the pole's rate jumps | the next encoder change is not the one predicted |
+| skipped steps | the cart falls behind by a length of belt over one tick, as a dip in its speed that the pole feels | the step count stays ahead of the cart by that length from then on |
+| silent encoder | no reading arrives for a stretch; the counter itself keeps counting, so the first reading back is right | the last reading repeated, unless the brain is told |
+| lost counts | the same, and the motion during the gap is never counted | every later reading is wrong by that motion |
+| weight | a second weight on a point-mass pole changes where the combined weight sits, so the effective length changes | the pole rule's predictions are off until it re-learns |
+
+**Taps.** Size is the jump in the pole's rate.
+
+| Tap (rad/s) | Brain: left the band | Brain: fell | Brain: back in, median (90th pct) | Reference: fell | Reference: back in, median (90th pct) | Surprise |
+|---|---|---|---|---|---|---|
+| 0.5 | 11 % | 0 % | 0 s (0.2) | 0 % | 0 s | 7 |
+| 1 | 50 % | 0.5 % | 0.2 s (0.4) | 0 % | 0 s | 15 |
+| 2 | 99 % | 67 % | 1.1 s (1.3) | 0 % | 0.3 s (0.4) | 29 |
+| 3 | 100 % | 100 % | 1.1 s (1.2) | 35 % | 0.6 s (2.2) | 41 |
+| 4 | 100 % | 100 % | 1.0 s (1.1) | 100 % | 1.6 s (2.9) | 54 |
+| 8 | 100 % | 100 % | 0.9 s (1.0) | 100 % | 1.2 s (2.6) | 103 |
+
+- **Catches per fall.** Over the five tap sizes from 2 rad/s up the pole fell about 1 790 times and the brain brought it back
+  every time, in about one second, without touching a rail end. This is the number §11.10 could not give.
+- **The reference holds through larger taps** (no falls at 2 rad/s, where the brain falls on two in three). Once the pole
+  does fall, the brain is the faster and tidier of the two: the reference takes 1.2 to 1.6 s and runs the cart into a rail
+  end 8 to 37 times a run, because its swing-up does not look at the rail.
+- **Why the brain falls at 2 rad/s is open.** Four times the candidates (1 600) moves it from 67 % to 58 %, so the search
+  budget is not the main cause.
+- **Surprise scales with the tap** (7 to 103 against 2.6), as it must: the error is the jump times the tick.
+
+**Skipped steps.** Up to 2 cm lost at once: no falls (12 % leave the band, back at once). 5 cm: every event is a fall, for
+the reference as well, caught in 1.0 s. The step count ends each run 3 to 150 mm wrong and nothing corrects it. With
+random signs that did not reach a rail end here; one-sided skips would. The channel that carries the truth is the limit
+switches, which the brain does not yet use to re-home (open).
+
+**A silent encoder: the lever of this stage.** Three arms. *Not told*: the brain is handed the last reading again, as a bus
+that repeats a stale value does. *Told*: it knows the reading is missing, keeps the last one, and does not learn the pole
+rule from a tick it did not see. *Coasts*: told, and it carries the angle forward on its own rule's prediction, which is
+the filter's predict step with no correction (option `missing`, 0 / 1 / 2, default 0).
+
+| Silent for | Not told: fell | whole-run upright | Told: fell | whole-run upright | Coasts: fell | whole-run upright |
+|---|---|---|---|---|---|---|
+| 0.06 s | 0.8 % | 93.6 % | 0.8 % | 93.5 % | 0 % | 94.6 % |
+| 0.1 s | 7 % | 90.8 % | 10 % | 90.3 % | 0 % | 94.3 % |
+| 0.2 s | 51 % | 83.9 % | 65 % | 82.5 % | 0 % | 94.3 % |
+| 0.4 s | 89 % | 66.3 % | 96 % | 78.5 % | 12.5 % | 91.0 % |
+| 1.0 s | 100 % | 14.3 % | 100 % | 73.7 % | 96 % | 80.4 % |
+
+- **Two separate effects, and the middle arm separates them.** Learning from a reading that did not arrive is what wrecks a
+  run: at 1.0 s the untold brain is upright 14 % of the whole run and 13 events never recover, while the told brain, which
+  falls just as often, comes back in 1.9 s and is upright 74 %. Riding through the gap is the prediction's doing: at 0.2 s
+  the told brain falls on 65 % of events and the coasting brain on none.
+- **The coast's reach is about 0.2 s without a fall and 0.4 s with one fall in eight.** At a full second it falls like the
+  others and recovers (1.7 s).
+- **Off, or on with no reading missing, nothing changes**: the three arms give identical tables under taps, and the scene's
+  trace hash is the swing-up one.
+
+**Lost counts (harder than the plan asked; open).** If the counter itself was off, the brain's upright moves by whatever
+the pole did during the gap, and stays moved: after 20 gaps of 0.06 s the reading is 6 to 7° wrong, of 0.1 s 10 to 18°.
+Whole-run upright falls to 83 % and 50 % (not told), 85 % and 76 % (coasting), and collapses beyond. Coasting helps only
+by making the gaps quieter. The prior's reference is the encoder's zero, and nothing re-anchors it. The channel exists:
+gravity. Upright is where the brain's own rule says a still pole on a still cart stays still, and that can be read from
+the rule's weights. Not built.
+
+**A weight added: the re-inference test.** The pole's effective length changes once, 20 s after the brain takes the cart.
+The control is the same brain with learning switched off after the babble.
+
+| New length (from 0.30 m) | Within 10°, first 10 s after: learning / off | Within 10°, last 30 s of 120: learning / off | Prediction error (counts): before, first 10 s, late, learning | the same, learning off |
+|---|---|---|---|---|
+| 0.15 | 99.8 % / 94.9 % | 94.4 % / 94.9 % | 0.54, 1.37, 0.68 | 0.54, 2.47, 2.57 |
+| 0.20 | 100 % / 95.0 % | 98.5 % / 95.0 % | 0.54, 0.81, 0.57 | 0.54, 0.99, 0.97 |
+| 0.40 | 92.0 % / 66.1 % | **99.9 % / 40.0 %** | 0.54, 0.71, 0.53 | 0.54, 1.13, 1.49 |
+| 0.50 | 31.8 % / 17.8 % | 45.0 % / 9.4 % | 0.54, 1.53, 0.68 | 0.54, 2.60, 2.75 |
+| 0.60 | 13.1 % / 14.4 % | 12.5 % / 7.8 % | 0.54, 1.99, 0.86 | 0.54, 3.13, 3.39 |
+
+- **At 0.40 m the plan's gate is met in full**: the prediction error rises, the rule re-learns (the error returns to its
+  old level), and the hold returns, while the brain that cannot re-learn decays to 40 %. A shorter pole is held by either
+  brain; only the learner's error comes back down.
+- **At 0.50 m and beyond two limits show, and they are different limits.**
+  1. *The look-ahead is tuned to the pole.* A brain that babbles on a 0.50 m pole from the start, with nothing changed
+     mid-run, is within 10° only 43 % of the time at 32 ticks and 93 % at 40. The 32 ticks of §11.10 are about 3.7 of the
+     0.30 m pole's own time constants (√(L/g) = 0.175 s); the same multiple for 0.50 m is 41 ticks. The brain could read
+     that time constant from its own rule. Not built.
+  2. *Re-learning is slow.* With 40 ticks and 400 s after the change, every seed comes back and the last 30 s read 99.5 %,
+     but the median time back is 100 s. The rule weighs each new reading against everything it has seen, so 20 s of a new
+     pole count for little against 80 s of the old one. Opening the rule to new readings when its own error stays high
+     is the lever. Not built.
+- **The reference is not told the new length either**, and holds to 0.50 m on the true state; at 0.60 m it fails too.
+
+**Harness notes.**
+- *The "learning off" control was not a faithful copy before today.* A tick without learning fed the measured change into
+  the rule's "own earlier prediction" input, which no learning run ever did. The rule now predicts on every tick. This
+  moves the frozen row of §11.8 (re-measured there) and nothing else: the default P4 hash `5cbba30da33ac3ab` and the
+  swing-up hash `f33d9cef736e4720` are unchanged, in the bench and in the scene.
+- *The first battery made events only during strict holds* and so skipped 40 % of them, because the swing-up setting
+  breaks the 1 rad/s condition often while holding (§11.10). Events and recovery are now read on the 10° band.
+
+**Verdict.** Perturbation, with re-inference shown against a brain that cannot re-learn: **WORKING** for taps, skipped
+steps, a silent encoder up to 0.4 s with the coast, and a weight that keeps the pole within the look-ahead's reach.
+**PARTIAL** for larger weights (re-learning works and is slow; the look-ahead does not follow the pole). **Open** for lost
+counts. A signal at 20 fixed seeds; the event counts (about 390 per row, 1 790 falls) are enough for the rates quoted.
+The operator watched it on 2026-12-14: the keys and the display work; the observation that followed is §11.12.
+
+**Watching it.** Launcher → "Pendulum cart" → mode "THE BRAIN, perturbations (stage P6)", start "Hanging". Keys: `[T]` tap
+3 rad/s, `[W]` pole length 0.40 / 0.20 / 0.30 m, `[K]` the motor skips 2 cm, `[E]` the encoder silent for 0.4 s. The HUD
+shows the pole's length, how far the step count is from the cart, and how many ticks the brain carried on its own
+prediction. Headless: `OGMA_PCART_CONTROLLER=brain_p6`.
+
+### 11.12 Re-learning after a change (2026-12-14; n = 20 seeds, disturbance 0.3; operator's observation)
+
+**The observation.** In the scene the operator changed the pole's length with `[W]`, saw the pole stay up, tapped it with
+`[T]`, and saw the brain unable to get it back up. §11.11's length table had graded only "stays balanced through the
+change".
+
+**Reproduced.** New bench option `--length1 L`: the length changes once, half way through the settle time, before the
+events. One 3 rad/s tap 10 s after the change, then 120 s:
+
+| pole | recovery median | p90 | never back |
+|---|---|---|---|
+| 0.30 m, unchanged | 1.04 s | 1.20 s | 0 of 19 |
+| changed to 0.40 m | 8.6 s | 16.9 s | 0 of 16 |
+| changed to 0.20 m | 28 s | 64 s | 1 of 18 |
+| 0.40 m, learning off | | | only 2 of 20 runs were balanced to be tapped; 1 of those never back |
+| 0.20 m, learning off | | | 18 of 19 never back |
+
+**Why.** While the pole is balanced the rule sees only motion within a few degrees of upright and re-learns there. Its
+picture of the rest of the swing is the old pole's, and the first fall is the first data on it. The rule weighs every tick
+it has seen equally, so after a minute a new tick barely moves it. A longer look-ahead does not help (40 ticks: 9.6 s and
+25 s).
+
+**The lever.** `PendulumCartBrainOptions::relearn` (0 = off, byte-identical: both seed-0 hashes unchanged in bench and
+scene). The rule keeps a recent mean (25 ticks) of its squared error over its long-run mean (500 ticks), each tick counted
+for at most 9 so one knock is not read as a new pole. While that ratio z is above 1 the rule forgets: its uncertainty is
+divided by keep = 1 / (1 + relearn (z - 1)), never below 0.9 a tick, and never above the uncertainty it was born with.
+The signal is the rule's own error against its own history; the gain and the floor are constants.
+
+Gain, on the one-tap test (recovery median, s):
+
+| relearn | after 0.40 m | after 0.20 m | unchanged pole |
+|---|---|---|---|
+| 0 | 8.6 | 28 | 1.04 |
+| 0.02 | 2.4 | 2.4 | 1.08 |
+| 0.1 | 2.0 | 1.0 | 1.12 |
+| 0.5 | 2.0 | 1.6 | 1.34 |
+
+0.02 is the setting measured below: the smallest that gives the effect, and the one with no cost on the unchanged pole.
+
+**The full set at 0.02, against 0.**
+
+| test | off | on |
+|---|---|---|
+| swing-up (§11.10): upright % / first hold s / longest hold s | 94.4 / 3.3 / 9.4 | 95.2 / 2.9 / 11.7 |
+| taps on the unchanged pole, 3 rad/s: recovery median / mean | 1.08 / 1.19 | 1.08 / 1.38 |
+| taps, 2 rad/s: fell % | 66.9 | 70.0 |
+| 20 taps after 0.40 m: recovery median / mean / p90; events not ready | 1.42 / 3.15 / 6.74; 52 | 1.22 / 1.52 / 2.40; 8 |
+| 20 taps after 0.20 m: the same | 1.34 / 5.15 / 7.36; 147 | 0.94 / 1.22 / 2.22; 113 |
+| silent encoder, coast, 0.4 s: fell % | 12.5 | 14.1 |
+| length to 0.15 m, within 10 deg: first 10 s / last 30 s | 99.8 / 94.4 | 90.5 / 86.7 |
+| length to 0.20 m | 100 / 98.5 | 99.0 / 96.4 |
+| length to 0.40 m | 92.0 / 99.9 | 98.8 / 95.7 |
+| length to 0.50 m | 31.8 / 45.0 | 80.9 / 53.2 |
+| length to 0.60 m | 13.1 / 12.5 | 47.1 / 29.9 |
+| prediction error after a length change, counts, first 10 s (before: 0.52-0.54) | 0.71 to 1.99 | 0.58 to 0.81 |
+
+**Reading.** Getting back up on a changed pole goes from many seconds to about the unchanged pole's time, and the
+unchanged pole is not moved. Two things it does not do. On the shortest pole balance late in the run is worse (94.4 to
+86.7 %; 0.40 m: 99.9 to 95.7 %): not diagnosed. On 0.50 and 0.60 m the rule's error returns to its level before the change
+within 10 s and balance still does not hold late, so what is missing there is not the rule: it is the look-ahead that
+does not follow the pole (§11.11).
+
+**Verdict.** WORKING for recovery from a fall on a changed pole, 0.20 and 0.40 m, 3 rad/s tap. Signal: 20 fixed seeds.
+PARTIAL as a general setting, for the cost on the 0.15 m pole. Off by default. Re-use context for the cost: read which
+weights move while the short pole is balanced and the rule forgets.
+
+**Watched** (operator, 2026-12-14, `OGMA_PCART_RELEARN=0.02`, the stage P6 mode): the length changed by hand during the
+random motion and again under the brain, then taps; the pole came back "in a reasonable amount of time". That run's brain
+had seen three lengths before it acted, which the bench has not measured.
+
+**The demo mode** (2026-12-14). Launcher mode "THE BRAIN, demo" (`OGMA_PCART_CONTROLLER=brain_demo`): the stage P6 brain
+with re-learning at 0.02, and no hand on the rig when the random motion ends: the brain takes the cart with the pole
+wherever it is. The start option is not used. `[L]` switches re-learning off and on in any mode (the gain is now live);
+the HUD's "re-learning" line shows the rule's squared error against its usual level and when it is forgetting. Headless,
+seeds 0, 1, 2, 3, 42: first hold 3.2, 1.8, 3.1, 1.1, 1.0 s after the hand-over, 99.4 to 99.6 % within 10 degrees over
+180 s, no stop hits. The two default hashes are unchanged. `[L]` has not been pressed in a window.
+
+### 11.13 The look-ahead: what the brain can measure about it (2026-12-14; n = 20 seeds; an instrument, no behaviour changed)
+
+The operator's requirement: the look-ahead is to be learned, not set by hand. Before building, two quantities the brain can
+measure about itself were logged against the look-ahead each pole in fact needs.
+
+**The answer key.** Brain born on each pole, swing-up from hanging, upright % over the run by look-ahead (ticks):
+
+| pole | 16 | 20 | 24 | 28 | 32 | 36 | 40 | 44 | 48 | 52 | 56 | 64 |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 0.20 m | 7.9 | 91.6 | 94.7 | 88.9 | 80.0 | | 57.8 | | 38.5 | | | 17.2 |
+| 0.30 m | | | 61.0 | 95.1 | 93.2 | 88.9 | 83.7 | | 68.8 | | | 29.6 |
+| 0.40 m | | | 4.1 | | 91.4 | 91.2 | 85.2 | | 83.4 | | | 46.2 |
+| 0.50 m | | | 5.7 | | 39.7 | | 86.7 | 86.6 | 84.9 | | | 62.9 |
+| 0.60 m | | | 1.8 | | 9.6 | | 48.5 | 59.0 | 61.0 | 60.0 | 58.3 | 51.2 |
+
+Each pole has a best look-ahead. Too short fails at a sharp edge; too long decays slowly (0.20 m: 95 % at 24, 17 % at 64).
+The 0.60 m pole is flat near 60 % from 44 to 56 ticks: there the look-ahead is not what limits it (§11.11 had said it
+was; that holds for 0.50 m only).
+
+**Two self-measured quantities** (`pendulum_cart_reach`; option `reach`, off by default, hashes unchanged):
+
+- *The rule's own time constant*: ticks for a small lean to grow e-fold with the cart at rest, rolled through the learned
+  weights.
+- *The rule's reach*: each tick the rule is rolled forward from where the pole was K ticks ago, along what the cart then
+  did, and compared with the angle then read. Rms error by K, reference driving with a 3 rad/s tap every 8 s; windows
+  that began away from upright.
+
+| pole | best look-ahead | e-fold, ticks | 2.1 x e-fold | error at K = 16 / 32 / 48, deg | K where error passes 10 deg | passes 17 deg |
+|---|---|---|---|---|---|---|
+| 0.20 m | 20-28 | 11.9 | 25 | 3.3 / 30 / 165 | 24 | 27 |
+| 0.30 m | 28-32 | 14.4 | 30 | 2.7 / 17 / 84 | 28 | 32 |
+| 0.40 m | 32-36 | 16.6 | 35 | 2.2 / 11 / 46 | 32 | 36 |
+| 0.50 m | 40-44 | 21.9 | 46 | 2.3 / 8.1 / 29 | 35 | 41 |
+| 0.60 m | 44-56, flat | 26.2 | 55 | 2.2 / 7.1 / 22 | 37 | 44 |
+
+**Reading.** Both quantities move with the pole and either lands inside the best range on 0.20 to 0.50 m. Neither is free of
+a constant: the time constant needs a multiplier (2.1 here) and the reach needs an error level (17 degrees here), each
+fitted on these five poles. The data do not separate them. The brain at its working setting plans through an uncorrected
+error of about 17 degrees at the end of its look-ahead; re-planning every tick is what makes that usable.
+
+**Verdict.** No lever yet. IN_FLIGHT: which constant, and where it comes from, is open. 0.60 m needs its own diagnosis.
+
+### 11.14 The look-ahead from the rule's reach (2026-12-14; n = 20 seeds; operator's choice of §11.13's two)
+
+**The lever.** `PendulumCartBrainOptions::reach_level` (degrees; 0 = off, both seed-0 hashes unchanged). The reach probe of
+§11.13 runs on every tick over 64 ticks and keeps a running mean square of the rule's rolled-forward error at each distance
+(last 1000 windows, 20 s). The look-ahead is the first distance at which that error reaches the level. It starts at
+`horizon` until the probe has 100 windows, which the random motion supplies. Comparison arm, built to grade the choice:
+`efold_mult`, the look-ahead as a multiple of the rule's own time constant. Bench: `--reach-level`, `--efold`.
+
+**Born on each pole**, swing-up from hanging, upright % (look-ahead the lever settled at, ticks):
+
+| pole | fixed 32 | best fixed (§11.13) | reach 8 deg | 12 | 17 | 24 | time constant x 1.8 | x 2.1 |
+|---|---|---|---|---|---|---|---|---|
+| 0.20 m | 80.0 | 94.7 | 95.1 | 90.7 | 86.2 (28) | 80.7 | 92.9 (20) | 95.0 (24) |
+| 0.30 m | 93.2 | 95.1 | 96.4 | 94.6 | 91.5 (32) | 89.0 | 70.5 (24) | 93.9 (29) |
+| 0.40 m | 91.4 | 91.4 | 60.7 | 87.9 | 93.0 | 87.0 | 52.1 (28) | 83.3 (34) |
+| 0.50 m | 39.7 | 86.7 | 35.9 | 71.1 | 83.7 (38) | 85.1 | 44.8 (32) | 81.6 (38) |
+| 0.60 m | 9.6 | 61.0 | 15.3 | 34.4 | 49.2 | 55.3 | 24.9 (37) | 48.2 (43) |
+
+**The length changed mid-run** (§11.11's battery, re-learning 0.02), within 10 degrees in the last 30 s, %:
+
+| new length | fixed 32 | reach 17 deg | time constant x 2.1 |
+|---|---|---|---|
+| 0.15 m | 86.7 | 96.4 | 98.9 |
+| 0.20 m | 96.4 | 98.8 | 99.5 |
+| 0.40 m | 95.7 | 97.1 | 92.9 |
+| 0.50 m | 53.2 | 88.5 | 78.9 |
+| 0.60 m | 29.9 | 69.7 | 62.2 |
+
+The look-ahead followed the pole: 26, 28, 35, 37, 40 ticks at the end of the run for 0.15 to 0.60 m. The cost §11.12 found
+on the short pole (87 %) is gone with it.
+
+**One tap after a length change** (§11.12's test), recovery median / p90, s:
+
+| new length | fixed 32 | reach 17 deg | time constant x 2.1 |
+|---|---|---|---|
+| 0.20 m | 2.4 / 5.6 | 4.3 / 9.0 | 4.2 / 16.6 |
+| 0.40 m | 2.4 / 5.0 | 2.8 / 7.2 | 4.5 / 13.0 |
+| 0.50 m | 3.8 / 5.6 | 3.6 / 24.8 | 2.7 / 33.9 |
+
+**Reading.** At one level, 17 degrees, the reach lever holds every pole from 0.15 to 0.50 m where the fixed look-ahead holds
+0.20 to 0.40 m, and it doubles 0.60 m. It does not reach the best fixed look-ahead on every pole: the level each pole would
+like differs (short poles 8, long poles 24), so the level is a real constant, with a broad middle (12 to 24 holds 0.20 to
+0.40 m above 80 %). The time constant arm is as good at 2.1 and collapses at 1.8, so its constant is the touchier of the
+two. Cost of the reach lever: getting back up after a change is slower than with the fixed look-ahead on the 0.20 m pole,
+and its slowest cases are slower on 0.50 m.
+
+**Verdict.** WORKING for balance across poles and through a length change, at 17 degrees. Signal: 20 fixed seeds. PARTIAL:
+the level is a fitted constant, recovery after a change is slower in places, and 0.60 m is not held. Off by default. Open:
+a level taken from the brain's own quantities; why 0.60 m stops near 60 to 70 %.
+
+### 11.15 The look-ahead and its error band in the inspector, and what the hand-over showed (2026-12-14; 5 seeds, a signal)
+
+**Built.** The scene's brain runs the reach probe as an instrument in every brain mode (it reads; both default traces are
+unchanged with it running). The brain's panel in the inspector draws three things from it:
+
+- on the plan, a band round the predicted angle: the rms error of the rule's own forecasts that far ahead over recent
+  windows. It is measured, from forecasts the rule made and what the encoder then read; it is not a spread propagated
+  through the rule.
+- a new plot, the error against the distance ahead out to 64 ticks, with the level at which the look-ahead ends (red) and
+  the look-ahead in use (white).
+- the look-ahead in the readout, and whether it is fixed or set from the reach.
+
+The scene has `OGMA_PCART_REACH` (degrees, default 0) and `[F]`, which switches between the fixed look-ahead and the reach
+at 17 degrees on a live brain; the HUD carries a look-ahead line. `PendulumCartBrain::set_reach_level` is the live setter.
+
+**Found: the reach lever is slower at the hand-over from a hanging pole.** Demo mode (no hand on the rig), headless, seeds
+0, 1, 2, 3, 42, 60 s after the hand-over:
+
+| Random phase | Look-ahead | Seconds to the first hold, by seed | Within 10 degrees |
+|---|---|---|---|
+| 12 s | fixed 32 | 1.1, 0.7, 1.3, 0.4, 0.7 | 98.3 to 99.7 % |
+| 12 s | reach 17 | 5.2, 5.2, 5.3, never, 5.1 | 94.7 to 98.2 %, and 0.6 % on the seed that never rose |
+| 60 s | fixed 32 | 3.2, 1.8, 3.1, 1.1, 1.0 | 98.5 to 99.0 % |
+| 60 s | reach 17 | 2.3, 4.0, 3.0, 5.6, 1.0 | 95.0 to 99.0 % |
+
+At the hand-over after 12 s the look-ahead read 54 ticks. The error curve is then made of windows from the random phase,
+where the pole hangs and swings, and those the rule forecasts well a long way ahead; §11.13 showed that a look-ahead that
+is too long costs as much as one that is too short. This reading is a hypothesis: it is not tested (the test is the
+error curve kept separately for windows that start near upright, which the probe already takes).
+
+**Consequence.** The demo mode keeps the fixed look-ahead; the reach is on `[F]`. §11.14's verdict stands for balance
+across poles and gains a context: REGRESSION at the hand-over from hanging with a short random phase (signal, 5 seeds).
+Re-use context: a reach curve that is taken where the pole is, or that starts when the brain takes the cart.

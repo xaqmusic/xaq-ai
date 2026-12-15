@@ -331,6 +331,8 @@ public:
     }
     void hang() { rig_.reset(); ekf_.reset(); ref_.reset(); }
     void tap(double d_omega) { rig_.disturb(d_omega); }                 // the estimator is not told
+    void set_pole_length(double length) { rig_.set_pole_length(length); }   // nor the reference: its model is the old pole
+    void skip_steps(double lost) { rig_.skip_steps(lost); }
     void set_controller(PendulumCartController c) { ctl_ = c; ref_.reset(); }
     void reset_metrics() { const int h = metrics_.mp.hold_min; metrics_ = PendulumCartMetrics{}; metrics_.mp.hold_min = h; }
 

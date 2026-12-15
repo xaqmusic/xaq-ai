@@ -29,8 +29,25 @@ public:
     void   place();
     void   hang();
     void   tap(double d_omega);
+    // Stage P6 perturbations (plan §11.11).  Nothing tells the brain, except that with the "brain_p6" controller it is
+    // told when an encoder reading is missing.
+    void   set_pole_length(double length);    // a weight clipped on: a new effective length, m
+    void   skip_steps(double lost);           // the motor loses `lost` metres of belt; the step count does not know
+    void   dropout(double seconds);           // the encoder's readings stop arriving, then come back correct
+    bool   encoder_missing() const;
+    double lost_steps() const;                // metres the step count is ahead of the cart
+    int64_t brain_coasted() const;            // ticks the brain carried the angle on its own prediction
     void   reset_metrics();
     void   set_brain_babble(double seconds);
+    // Re-learning (plan §11.12): 0 = off.  Before configure() it sets the run's option; after, it changes the brain live.
+    void   set_brain_relearn(double gain);
+    double brain_relearn_level() const;       // the pole rule's recent squared error over its long-run mean (1 = as usual)
+    double brain_relearn_keep() const;        // 1 = the rule is not forgetting
+    // The look-ahead from the pole rule's reach (plan §11.14): the error level in degrees, 0 = the fixed look-ahead.
+    // Before configure() it sets the run's option; after, it changes the brain live.
+    void   set_brain_reach(double level_deg);
+    int64_t brain_horizon() const;            // the look-ahead in use, ticks
+    double brain_reach_deg(int64_t k) const;  // recent rms error of the rule's forecast k ticks ahead, degrees
     // Step the brain that a PendulumCartBrain module in an OgmaBrain graph owns (by the module's id), so the inspector
     // shows the brain that acts.  Call before configure(); returns false if no such module is set up.  detach before the
     // OgmaBrain is freed.
@@ -89,8 +106,8 @@ private:
     void start(const String& controller, bool placed);
 
     ogma::body::PendulumCartBrainSession b_;
-    bool swingup_ = false;
-    double babble_s_ = 60.0;
+    bool swingup_ = false, demo_ = false;
+    double babble_s_ = 60.0, relearn_ = 0.0, reach_ = 0.0;
 };
 
 }  // namespace godot

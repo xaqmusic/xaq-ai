@@ -173,8 +173,10 @@ const _ENV_LABEL := {
 # what it offers is the bench's instruments, one per mode.  Its options are created in code (.tscn untouched) and
 # reach the scene as OGMA_PCART_* environment keys, the same keys a headless run uses.
 const _PCART_MODES: Array = [
+	{"id": "brain_demo",        "label": "THE BRAIN, demo — learns from random motion, then takes the cart with the pole wherever it is: no hand places or stills it (the start option is not used). Swing-up, re-learning on; [T] tap, [W] pole length, [K] motor skip, [E] encoder silent, [L] re-learning on/off"},
 	{"id": "brain",             "label": "THE BRAIN (stage P4) — learns from random motion, then balances on its own rules; choose 'Placed' to have the pole set upright when it starts to act"},
 	{"id": "brain_swingup",     "label": "THE BRAIN, swing-up (stage P5) — the same brain looking 0.64 s ahead and asking for stillness only where the pole is up; choose 'Hanging' and it starts from rest after its random motion"},
+	{"id": "brain_p6",          "label": "THE BRAIN, perturbations (stage P6) — the swing-up brain, told when an encoder reading is missing and carrying the angle on its own prediction; in the scene [T] taps the pole, [W] changes its length, [K] makes the motor skip, [E] silences the encoder"},
 	{"id": "reference_encoder", "label": "Reference, encoder only — swing-up + regulator fed by the estimator (ceiling with the brain's sensor)"},
 	{"id": "reference",         "label": "Reference, true state — swing-up + regulator (ceiling)"},
 	{"id": "greedy",            "label": "One-tick greedy on the true model (floor; shows why a horizon is needed)"},
