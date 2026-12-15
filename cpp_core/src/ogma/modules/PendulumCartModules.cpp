@@ -138,8 +138,8 @@ nlohmann::json PendulumCartBrainModule::snapshot_state() const {
     j["candidate_mean"] = b.candidate_mean(); j["candidate_max"] = b.candidate_max();
     // the look-ahead in use, and the error of the rule's own forecasts k ticks ahead over recent windows (plan §11.14)
     nlohmann::json rr = nlohmann::json::array();
-    for (int k = 1; k <= o.reach && b.reach_seen() > 0; ++k) rr.push_back(b.reach_recent_rms(k) * kDeg);
-    j["reach_rms_deg"] = rr; j["reach_level_deg"] = o.reach_level; j["reach_windows"] = b.reach_seen(); j["horizon_fixed"] = o.horizon;
+    for (int k = 1; k <= o.reach && b.reach_used() > 0; ++k) rr.push_back(b.reach_recent_rms(k) * kDeg);
+    j["reach_rms_deg"] = rr; j["reach_level_deg"] = o.reach_level; j["reach_windows"] = b.reach_used(); j["reach_spike"] = o.reach_spike; j["reach_left_out"] = b.reach_seen() - b.reach_used(); j["horizon_fixed"] = o.horizon;
     j["horizon"] = b.horizon_now(); j["block"] = o.block; j["candidates"] = o.candidates; j["tick_dt"] = dt; j["travel"] = b.travel();
     return j;
 }

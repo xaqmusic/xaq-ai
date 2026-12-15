@@ -16,7 +16,10 @@ extends Node3D
 ##        OGMA_PCART_BABBLE      seconds the brain moves at random before it acts  (default 60)
 ##        OGMA_PCART_RELEARN     re-learning gain of the pole rule (plan §11.12)    (default 0: off; 0.02 is the measured setting and brain_demo's default); [L] toggles it live
 ##        OGMA_PCART_REACH       the look-ahead from the pole rule's reach (plan §11.14): the forecast error, degrees, at which it ends
-##                               (default 0: the fixed look-ahead; 17 is the measured setting); [F] toggles it live
+##                               (default 0: the fixed look-ahead; 17 is the measured setting and brain_p7's default); [F] toggles it live
+##        OGMA_PCART_REACH_SPIKE the reach leaves out windows in which the pole rule's surprise spiked past this many of its own spreads
+##                               (plan §11.18; default 0: every window counts; 4 for brain_p7)
+##        OGMA_PCART_REACH_FRESH 1 = the reach's curve starts again when the brain takes the cart (default 0; 1 for brain_p7)
 ##        OGMA_PCART_TAP_EVERY   seconds between taps of 3 rad/s, alternating sides, while the brain acts   (default 0: none)
 ##        OGMA_PCART_GRAPH_CONFIG  the bus graph to load (default: the stage P4 graph; the stage P7 graph for brain_p7)
 ##        OGMA_PCART_PLACED      1 = start with the pole placed near upright       (default 0: hanging, 1 s jostle)
@@ -39,7 +42,7 @@ const LABELS: Dictionary = {
 	"babble": "the brain's random motion (learning)",
 	"brain_swingup": "THE BRAIN, swing-up setting: looking 0.64 s ahead, stillness asked only where the pole is up",
 	"brain_demo": "THE BRAIN, demo: it takes the cart with the pole wherever it is; swing-up, re-learning on, carries a missing reading",
-	"brain_p7": "THE BRAIN, stage P7: the P6 brain, with a second EPM watching the first level's own outputs (an instrument)",
+	"brain_p7": "THE BRAIN, stage P7: the P6 brain with its look-ahead from the reach of its own rule, knocks left out; a second EPM watches",
 	"brain_p6": "THE BRAIN, perturbation setting: swing-up, and it carries the angle on its own prediction when a reading is missing",
 }
 
@@ -65,6 +68,7 @@ var _relearn: float = 0.0
 var _relearn_on: float = 0.02   # the gain [L] switches back to
 var _reach: float = 0.0
 var _reach_on: float = 17.0     # the error level, degrees, [F] switches back to
+var _reach_spike: float = 0.0
 
 var _cart: MeshInstance3D
 var _pole_pivot: Node3D
@@ -93,7 +97,11 @@ func _ready() -> void:
 	if _relearn > 0.0:
 		_relearn_on = _relearn
 	rig.set_brain_relearn(_relearn)
-	_reach = float(_env("OGMA_PCART_REACH", "0"))
+	var p7: bool = controller == "brain_p7"
+	_reach = float(_env("OGMA_PCART_REACH", "17" if p7 else "0"))
+	_reach_spike = float(_env("OGMA_PCART_REACH_SPIKE", "4" if p7 else "0"))
+	rig.set_brain_reach_spike(_reach_spike)
+	rig.set_brain_reach_fresh(_env("OGMA_PCART_REACH_FRESH", "1" if p7 else "0") == "1")
 	if _reach > 0.0:
 		_reach_on = _reach
 	rig.set_brain_reach(_reach)
@@ -294,8 +302,9 @@ func _draw() -> void:
 		"re-learning:      %s" % ("off  ([L] turns it on)" if _relearn <= 0.0 else "gain %.3f   the pole rule's squared error is %.1f x its usual level   %s" % [
 			_relearn, rig.brain_relearn_level(), "FORGETTING, keeps %.3f a tick" % rig.brain_relearn_keep() if rig.brain_relearn_keep() < 1.0 else "not forgetting"]),
 		"look-ahead:       %d ticks (%.2f s)   %s" % [rig.brain_horizon(), rig.brain_horizon() * rig.tick_dt(),
-			"fixed  ([F] sets it from the pole rule's reach)" if _reach <= 0.0 else "from the pole rule's reach: its forecasts are wrong by %.0f deg that far ahead (now %.1f)" % [
-				_reach, rig.brain_reach_deg(rig.brain_horizon())]],
+			"fixed  ([F] sets it from the pole rule's reach)" if _reach <= 0.0 else "from the pole rule's reach: its forecasts are wrong by %.0f deg that far ahead (now %.1f)%s" % [
+				_reach, rig.brain_reach_deg(rig.brain_horizon()),
+				"   %.0f %% of windows left out (the rule was surprised in them)" % (100.0 * rig.brain_reach_left_out()) if _reach_spike > 0.0 else ""]],
 		"",
 		_brain_line(),
 		"",

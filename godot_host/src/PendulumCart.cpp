@@ -25,6 +25,8 @@ void PendulumCartNode::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_brain_babble", "seconds"), &PendulumCartNode::set_brain_babble);
     ClassDB::bind_method(D_METHOD("set_brain_relearn", "gain"), &PendulumCartNode::set_brain_relearn);
     ClassDB::bind_method(D_METHOD("set_brain_reach", "level_deg"), &PendulumCartNode::set_brain_reach);
+    ClassDB::bind_method(D_METHOD("set_brain_reach_spike", "spreads"), &PendulumCartNode::set_brain_reach_spike);
+    ClassDB::bind_method(D_METHOD("set_brain_reach_fresh", "on"), &PendulumCartNode::set_brain_reach_fresh);
     ClassDB::bind_method(D_METHOD("brain_reach_deg", "k"), &PendulumCartNode::brain_reach_deg);
     ClassDB::bind_method(D_METHOD("attach_brain", "module_id"), &PendulumCartNode::attach_brain);
     ClassDB::bind_method(D_METHOD("detach_brain"), &PendulumCartNode::detach_brain);
@@ -35,7 +37,7 @@ void PendulumCartNode::_bind_methods() {
     PC_GET(travel); PC_GET(stop); PC_GET(pole_length); PC_GET(tick_dt); PC_GET(accel_max); PC_GET(disturbance);
     PC_GET(upright_share); PC_GET(band_share); PC_GET(longest_hold_s); PC_GET(current_hold_s); PC_GET(first_hold_s);
     PC_GET(holds); PC_GET(falls); PC_GET(rms_x); PC_GET(rms_accel);
-    PC_GET(encoder_missing); PC_GET(lost_steps); PC_GET(brain_coasted); PC_GET(brain_relearn_level); PC_GET(brain_relearn_keep); PC_GET(brain_horizon);
+    PC_GET(encoder_missing); PC_GET(lost_steps); PC_GET(brain_coasted); PC_GET(brain_relearn_level); PC_GET(brain_relearn_keep); PC_GET(brain_horizon); PC_GET(brain_reach_left_out);
     PC_GET(brain_driver); PC_GET(brain_babble_left_s); PC_GET(brain_learned); PC_GET(brain_has_spread); PC_GET(brain_rate); PC_GET(brain_cost);
 #undef PC_GET
 }
@@ -49,8 +51,9 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     // horizon, and, with no placed start, a hand stills the pole where it hangs when the babble ends.
     // "brain_p6": the same, and the brain is told when an encoder reading is missing and carries the angle on its own
     // rule's prediction (plan §11.11).
-    // "brain_p7": the "brain_p6" brain, unchanged; the scene runs it with the stage P7 graph, whose second EPM and per-node
-    // reach reader watch it (plan §11.17).
+    // "brain_p7": the "brain_p6" brain; the scene runs it with the stage P7 graph, whose second EPM and per-node reach
+    // reader watch it (plan §11.17), and by default turns on the stage P7 look-ahead (set_brain_reach, _reach_spike,
+    // _reach_fresh; plan §11.18).  With those three off it is the "brain_p6" brain.
     // "brain_demo": the "brain_p6" brain, and no hand touches the rig when the babble ends: the brain takes the cart with
     // the pole wherever it is (plan §11.12).  `placed` is ignored.
     demo_ = c == "brain_demo";
@@ -59,7 +62,7 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     if (c == "brain_p6" || c == "brain_p7" || demo_) o.missing = 2;
     o.relearn = relearn_;
     o.reach = 64;                       // the reach probe runs as an instrument (it reads; the trace is the same without it)
-    o.reach_level = reach_;
+    o.reach_level = reach_; o.reach_spike = reach_spike_; o.reach_fresh = reach_fresh_;
     if (c == "brain" || c == "babble" || swingup_) { b_.configure(p, static_cast<uint64_t>(seed), o); start(controller, placed); }
     else b_.configure_instrument(p, controller_from_name(c), placed, static_cast<uint64_t>(seed));
 }
@@ -99,6 +102,9 @@ void   PendulumCartNode::set_brain_relearn(double gain) { relearn_ = gain > 0.0 
 double PendulumCartNode::brain_relearn_level() const { return b_.brain().relearn_level(); }
 double PendulumCartNode::brain_relearn_keep() const { return b_.brain().relearn_keep(); }
 void   PendulumCartNode::set_brain_reach(double level_deg) { reach_ = level_deg > 0.0 ? level_deg : 0.0; b_.set_reach_level(reach_); }
+void   PendulumCartNode::set_brain_reach_spike(double spreads) { reach_spike_ = spreads > 0.0 ? spreads : 0.0; b_.set_reach_spike(reach_spike_); }
+void   PendulumCartNode::set_brain_reach_fresh(bool on) { reach_fresh_ = on; b_.set_reach_fresh(on); }
+double PendulumCartNode::brain_reach_left_out() const { const auto& b = b_.brain(); return b.reach_seen() > 0 ? double(b.reach_seen() - b.reach_used()) / double(b.reach_seen()) : 0.0; }
 int64_t PendulumCartNode::brain_horizon() const { return b_.brain().horizon_now(); }
 double PendulumCartNode::brain_reach_deg(int64_t k) const { return b_.brain().reach_recent_rms(static_cast<int>(k)) * 180.0 / M_PI; }
 void   PendulumCartNode::set_brain_babble(double seconds) { babble_s_ = seconds > 0.0 ? seconds : 0.0; }

@@ -77,6 +77,13 @@ struct PendulumCartBrainOptions {
     // The comparison arm of §11.14: the look-ahead is `efold_mult` times the ticks a small lean takes to grow e-fold by
     // the rule's own weights, read once a second.  0 = off.
     double efold_mult = 0;
+    // The reach is taken only from windows in which the pole rule was never sharply surprised: its one-tick surprise,
+    // log(1 + |error| / usual error), stayed under its own running mean plus this many of its own spreads (0 = every
+    // window counts).  A knock from outside shows as such a spike within a tick (plan §11.17, §11.18).
+    double reach_spike = 0;
+    // The reach's error curve starts again when the brain takes the cart: what it took while the cart moved at random
+    // (the pole hanging, easy to forecast far ahead) is dropped, and the look-ahead is `horizon` until 100 new windows.
+    bool reach_fresh = false;
 };
 
 // The brain.  It is given: the tick length, the encoder's and the stepper's resolution, the rail's length (from the homing
@@ -122,6 +129,13 @@ public:
                     double f[PendulumCartRls::MAXD]; pole_features(f, theta_, change_, acc, acc_, prior_);
                     const double pred = pole_.predict(f);
                     if (graded) { last_pred_ = pred; last_err_ = change - pred; }             // diagnostics only
+                    spike_ = false;
+                    if (o_.reach_spike > 0 && graded && innov_n_ >= 50 && innov_var_ > 0) {
+                        const double sp = std::log1p(std::abs(last_err_) / std::sqrt(innov_var_));
+                        spike_ = sp_n_ > 50 && sp > sp_mean_ + o_.reach_spike * std::sqrt(std::max(sp_var_, 1e-12));
+                        sp_n_ = std::min(sp_n_ + 1.0, 5000.0);                        // the scale is taken after the test
+                        const double d = sp - sp_mean_; sp_mean_ += d / sp_n_; sp_var_ += (d * (sp - sp_mean_) - sp_var_) / sp_n_;
+                    }
                     if (learn && learn_pole) {
                         if (o_.relearn > 0 && innov_n_ >= 50 && innov_var_ > 0) {
                             z_ += (std::min(last_err_ * last_err_ / innov_var_, 9.0) - z_) / 25.0;
@@ -202,7 +216,12 @@ public:
     // The reach probe's result: rms error of the angle `k` ticks ahead, radians, over windows that began with the pole
     // within 10 degrees of upright (near = true) or anywhere else.
     int    horizon_now() const { return h_; }           // the look-ahead in use, ticks
-    int64_t reach_seen() const { return reach_seen_; }  // windows the running error curve has taken
+    int64_t reach_seen() const { return reach_seen_; }  // windows finished
+    int64_t reach_used() const { return reach_used_; }  // windows the running error curve has taken (all of them unless reach_spike is on)
+    void set_reach_spike(double spreads) { o_.reach_spike = spreads > 0.0 ? spreads : 0.0; }   // live
+    void set_reach_fresh(bool on) { o_.reach_fresh = on; }
+    // The brain has just taken the cart (called by the run).
+    void took_over() { if (o_.reach_fresh && o_.reach_level > 0) { std::fill(reach_ms_.begin(), reach_ms_.end(), 0.0); reach_used_ = 0; if (o_.efold_mult <= 0) h_ = o_.horizon; } }
     int    reach_span() const { return o_.reach; }      // ticks a window runs (0 = the probe is off)
     // |error| of the angle k ticks into the window that just finished (it began reach_span() ticks ago), radians
     double reach_last(int k) const { return (k >= 1 && k < static_cast<int>(reach_last_.size())) ? reach_last_[k] : 0.0; }
@@ -213,7 +232,7 @@ public:
         const int wide = std::max(o_.reach_max, o_.horizon);
         int span = o_.efold_mult > 0 ? wide : o_.horizon;
         if (o_.reach_level > 0) {
-            if (o_.reach != wide) { o_.reach = wide; reach_sq_[0].clear(); reach_sq_[1].clear(); reach_ms_.clear(); reach_n_[0] = reach_n_[1] = 0; reach_seen_ = 0; snaps_.clear(); }
+            if (o_.reach != wide) { o_.reach = wide; reach_sq_[0].clear(); reach_sq_[1].clear(); reach_ms_.clear(); reach_n_[0] = reach_n_[1] = 0; reach_seen_ = 0; reach_used_ = 0; snaps_.clear(); }
             span = wide; reach_apply();
         } else if (o_.efold_mult <= 0) h_ = o_.horizon;
         nb_ = std::max(1, (span + o_.block - 1) / o_.block);
@@ -260,23 +279,25 @@ private:
         const int H = o_.reach;
         if (reach_sq_[0].empty()) { reach_sq_[0].assign(H + 1, 0.0); reach_sq_[1].assign(H + 1, 0.0); reach_ms_.assign(H + 1, 0.0); }
         if (static_cast<int>(reach_last_.size()) != H + 1) reach_last_.assign(H + 1, 0.0);
-        snaps_.push_back({theta_, change_, prior_, acc_});
+        snaps_.push_back({theta_, change_, prior_, acc_, spike_});
         if (static_cast<int>(snaps_.size()) <= H) return;
         Snap const& a = snaps_.front();
         double th = a.th, ch = a.ch, pr = a.pr, up = a.acc;
         const int b = std::abs(std::remainder(a.th, 2.0 * M_PI)) < 10.0 * M_PI / 180.0 ? 0 : 1;
+        bool use = true;
+        if (o_.reach_spike > 0) for (int k = 1; k <= H; ++k) if (snaps_[k].spike) { use = false; break; }
         for (int k = 1; k <= H; ++k) {
             const double acc = snaps_[k].acc;                                  // what the cart did over that tick
             double f[PendulumCartRls::MAXD]; pole_features(f, th, ch, acc, up, pr);
             const double nch = pole_.predict(f); th += nch; ch = nch; pr = nch; up = acc;
             const double e = th - snaps_[k].th; reach_sq_[b][k] += e * e; reach_last_[k] = std::abs(e);
-            reach_ms_[k] += (e * e - reach_ms_[k]) / std::min<double>(reach_seen_ + 1.0, o_.reach_memory);   // read by reach_apply and the inspector
+            if (use) reach_ms_[k] += (e * e - reach_ms_[k]) / std::min<double>(reach_used_ + 1.0, o_.reach_memory);   // read by reach_apply and the inspector
         }
-        ++reach_n_[b]; ++reach_seen_; snaps_.pop_front();
+        ++reach_n_[b]; ++reach_seen_; if (use) ++reach_used_; snaps_.pop_front();
         reach_apply();
     }
     void reach_apply() {
-        if (o_.reach_level <= 0 || reach_seen_ < 100 || reach_ms_.empty()) return;
+        if (o_.reach_level <= 0 || reach_used_ < 100 || reach_ms_.empty()) return;
         const int H = static_cast<int>(reach_ms_.size()) - 1;
         const double lv = o_.reach_level * M_PI / 180.0; int k = 1;
         while (k < H && reach_ms_[k] < lv * lv) ++k;
@@ -312,7 +333,8 @@ private:
     double last_pred_ = 0, last_err_ = 0, innov_var_ = 0, innov_n_ = 0, cand_mean_ = 0, cand_max_ = 0;
     std::vector<double> plan_theta_, plan_x_;
     int64_t coasted_ = 0; int resync_ = 0;
-    struct Snap { double th, ch, pr, acc; };
+    struct Snap { double th, ch, pr, acc; bool spike; };
+    bool spike_ = false; double sp_n_ = 0, sp_mean_ = 0, sp_var_ = 0; int64_t reach_used_ = 0;
     std::deque<Snap> snaps_; std::vector<double> reach_sq_[2], reach_ms_, reach_last_; int64_t reach_n_[2] = {0, 0}, reach_seen_ = 0; int h_ = 25, efold_wait_ = 0;
 };
 
@@ -359,6 +381,7 @@ public:
         babble_left_ = babble_ticks + std::max<int64_t>(0, hz_ - ses_.ticks()); place_after_ = place_after; after_ = after; after_c_ = c;
     }
     void drive(PendulumCartDriver d, PendulumCartController c = PendulumCartController::Rest) {
+        if (d == PendulumCartDriver::Brain && driver_ != PendulumCartDriver::Brain) B().took_over();
         driver_ = d; babble_left_ = 0;
         ses_.set_controller(d == PendulumCartDriver::Instrument ? c : PendulumCartController::External);
     }
@@ -407,6 +430,8 @@ public:
     void use_brain(PendulumCartBrain* b) { ext_ = b; }
     void set_relearn(double gain) { opt_.relearn = gain; B().set_relearn(gain); }
     void set_reach_level(double deg) { opt_.reach_level = deg; B().set_reach_level(deg); }
+    void set_reach_spike(double spreads) { opt_.reach_spike = spreads; B().set_reach_spike(spreads); }
+    void set_reach_fresh(bool on) { opt_.reach_fresh = on; B().set_reach_fresh(on); }
 
     PendulumCartSession const& session() const { return ses_; }
     PendulumCartBrain const&   brain()   const { return ext_ ? *ext_ : brain_; }
