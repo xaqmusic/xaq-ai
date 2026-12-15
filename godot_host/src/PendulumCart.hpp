@@ -111,7 +111,7 @@ private:
     void start(const String& controller, bool placed);
 
     ogma::body::PendulumCartBrainSession b_;
-    bool swingup_ = false, demo_ = false;
+    bool swingup_ = false, demo_ = false, self_ = false;
     double babble_s_ = 60.0, relearn_ = 0.0, reach_ = 0.0, reach_spike_ = 0.0;
     bool reach_fresh_ = false;
 };

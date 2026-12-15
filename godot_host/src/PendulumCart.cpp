@@ -56,10 +56,12 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     // _reach_fresh; plan §11.18).  With those three off it is the "brain_p6" brain.
     // "brain_demo": the "brain_p6" brain, and no hand touches the rig when the babble ends: the brain takes the cart with
     // the pole wherever it is (plan §11.12).  `placed` is ignored.
-    demo_ = c == "brain_demo";
-    swingup_ = c == "brain_swingup" || c == "brain_p6" || c == "brain_p7" || demo_;
+    // "brain_p8": the "brain_p6" brain with no random phase: it has the cart from the first tick after the rig's jostle,
+    // learns while it acts, and takes its error's scales from its own rule (plan §11.19).  `placed` is ignored.
+    demo_ = c == "brain_demo"; self_ = c == "brain_p8";
+    swingup_ = c == "brain_swingup" || c == "brain_p6" || c == "brain_p7" || demo_ || self_;
     PendulumCartBrainOptions o; if (swingup_) { o.rate_up_only = true; o.horizon = 32; }
-    if (c == "brain_p6" || c == "brain_p7" || demo_) o.missing = 2;
+    if (c == "brain_p6" || c == "brain_p7" || demo_ || self_) o.missing = 2;
     o.relearn = relearn_;
     o.reach = 64;                       // the reach probe runs as an instrument (it reads; the trace is the same without it)
     o.reach_level = reach_; o.reach_spike = reach_spike_; o.reach_fresh = reach_fresh_;
@@ -71,13 +73,14 @@ void PendulumCartNode::start(const String& controller, bool placed) {
     const std::string c = controller.utf8().get_data();
     if (c == "babble") { b_.drive(PendulumCartDriver::Babble); return; }
     if (b_.brain().has_spread()) { b_.drive(PendulumCartDriver::Brain); return; }
+    if (self_) { b_.begin_exploring(); return; }
     const double dt = b_.session().params().tick_dt;
     b_.begin(static_cast<int>(std::lround(babble_s_ / dt)), placed && !demo_, PendulumCartDriver::Brain, PendulumCartController::Rest, swingup_ && !placed && !demo_);
 }
 double PendulumCartNode::tick(double) { return b_.tick(); }
 void   PendulumCartNode::set_controller(const String& controller) {
     const std::string c = controller.utf8().get_data();
-    if (c == "brain" || c == "babble" || c == "brain_swingup" || c == "brain_p6" || c == "brain_p7" || c == "brain_demo") start(controller, false);
+    if (c == "brain" || c == "babble" || c == "brain_swingup" || c == "brain_p6" || c == "brain_p7" || c == "brain_p8" || c == "brain_demo") start(controller, false);
     else b_.drive(PendulumCartDriver::Instrument, controller_from_name(c));
 }
 void   PendulumCartNode::place() { b_.place(); }
