@@ -12,7 +12,7 @@ extends Node3D
 ##        H hang the pole   P place it near upright   T tap the pole   R restart the metrics
 ##        W weight (pole length 0.40 / 0.20 / 0.30 m)   K the motor skips 2 cm   E the encoder goes silent for 0.4 s
 ##
-## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|brain_swingup|brain_p6|brain_p7|brain_demo|babble   (default reference_encoder)
+## Env    OGMA_PCART_CONTROLLER  rest|random|greedy|reference|reference_encoder|brain|brain_swingup|brain_p6|brain_p7|brain_p8|brain_demo|babble   (default reference_encoder)
 ##        OGMA_PCART_BABBLE      seconds the brain moves at random before it acts  (default 60)
 ##        OGMA_PCART_RELEARN     re-learning gain of the pole rule (plan §11.12)    (default 0: off; 0.02 is the measured setting and brain_demo's default); [L] toggles it live
 ##        OGMA_PCART_REACH       the look-ahead from the pole rule's reach (plan §11.14): the forecast error, degrees, at which it ends
@@ -42,6 +42,7 @@ const LABELS: Dictionary = {
 	"babble": "the brain's random motion (learning)",
 	"brain_swingup": "THE BRAIN, swing-up setting: looking 0.64 s ahead, stillness asked only where the pole is up",
 	"brain_demo": "THE BRAIN, demo: it takes the cart with the pole wherever it is; swing-up, re-learning on, carries a missing reading",
+	"brain_p8": "THE BRAIN, stage P8: no random phase; it has the cart from the first second, learns while it acts, and scales its error from its own rule",
 	"brain_p7": "THE BRAIN, stage P7: the P6 brain with its look-ahead from the reach of its own rule, knocks left out; a second EPM watches",
 	"brain_p6": "THE BRAIN, perturbation setting: swing-up, and it carries the angle on its own prediction when a reading is missing",
 }
@@ -110,7 +111,7 @@ func _ready() -> void:
 		ogma.name = "Brain"
 		add_child(ogma)
 		ogma.set_master_seed(run_seed)
-		_graph = _env("OGMA_PCART_GRAPH_CONFIG", GRAPH_CONFIG_P7 if controller == "brain_p7" else GRAPH_CONFIG)
+		_graph = _env("OGMA_PCART_GRAPH_CONFIG", GRAPH_CONFIG_P7 if controller in ["brain_p7", "brain_p8"] else GRAPH_CONFIG)
 		if not ogma.setup(_graph) or not rig.attach_brain("brain"):
 			push_warning("pendulum cart: the bus graph did not come up; running without it (no inspector)")
 			ogma.queue_free()
@@ -327,4 +328,4 @@ func _brain_line() -> String:
 	elif d == "brain":
 		what = "CHOOSING its own commands (plan error %.1f)" % rig.brain_cost()
 	return "brain:            %s   learned from %d readings   its rate %+6.2f rad/s%s" % [what, rig.brain_learned(),
-		rig.brain_rate(), "" if rig.brain_has_spread() else "   (has not babbled yet)"]
+		rig.brain_rate(), "" if rig.brain_has_spread() else "   (has not moved at random yet)"]
