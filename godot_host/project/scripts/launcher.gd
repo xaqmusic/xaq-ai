@@ -181,9 +181,9 @@ const _PCART_MODES: Array = [
 	{"id": "brain_p6",          "label": "THE BRAIN, perturbations (stage P6) — the swing-up brain, told when an encoder reading is missing and carrying the angle on its own prediction; in the scene [T] taps the pole, [W] changes its length, [K] makes the motor skip, [E] silences the encoder"},
 	{"id": "reference_encoder", "label": "Reference, encoder only — swing-up + regulator fed by the estimator (ceiling with the brain's sensor)"},
 	{"id": "reference",         "label": "Reference, true state — swing-up + regulator (ceiling)"},
-	{"id": "greedy",            "label": "One-tick greedy on the true model (floor; shows why a horizon is needed)"},
-	{"id": "random",            "label": "Random commands (floor; the excitation the filter stages will learn from)"},
-	{"id": "rest",              "label": "Cart at rest (floor; a free pole)"},
+	{"id": "greedy",            "label": "One-tick greedy on the true model — floor; shows why a horizon is needed"},
+	{"id": "random",            "label": "Random commands — floor; the excitation the filter stages will learn from"},
+	{"id": "rest",              "label": "Cart at rest — floor; a free pole"},
 ]
 const _PCART_STARTS: Array = [
 	{"id": "0", "label": "Hanging, then a 1 s random jostle"},
@@ -336,11 +336,18 @@ var _pcart_rate: OptionButton
 var _pcart_disturbance: SpinBox
 var _pcart_babble: SpinBox
 
+var _pcart_mode_note: Label
+
+func _on_pcart_mode_changed(index: int) -> void:
+	var parts: PackedStringArray = str(_PCART_MODES[index]["label"]).split(" — ", true, 1)
+	_pcart_mode_note.text = parts[1] if parts.size() > 1 else ""
+
 func _pcart_row(label_text: String, control: Control) -> void:
 	var row := HBoxContainer.new()
 	var label := Label.new()
 	label.text = label_text
 	label.custom_minimum_size = Vector2(230, 0)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	row.add_child(label)
 	row.add_child(control)
 	_pcart_box.add_child(row)
@@ -351,12 +358,26 @@ func _build_pendulum_cart_options() -> void:
 	note.text = ("The brain learns from the step count and the encoder only. The other modes are the bench's instruments, given the true model.\n"
 		+ "In the scene: keys 1-7 switch mode live (6 the brain), H hang, P place, T tap the pole, R restart metrics, ESC back here.\n"
 		+ "The seed below sets the jostle, the random commands and the disturbance.")
+	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	note.add_theme_font_size_override("font_size", 12)
 	_pcart_box.add_child(note)
+	# The dropdown carries each mode's name (the text before the dash); the rest of the
+	# label is shown wrapped underneath, so a long description cannot widen the panel.
 	_pcart_mode = OptionButton.new()
+	_pcart_mode.fit_to_longest_item = false
+	_pcart_mode.clip_text = true
+	_pcart_mode.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	for m in _PCART_MODES:
-		_pcart_mode.add_item(m["label"])
+		_pcart_mode.add_item(str(m["label"]).split(" — ", true, 1)[0])
 	_pcart_mode.select(int(_pcart_state["mode"]))
 	_pcart_row("Mode", _pcart_mode)
+	_pcart_mode_note = Label.new()
+	_pcart_mode_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_pcart_mode_note.add_theme_font_size_override("font_size", 12)
+	_pcart_mode_note.add_theme_color_override("font_color", Color(0.7, 0.75, 0.82))
+	_pcart_box.add_child(_pcart_mode_note)
+	_pcart_mode.item_selected.connect(_on_pcart_mode_changed)
+	_on_pcart_mode_changed(_pcart_mode.selected)
 	_pcart_start = OptionButton.new()
 	for s in _PCART_STARTS:
 		_pcart_start.add_item(s["label"])
