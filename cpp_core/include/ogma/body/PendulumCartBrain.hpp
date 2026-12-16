@@ -84,6 +84,22 @@ struct PendulumCartBrainOptions {
     // The reach's error curve starts again when the brain takes the cart: what it took while the cart moved at random
     // (the pole hanging, easy to forecast far ahead) is dropped, and the look-ahead is `horizon` until 100 new windows.
     bool reach_fresh = false;
+    // Exploration from the rules' own uncertainty (§11.19).  0 = off: the candidates are scored by the rules as they
+    // stand.  Above 0: each tick one set of weights is drawn for each rule from that rule's own posterior (its weights,
+    // its covariance times its usual error, times `explore` squared) and the candidates are scored by the drawn rules.
+    // A brain that knows nothing draws wild rules and so moves at random; as the covariance shrinks the draw closes on
+    // the rule and the choice on the best.  The usual error is floored at the sensor's own resolution and each tick is
+    // counted for at most 9 times it, so that one knock is not read as not knowing.
+    double explore = 0;
+    // A control for §11.19: the error's three scales handed over (0 = taken by the brain itself).
+    double scale_given[3] = {0, 0, 0};
+    // With no babbling phase (PendulumCartBrainSession::begin_exploring), where the error's scales come from:
+    //   0  from not knowing: each term's mean were the state anywhere at random (any angle, anywhere on the rail, the
+    //      pole carrying the energy that reaches upright).  The angle's and the cart's are then plain numbers; the
+    //      rate's needs the pole's own time constant, which is read from the pole rule once a second.
+    //   1  each term's running mean over the life so far (measured: the brain stays still, plan §11.19)
+    //   2  none: each scale is 1
+    int scale_self = 0;
 };
 
 // The brain.  It is given: the tick length, the encoder's and the stepper's resolution, the rail's length (from the homing
@@ -147,7 +163,15 @@ public:
                         pole_.update(f, change);
                     }
                     prior_ = pred;
-                    if (learn) { double g[3] = {1.0, dx_, sent}; cart_.update(g, dx); }
+                    if (learn) {
+                        double g[3] = {1.0, dx_, sent};
+                        if (o_.explore > 0) {
+                            const double e = dx - cart_.predict(g), q = step_ * step_ / 12.0;
+                            cart_var_ = std::max(q, cart_var_ + (std::min(e * e, 9.0 * std::max(cart_var_, q)) - cart_var_) / std::min(cart_.n + 1.0, 500.0));
+                            if (learn_pole) { const double qp = per_ * per_ / 12.0; pole_var_ = std::max(qp, pole_var_ + (std::min(last_err_ * last_err_, 9.0 * std::max(pole_var_, qp)) - pole_var_) / std::min(pole_.n + 1.0, 500.0)); }
+                        }
+                        cart_.update(g, dx);
+                    }
                 } else prior_ = change;
                 acc_ = acc;
             } else prior_ = change;
@@ -162,9 +186,28 @@ public:
     void take_spread() {
         m_[0] += 1.0 - std::cos(theta_); m_[1] += rate_term(theta_, change_ / dt_); m_[2] += cart_term(x_); ++mn_;
     }
-    bool has_spread() const { return mn_ > 0; }
+    // With no babbling phase: the scales of a brain that knows only its own rule (scale_self 0).  Called once a tick.
+    void take_scale_own() {
+        own_ = true;
+        if (pole_.n >= 25 && ++own_wait_ >= 50) { own_wait_ = 0; const double e = lean_efold_ticks(); if (e > 0) { const double w = std::acosh(M_E) / (e * dt_); own_w2_ = w * w; } }   // from rest a lean grows as cosh(w t)
+    }
+    bool   scales_own() const { return own_; }
+    double own_rate2() const { return own_w2_; }               // the pole's own time constant, as (1/s)^2 (0 = not yet read)
+    double explore_share() const { return explore_share_; }    // of the last choice
+    double explore_recent() const { return explore_mean_; }    // its mean over the last second
+    void set_explore(double scale) { o_.explore = scale > 0.0 ? scale : 0.0; }   // live
+    bool has_spread() const { return mn_ > 0 || own_; }
     int64_t learned() const { return static_cast<int64_t>(pole_.n); }
-    double spread(int i) const { return (o_.scale_spread && mn_ > 0) ? std::max(1e-12, m_[i] / mn_) : 1.0; }
+    double spread(int i) const {
+        if (!o_.scale_spread) return 1.0;
+        if (o_.scale_given[i] > 0) return o_.scale_given[i];
+        if (mn_ > 0) return std::max(1e-12, m_[i] / mn_);
+        if (!own_) return 1.0;
+        // means over an angle anywhere, a place anywhere on the rail, and rate^2 = 2 w^2 (1 + cos): the energy of upright
+        if (i == 0) return 1.0;
+        if (i == 2) return o_.cart_quartic ? 0.2 : 1.0 / 3.0;
+        return own_w2_ > 0 ? (o_.rate_up_only ? 3.0 : 2.0) * own_w2_ : 1e12;      // until the rule gives one, the rate is not asked for
+    }
 
     double x() const { return x_; }
     double v() const { return dx_ / dt_; }
@@ -181,17 +224,30 @@ public:
         const int K = std::max(4, o_.candidates);
         double c_sum = 0.0, c_max = 0.0;
         double best_cost = 1e300; std::vector<double> best_seq = best_, seq(nb_);
+        const bool ex = o_.explore > 0;
+        double drawn_best = 1e300, drawn_cost = 0;                             // by the drawn rules: the winner, and its cost by the rules as they stand
+        if (ex) draw_rules();
         for (int k = 0; k < K; ++k) {
             if (k == 0) seq = best_;                                           // what it meant to do a tick ago
             else if (k == 1) std::fill(seq.begin(), seq.end(), 0.0);
             else if (k < K / 2) { const double s = (k % 2 ? 0.1 : 0.4) * umax_; for (int b = 0; b < nb_; ++b) seq[b] = clamp(best_[b] + s * rng_.normal()); }
             else for (int b = 0; b < nb_; ++b) seq[b] = (2.0 * rng_.uniform() - 1.0) * umax_;
             const double c = roll(seq);
-            if (c < best_cost) { best_cost = c; best_seq = seq; }
+            if (ex) {
+                const double cd = roll(seq, nullptr, nullptr, &pole_draw_, &cart_draw_);
+                if (cd < drawn_best) { drawn_best = cd; drawn_cost = c; best_seq = seq; }
+                if (c < best_cost) best_cost = c;
+            } else if (c < best_cost) { best_cost = c; best_seq = seq; }
             c_sum += c; c_max = std::max(c_max, c);
         }
-        best_ = best_seq; last_cost_ = best_cost;
+        best_ = best_seq; last_cost_ = ex ? drawn_cost : best_cost;
         cand_mean_ = c_sum / K; cand_max_ = c_max;
+        if (ex) {
+            // how far the choice was from the best, by the rules as they stand: 0 = it was the best, 1 = no better than a candidate at random
+            const double span = cand_mean_ - best_cost;
+            explore_share_ = span > 1e-12 ? std::max(0.0, std::min(1.0, (drawn_cost - best_cost) / span)) : 0.0;
+            explore_mean_ += (explore_share_ - explore_mean_) / 50.0;
+        }
         roll(best_, &plan_theta_, &plan_x_);                                   // diagnostics only: what the chosen plan predicts
         return best_[0];
     }
@@ -303,8 +359,26 @@ private:
         while (k < H && reach_ms_[k] < lv * lv) ++k;
         h_ = std::max(o_.reach_min, k);
     }
+    // One set of weights for each rule, drawn from the rule's own posterior: weights + explore * sd * chol(P) * z.
+    static void draw(PendulumCartRls const& r, double var, double scale, PendulumCartRng& rng, PendulumCartRls& out) {
+        const int d = r.d; double L[PendulumCartRls::MAXD][PendulumCartRls::MAXD] = {}, z[PendulumCartRls::MAXD];
+        for (int i = 0; i < d; ++i) for (int j = 0; j <= i; ++j) {
+            double s = r.P[i][j]; for (int k = 0; k < j; ++k) s -= L[i][k] * L[j][k];
+            if (i == j) L[i][i] = s > 0 ? std::sqrt(s) : 0.0; else L[i][j] = L[j][j] > 0 ? s / L[j][j] : 0.0;
+        }
+        for (int i = 0; i < d; ++i) z[i] = rng.normal();
+        const double sd = scale * std::sqrt(std::max(var, 0.0));
+        out.d = d; out.n = r.n;
+        for (int i = 0; i < d; ++i) { double s = 0; for (int k = 0; k <= i; ++k) s += L[i][k] * z[k]; out.w[i] = r.w[i] + sd * s; }
+    }
+    void draw_rules() {
+        draw(pole_, std::max(pole_var_, per_ * per_ / 12.0), o_.explore, rng_, pole_draw_);
+        draw(cart_, std::max(cart_var_, step_ * step_ / 12.0), o_.explore, rng_, cart_draw_);
+    }
     // Summed error of one command sequence, rolled through the brain's own rules.
-    double roll(std::vector<double> const& seq, std::vector<double>* out_theta = nullptr, std::vector<double>* out_x = nullptr) const {
+    double roll(std::vector<double> const& seq, std::vector<double>* out_theta = nullptr, std::vector<double>* out_x = nullptr,
+                PendulumCartRls const* pole = nullptr, PendulumCartRls const* cart = nullptr) const {
+        PendulumCartRls const& pole_ = pole ? *pole : this->pole_; PendulumCartRls const& cart_ = cart ? *cart : this->cart_;
         if (out_theta) out_theta->clear();
         if (out_x) out_x->clear();
         double th = theta_, ch = change_, pr = prior_, x = x_, dx = dx_, up = acc_, cost = 0.0;
@@ -328,6 +402,8 @@ private:
     PendulumCartRls pole_, cart_; PendulumCartRng rng_;
     int have_ = 0, nb_ = 1; double theta_ = M_PI, x_ = 0, change_ = 0, dx_ = 0, acc_ = 0, prior_ = 0, last_cost_ = 0;
     double m_[3] = {0, 0, 0}; int64_t mn_ = 0;
+    bool own_ = false; int own_wait_ = 49; double own_w2_ = 0, explore_share_ = 0, explore_mean_ = 0, pole_var_ = 0, cart_var_ = 0;
+    PendulumCartRls pole_draw_, cart_draw_;
     std::vector<double> best_;
     double z_ = 1, keep_ = 1, forgot_ = 0;
     double last_pred_ = 0, last_err_ = 0, innov_var_ = 0, innov_n_ = 0, cand_mean_ = 0, cand_max_ = 0;
@@ -364,7 +440,7 @@ public:
         rnd_ = PendulumCartRandom(700 + seed, p.accel_max);
         hz_ = static_cast<int>(std::lround(1.0 / p.tick_dt));
         driver_ = PendulumCartDriver::Instrument; babble_left_ = 0; ses_.set_controller(PendulumCartController::Rest);
-        dropout_left_ = 0; dropout_loses_ = false; enc_seen_ = 0; enc_offset_ = 0;
+        dropout_left_ = 0; dropout_loses_ = false; enc_seen_ = 0; enc_offset_ = 0; self_ = false;
     }
     // A run driven by one of the session's own controllers, exactly as PendulumCartSession runs it; the brain watches.
     void configure_instrument(PendulumCartParams const& p, PendulumCartController c, bool placed, uint64_t seed, PendulumCartBrainOptions o = {}) {
@@ -380,6 +456,8 @@ public:
         drive(PendulumCartDriver::Babble);
         babble_left_ = babble_ticks + std::max<int64_t>(0, hz_ - ses_.ticks()); place_after_ = place_after; after_ = after; after_c_ = c;
     }
+    // No babbling phase: the brain has the cart from the first tick after the session's jostle (use with `explore`).
+    void begin_exploring() { drive(PendulumCartDriver::Brain); self_ = true; }
     void drive(PendulumCartDriver d, PendulumCartController c = PendulumCartController::Rest) {
         if (d == PendulumCartDriver::Brain && driver_ != PendulumCartDriver::Brain) B().took_over();
         driver_ = d; babble_left_ = 0;
@@ -402,7 +480,7 @@ public:
     double tick() {
         double u = 0.0;
         if (driver_ == PendulumCartDriver::Babble) u = ses_.jostling() ? 0.0 : rnd_.centred(B().x(), B().v());
-        else if (driver_ == PendulumCartDriver::Brain) u = B().choose();
+        else if (driver_ == PendulumCartDriver::Brain) u = (self_ && ses_.jostling()) ? 0.0 : B().choose();
         const double sent = ses_.tick(u);
         const PendulumCartObservation ob = ses_.rig().observe();
         const bool learn = driver_ == PendulumCartDriver::Babble || (driver_ == PendulumCartDriver::Brain && !opt_.freeze);
@@ -413,6 +491,9 @@ public:
         } else {
             enc_seen_ = ob.encoder - enc_offset_;
             B().observe(ob.steps, enc_seen_, sent, learn);
+        }
+        if (self_ && driver_ == PendulumCartDriver::Brain && ses_.ticks() > hz_ + 1) {
+            if (opt_.scale_self == 1) B().take_spread(); else if (opt_.scale_self == 0) B().take_scale_own();
         }
         if (driver_ == PendulumCartDriver::Babble) {
             if (ses_.ticks() > hz_ + 1) B().take_spread();
@@ -432,6 +513,7 @@ public:
     void set_reach_level(double deg) { opt_.reach_level = deg; B().set_reach_level(deg); }
     void set_reach_spike(double spreads) { opt_.reach_spike = spreads; B().set_reach_spike(spreads); }
     void set_reach_fresh(bool on) { opt_.reach_fresh = on; B().set_reach_fresh(on); }
+    void set_explore(double scale) { opt_.explore = scale; B().set_explore(scale); }
 
     PendulumCartSession const& session() const { return ses_; }
     PendulumCartBrain const&   brain()   const { return ext_ ? *ext_ : brain_; }
@@ -447,7 +529,7 @@ private:
     PendulumCartBrainOptions opt_; uint64_t seed_ = 0; int hz_ = 50;
     PendulumCartDriver driver_ = PendulumCartDriver::Instrument, after_ = PendulumCartDriver::Brain;
     PendulumCartController after_c_ = PendulumCartController::Rest;
-    int64_t babble_left_ = 0; bool place_after_ = false, hang_after_ = false;
+    int64_t babble_left_ = 0; bool place_after_ = false, hang_after_ = false, self_ = false;
     int dropout_left_ = 0; bool dropout_loses_ = false; int64_t enc_seen_ = 0, enc_offset_ = 0;
 };
 

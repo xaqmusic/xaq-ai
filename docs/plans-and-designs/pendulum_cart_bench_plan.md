@@ -324,7 +324,8 @@ here.
 | P6 | **perturbation: WORKING for the tap, skipped steps, a silent encoder and a weight within the look-ahead's reach** (signal, n = 20, about 390 events per row; §11.11). Every fall made was caught, in about 1 s. One lever, off by default: told a reading is missing, the brain carries the angle on its own rule. Open: lost encoder counts, a look-ahead that does not follow the pole. Slow re-learning: §11.12 | 2026-12-14 |
 | P6b | **re-learning: WORKING for getting back up on a changed pole** (signal, n = 20; §11.12). One lever, off by default (`relearn`, measured at 0.02). Cost: balance on the shortest pole, 94 % to 87 % | 2026-12-14 |
 | P7 | **a second EPM over the first level's own outputs: an instrument, built** (§11.17). The pole rule's own surprise marks every tap, and a reach taken from spike-free windows does not collapse under knocks (signal, n = 20). The second EPM's vocabulary bakes; PARTIAL as the source of the look-ahead | 2026-12-14 |
-| P7–P9 | not started | |
+| P8 | **no random phase: WORKING** (signal, n = 20; §11.19). The brain has the cart from the first second and first holds the pole about 3 s after power-on (63 s with the random phase), on 0.20 to 0.50 m, with and without knocks. What the random phase supplied was the error's three scales, not the rules; the scales now come from the brain's own rule (`scale_self`). The lever first built, exploration by drawing the rules from their own uncertainty (`explore`), is NULL here. Scene mode `brain_p8` | 2026-12-15 |
+| P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
 velocity reading is the path state (decision 2, §4.1). Rig choices made in P0 that the plan had left unsaid: the drive clips a
@@ -1354,3 +1355,77 @@ hand-over was the curve from the random phase.
 `reach_fresh`: WORKING for the hand-over (signal). Constants that remain fitted: the 17 degree level, and the 4 spreads
 (one value tried). Open: the second defect; the level; a 12 s random phase is too short for any of the three under taps
 with re-learning on (6 or 7 runs of 20 lost).
+
+### 11.19 Stage P8: no random phase (2026-12-15; n = 20 seeds, a life of 240 s from power-on; operator's proposal)
+
+**The proposal.** Borrowing from homeokinesis: the action generator should be the source of the random motion, which
+fades as knowledge accumulates, so that the 60 s of random motion set by hand is no longer a separate phase.
+
+**The lever built first: `explore`.** Each tick the brain draws one set of weights for each of its two rules from that
+rule's own posterior (its weights, its covariance times its usual error) and scores its candidates by the drawn rules. A
+brain that knows nothing draws wild rules and moves at random; as the covariance shrinks the choice closes on the best.
+The usual error is floored at the sensor's resolution, and one tick counts for at most 9 times it, so a knock is not
+read as not knowing. Off by default; the two default trace hashes are unchanged.
+
+**What it showed.** The random motion lasts under a second. The rig's one-second jostle at power-on is enough for the
+rules' covariance to collapse, and the measured distance of the choice from the best is 0.01 over the first 15 s and
+0.000 after. The brain then never raised the pole, in 20 lives of 20, and the reason was not the rules.
+
+**The cause: the error's scales.** The error's three terms (angle, rate, cart place) are each divided by a scale, which
+stages P4 to P7 take as the term's mean during the random phase and then freeze. Without that phase:
+
+| scales | first hold, median | held in the last 120 s |
+|---|---|---|
+| handed over (1.2, 15, 0.05: a random phase's values) | 3.2 s | 99.8 %, 0 of 20 lost |
+| none (each 1) | never | 20 of 20 lost |
+| each term's running mean over the life so far | never | 20 of 20 lost |
+
+With the scales handed over and `explore` at 0, the brain holds the pole 3 s after power-on. So the random phase was
+never needed for the rules: one second of jostle and learning while acting are enough. The running mean fails in the
+way a still room does: taken from a nearly still cart the rate's and the cart's scales collapse (0.01 and 0.0001), any
+movement then costs too much, and the brain stays still, which keeps the scales where they are.
+
+**The scales from the brain's own rule (`scale_self` 0).** Each scale is the term's mean were the state anywhere at
+random: any angle (1), anywhere on the rail (1/5 for the fourth power), and the rate of a pole carrying the energy that
+reaches upright, which is 3 w² for the up-gated term, w being the pole's own time constant. The brain reads w from its
+pole rule once a second (the time a small lean takes to grow). No number in it is fitted, and it follows a changed
+pole. The handed-over arm is insensitive to the values: rate scales of 15, 49 and 150 all hold; 5 does not.
+
+**Results, fixed look-ahead of 32, `explore` 0 unless said.** First hold counted from power-on; share of the last 120 s
+within 10 degrees, runs lost in brackets; mean squared command over the last 60 s.
+
+| pole | knocks | random phase 60 s | no random phase | with `explore` 1 |
+|---|---|---|---|---|
+| 0.30 m | none | 63.2 s; 99.8 % (0); 7.2 | 2.9 s; 99.8 % (0); 9.4 | 3.3 s; 99.8 % (0); 9.9 |
+| 0.20 m | none | 62.6 s; 96.9 % (0); 12.8 | 2.7 s; 96.8 % (0); 15.9 | 2.5 s; 96.8 % (0); 16.9 |
+| 0.40 m | none | 65.1 s; 99.0 % (0); 7.2 | 3.2 s; 100.0 % (0); 8.3 | 4.0 s; 100.0 % (0); 8.6 |
+| 0.50 m | none | 67.2 s; 41.3 % (11); 27.4 | 4.5 s; 89.9 % (0); 15.1 | 6.2 s; 90.8 % (0); 14.3 |
+| 0.30 m | every 10 s, re-learning 0.02 | 63.2 s; 86.5 % (1); 13.7 | 2.7 s; 90.0 % (0); 17.6 | 3.2 s; 90.0 % (0); 17.9 |
+| 0.40 m | every 10 s, re-learning 0.02 | 65.1 s; 80.0 % (1); 17.7 | 3.2 s; 88.1 % (0); 17.3 | 3.7 s; 88.3 % (0); 18.3 |
+| 0.50 m | every 10 s, re-learning 0.02 | 67.3 s; 33.7 % (14); 32.8 | 4.4 s; 75.0 % (0); 24.5 | 6.2 s; 76.9 % (0); 25.0 |
+
+A pole lengthened from 0.30 to 0.45 m at 150 s of a 360 s life, re-learning 0.02: 83.9 % of the last 120 s with the
+random phase, 96.8 % without (none lost in either). With the stage P7 look-ahead on (reach 17, spike 4) under knocks:
+0.30 m 87.8 % against 89.9 %; 0.50 m 75.4 % (1 lost) against 86.4 % (0). The cart reached an end of the rail in no arm.
+In the scene (seed 0, 12050 ticks): `brain_p6` trace unchanged; `brain_p8` first holds at 3.5 s, 99.0 % within 10
+degrees.
+
+**Reading.** Two things are confounded in the "no random phase" column: where the scales come from, and their values
+(rate about 3 times and cart about 4 times the random phase's). The gain on 0.50 m may be the values and not the source;
+the handed-over arm at other values was run only on 0.30 m. The cost is effort on the short poles: 9.4 against 7.2 at
+0.30 m with no knocks. The rate scale sets that cost (handed over at 15, 49, 150: 6.1, 7.7, 11.5 with the same hold),
+which makes it the first parameter a tester of settings could descend effort with.
+
+**Verdicts** (signal, n = 20 fixed seeds).
+- No random phase with `scale_self` 0: WORKING. Re-use context for the random phase: none found on this rig; it stays
+  the default so stages P4 to P7 reproduce.
+- `explore`: NULL at 0.3 to 3 on every row, with a first hold 0.4 to 1.7 s later on 0.30 m and longer, and more effort
+  in the first 15 s. Not a verdict on exploration: this rule is linear in features that hold everywhere and is learned
+  in a second, so there is nothing left to explore. Retry where the model cannot be learned from the jostle: a rule
+  whose form differs by region, a rig with no jostle, or a setting searched over (the look-ahead, the scales).
+- Scales as each term's running mean over the life: REGRESSION (the still state absorbs). Scales weighted by how random
+  the choice was: the same, since the choice is random for under a second.
+
+**Not done.** The (d) test from power-on under an encoder dropout or skipped steps; varied rig seeds; 0.60 m; the
+handed-over control on poles other than 0.30 m; whether the jostle itself is needed (it is the session's, not the
+brain's). Bench: `cpp_core/bench/pendulum_cart_p8.cpp` (`--scale given|none|life`, `--given-values a,b,c`).
