@@ -17,7 +17,7 @@ coordinated by a shared, trust-weighted state bus and a policy selector.
 
 Exploring the growing Bayesian filter in the context of the "pendulum cart" control loop.
 
-[The Pendulum Cart Bench]([docs/reports/picrawler_gait_loop_findings.md](https://claude.ai/artifact/KKuLzm7DyGWQ6aoqYQc1Aj))
+[The Pendulum Cart Bench](https://claude.ai/artifact/KKuLzm7DyGWQ6aoqYQc1Aj)
 
 ## Where it stands (October 2026)
 
