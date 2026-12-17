@@ -11,7 +11,13 @@ The core idea is that a competent agent can be assembled from few or many small
 inference loops — each responsible for one hidden feature of the world —
 coordinated by a shared, trust-weighted state bus and a policy selector.
 
-YouTube Playlist https://www.youtube.com/watch?v=862uRoQOtKk&list=PLRTI993J63iI&index=1
+[Watch the YouTube Playlist](https://www.youtube.com/watch?v=862uRoQOtKk&list=PLRTI993J63iI&index=1)
+
+## Current Experiment
+
+Exploring the growing Bayesian filter in the context of the "pendulum cart" control loop.
+
+[The Pendulum Cart Bench](https://claude.ai/artifact/KKuLzm7DyGWQ6aoqYQc1Aj)
 
 ## Where it stands (October 2026)
 
