@@ -325,6 +325,8 @@ here.
 | P6b | **re-learning: WORKING for getting back up on a changed pole** (signal, n = 20; §11.12). One lever, off by default (`relearn`, measured at 0.02). Cost: balance on the shortest pole, 94 % to 87 % | 2026-12-14 |
 | P7 | **a second EPM over the first level's own outputs: an instrument, built** (§11.17). The pole rule's own surprise marks every tap, and a reach taken from spike-free windows does not collapse under knocks (signal, n = 20). The second EPM's vocabulary bakes; PARTIAL as the source of the look-ahead | 2026-12-14 |
 | P8 | **no random phase: WORKING** (signal, n = 20; §11.19). The brain has the cart from the first second and first holds the pole about 3 s after power-on (63 s with the random phase), on 0.20 to 0.50 m, with and without knocks. What the random phase supplied was the error's three scales, not the rules; the scales now come from the brain's own rule (`scale_self`). The lever first built, exploration by drawing the rules from their own uncertainty (`explore`), is NULL here. Scene mode `brain_p8` | 2026-12-15 |
+| M1 | **the meta loop, truth reading: a lever exists on the rate scale** (signal, n = 20; §11.20). Fixed rate scales of 20 to 40 hold what the brain's own scale holds for 20 to 45 % less effort on 0.20 to 0.40 m, and hold more for less on 0.50 m. One fixed value near 30 takes most of it, so a vocabulary of situations has little to earn on this handle. The design of the loop is in §11.20; nothing of it is built | 2026-12-17 |
+| M0 | **the meta loop's sensor and its first handle: built, instruments** (§11.21). `PendulumCartEpisode` cuts the life into episodes at one setting and reports effort, share of time up and time down after each knock; against the bench's truth the effort is exact, 98.5 to 100 % of taps on a held pole are found, and the time down agrees to 0.003 s. The rate scale has a live multiplier (default 1, traces unchanged; `[` and `]` in the scene). Graph `pendulum_cart_m0.json`, loaded by `brain_p8` | 2026-12-17 |
 | P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -1429,3 +1431,158 @@ which makes it the first parameter a tester of settings could descend effort wit
 **Not done.** The (d) test from power-on under an encoder dropout or skipped steps; varied rig seeds; 0.60 m; the
 handed-over control on poles other than 0.30 m; whether the jostle itself is needed (it is the session's, not the
 brain's). Bench: `cpp_core/bench/pendulum_cart_p8.cpp` (`--scale given|none|life`, `--given-values a,b,c`).
+
+### 11.20 The meta loop: design, and the truth reading of its first handle (2026-12-17; n = 20 seeds; operator's direction)
+
+**The aim.** A second loop that watches the first level's own state and moves the first level's settings, so that the
+brain spends less and is up for more of the time after a knock. Stage P7 built its observation (`meta`, `epm_meta`) as
+an instrument. This section fixes the design agreed with the operator and measures whether the first handle is worth a
+loop at all.
+
+**Design (agreed 2026-12-17; not built).**
+
+| Part | Choice | Why |
+|---|---|---|
+| The error | Two predictions the slow level holds about its first level: the pole is up, and little is spent. They are ordered, not summed: effort is descended only among settings whose predicted hold is no worse than the best, within the prediction's own uncertainty | A sum needs a weight between the two. Effort alone is also met by a brain that does not hold the pole |
+| The sensor | The brain's own squared command joins the `meta` vector. The time from a spike of the pole rule's surprise back to a hold needs no new channel (§11.17) | The slow level cannot see effort today: the command is not in its observation |
+| The clock | An episode: a stretch at one setting, its length a multiple of the pole's own time constant, read from the pole rule as `scale_self` reads it | A setting's outcome is one observation per stretch, not one per tick |
+| The model | A learned rule from the setting to the episode's outcomes (effort, share of time up, time down after a spike), quadratic in the log of the setting, by the recursive least squares the brain's two rules use | A continuous handle wants a continuous rule (§11.4, §11.5); a quadratic has a minimum to find |
+| The hypothesis | Each episode one rule is drawn from the model's posterior and the brain runs at the drawn rule's best setting | §11.19's `explore`, in the re-use context its verdict named (a setting searched over). Wide when nothing is known, closing with evidence, no schedule |
+| The situations | One model for all situations first; one model per `epm_meta` node as the measured arm | §11.17: the nodes add little near upright |
+| The handles | The rate scale first, as a live multiplier on the brain's own value (1 = today's trace). The look-ahead second, graded on time down after a knock in place of the fitted 17 degree level | §11.19 named the rate scale; §11.16's second defect is a look-ahead graded on the wrong error |
+
+*Where it lives.* The model is a new bus module on the generator side of the filter: the `Generator`'s contract (it
+reads an EPM's partition and owns none, and is graded by its own error against baselines) with the action as an input,
+which is the action-conditioned model the generator note lists as not built (G3/G4). It is written for any EPM, target
+and action topic, not for this rig; the one-model arm is the same module with the node ignored. The draw and the write
+to the handle are a second, small module, so the model runs as an instrument before any lever is on.
+
+*Stages.* M1 the truth reading (below). M0 the instrument: effort in `meta`, the episode reader, the live handle;
+default traces unchanged. M2 the lever on the rate scale, one model, against the brain's own scale, the best fixed
+setting of M1, and a control that ascends effort. M3 the perturbation: the pole lengthened or the knocks changed in
+mid-life. M4 the look-ahead as the second handle, and the per-node arm.
+
+**M1, the truth reading.** A life of 240 s from power-on with no random phase (§11.19's run), fixed look-ahead of 32,
+disturbance 0.3. The rate scale is handed over at a fixed value; the angle's and the cart's scales stay at the brain's
+own (1 and 0.2). "Own" is §11.19's `scale_self` 0, whose rate scale is 157, 101, 75 and 61 on the four poles. Each cell:
+share of the last 120 s within 10 degrees, then the mean squared command over the last 60 s; in brackets the runs of 20
+under 50 %.
+
+*No knocks.*
+
+| Rate scale | 0.20 m | 0.30 m | 0.40 m | 0.50 m |
+|---|---|---|---|---|
+| 5 | 0.0 %; 38.4 (20) | 0.0 %; 44.8 (20) | 15.2 %; 41.0 (17) | 0.0 %; 51.5 (20) |
+| 10 | 91.7 %; 9.9 | 99.4 %; 5.8 | 100.0 %; 5.2 | 67.4 %; 19.7 (5) |
+| 20 | 93.8 %; 10.2 | 99.7 %; 6.3 | 100.0 %; 5.5 | 91.9 %; 10.8 |
+| 40 | 95.8 %; 11.1 | 99.7 %; 7.2 | 100.0 %; 6.8 | 92.2 %; 11.8 |
+| 80 | 96.1 %; 13.7 | 99.8 %; 8.5 | 99.9 %; 8.8 | 88.5 %; 16.8 |
+| 160 | 96.3 %; 17.0 | 99.8 %; 11.5 | 100.0 %; 10.8 | 79.8 %; 27.2 |
+| 320 | 96.3 %; 19.2 | 99.8 %; 15.2 | 99.9 %; 13.7 | 75.9 %; 34.2 |
+| 640 | 96.2 %; 21.3 | 99.8 %; 16.7 | 100.0 %; 16.3 | 68.8 %; 46.1 (1) |
+| own | 96.8 %; 15.9 | 99.8 %; 9.4 | 100.0 %; 8.3 | 89.9 %; 15.1 |
+
+*A 3 rad/s tap every 10 s from 70 s, re-learning 0.02.*
+
+| Rate scale | 0.20 m | 0.30 m | 0.40 m | 0.50 m |
+|---|---|---|---|---|
+| 5 | 0.0 %; 38.4 (20) | 0.8 %; 45.5 (20) | 3.5 %; 47.6 (20) | 0.5 %; 52.5 (20) |
+| 10 | 80.9 %; 16.4 | 87.4 %; 14.2 | 82.3 %; 17.7 | 27.5 %; 39.7 (19) |
+| 20 | 89.1 %; 14.5 | 89.2 %; 12.1 | 88.5 %; 12.1 | 75.5 %; 18.6 |
+| 40 | 91.3 %; 15.3 | 89.9 %; 13.7 | 88.6 %; 14.3 | 82.6 %; 18.2 |
+| 80 | 92.2 %; 17.9 | 90.0 %; 15.5 | 87.9 %; 18.2 | 74.9 %; 28.1 |
+| 160 | 91.9 %; 21.2 | 89.7 %; 19.6 | 87.0 %; 21.8 | 59.8 %; 45.3 (1) |
+| 320 | 91.5 %; 23.4 | 89.2 %; 22.2 | 85.5 %; 27.0 | 51.1 %; 60.7 (8) |
+| 640 | 91.7 %; 25.2 | 89.3 %; 25.3 | 83.9 %; 31.6 | 42.4 %; 69.0 (18) |
+| own (§11.19) | not run | 90.0 %; 17.6 | 88.1 %; 17.3 | 75.0 %; 24.5 |
+
+The first hold from power-on is 2.3 to 5.1 s (median) in every cell from 20 upward. The rail-end counts were not read.
+
+**Reading.**
+
+1. *There is a lever.* Above a cliff, effort rises with the rate scale on every pole while the hold is flat or falls.
+   At 20 to 40 the brain holds within a point or two of its own scale's figure for 20 to 45 % less effort on 0.20 to
+   0.40 m (0.30 m, no knocks: 6.3 against 9.4), and on 0.50 m it holds more for less (no knocks 92 % against 90 %,
+   effort 11 against 15; knocks 83 % against 75 %, 18 against 25).
+2. *The two predictions mostly agree.* Where the hold has a best setting (0.50 m; every pole under knocks) it sits at or
+   beside effort's best. They part only on the short pole with no knocks, where each octave down from 160 gives up half
+   a point to two points of hold for 1 to 3 of effort; the ordered error decides that case.
+3. *The best setting moves little.* 10 to 20 with no knocks, 20 to 40 with knocks, 40 on the longest pole. One fixed
+   value near 30 takes most of the gain in all eight columns, on this grid of octaves. A model per situation has little
+   to earn on this handle; the loop's use here is to find that value from the brain's own start, not to vary it.
+4. *The cliff is one octave below the best.* At 5 the brain never holds and spends 40 to 50 (it thrashes; it does not go
+   still). At 10 the longest pole is already failing (5 of 20 lost, 19 of 20 under knocks). A descent on effort alone
+   walks toward it; the hold falls first, which is what the ordered error reads.
+5. *The brain's own scale is 2 to 5 times above the best, and it moves the wrong way with the pole.* 3 w² falls from 157
+   to 61 as the pole lengthens, while the best setting, if it moves at all, rises. §11.19's rule gives a scale that
+   works; it does not give the cheapest.
+6. *§11.19's confound.* The gain of the "no random phase" column on 0.50 m is in good part the values: a random phase's
+   rate scale of 15 sits beside this pole's cliff. Not isolated: the cart's scale also differs between those columns
+   (0.05 against 0.2), and it was not varied here.
+
+**Verdict.** The rate scale as a handle for the meta loop: a lever exists (signal, n = 20 fixed seeds, one grid of
+octaves; a truth reading, no loop built). M2's gate follows from it: from the brain's own scale, the loop reaches 20 to
+40 on every pole, with and without knocks, and does not stay below the cliff.
+
+**Not done.** The cart's scale and the look-ahead as second axes; a finer grid between 10 and 40; time down per knock
+(the bench reports the share within 10 degrees, not the recovery time); varied rig seeds; the spread across seeds of
+the effort figures. Reproduce: `cpp_core/bench/pendulum_cart_m1_sweep.sh <pendulum_cart_p8>` (each cell is
+`pendulum_cart_p8 --babble none --explore 0 --length0 L --given-values 1,R,0.2`, with `--tap 10 --relearn 0.02` for the
+knocks). Every cell of the run of 2026-12-17, with the first-hold times and the effort of both late stretches, is in
+[`data/pendulum_cart_m1_rate_scale_sweep.tsv`](data/pendulum_cart_m1_rate_scale_sweep.tsv).
+
+### 11.21 Stage M0: the meta loop's sensor and its first handle (2026-12-17; n = 20 seeds; instruments, no behaviour changed)
+
+**Built.**
+
+| Part | Where | What it does |
+|---|---|---|
+| The handle | `PendulumCartBrainOptions::rate_mult`, `set_rate_scale` (live) | multiplies the scale of the error's rate term, whatever its source. 1 leaves every trace as it was. The scene reads `OGMA_PCART_RATE_SCALE`; `[` and `]` halve and double it |
+| The sensor | `PendulumCartEpisode` (new module) | while the brain has the cart, cuts its life into episodes: stretches at one setting, 20 times the ticks a small lean takes to grow e-fold by the pole rule's own weights (4.5 s on 0.20 m, 5.5 s on 0.30 m, 7.0 s on 0.50 m). One token an episode on `episode.pcart`: the setting, the mean look-ahead, the mean squared command, the share of ticks within 10 degrees, the spikes, the mean time down of the knocks that ended in it. An episode in which the setting moves is dropped |
+| A knock | in the same module | a spike of the pole rule's surprise (`meta`'s fourth number at its clip) while the pole had been within 10 degrees for a full second. Its time down runs to the start of the next full second within 10 degrees; 0 if the pole never left |
+| The graph | `configs/pendulum_cart_m0.json` | the stage P7 graph and `episode`. The scene's `brain_p8` mode loads it |
+| The bench | `cpp_core/bench/pendulum_cart_m0.cpp` | a stage P8 life with the module beside it, graded against the rig's truth |
+
+The module reads only what the brain has: its own command, its own angle, its own rule's surprise. It publishes; nothing
+subscribes.
+
+*A change from §11.20's table.* The squared command does not join the `meta` vector. It is an outcome of an episode, not
+a feature of a situation, and adding it would have changed `epm_meta`'s input and so the stage P7 vocabulary. It goes in
+when the per-node arm is built (M4), behind its own switch.
+
+**Measured.** A life of 240 s from power-on, disturbance 0.3, re-learning 0.02, a 3 rad/s tap every 10 s from 70 s.
+
+| | 0.20 m | 0.30 m | 0.50 m | 0.30 m, no taps | 0.30 m, multiplier 0.3 |
+|---|---|---|---|---|---|
+| Episodes a life; share of the life covered | 52.4; 98.5 % | 43.0; 98.3 % | 33.6; 97.8 % | 42.8; 98.2 % | 42.9; 98.2 % |
+| Effort, mean difference from the truth over the same ticks | 0.0000 | 0.0000 | 0.0000 | 0.0000 | 0.0000 |
+| Share up, difference from the truth, points | 0.05 | 0.01 | 0.02 | 0.01 | 0.02 |
+| Taps on a held pole, a life | 12.0 | 16.7 | 13.9 | none | 16.6 |
+| of those, found by the module | 98.5 % | 99.4 % | 100.0 % | | 99.4 % |
+| Knocks found away from any tap, a minute; their time down | 0.15; 0.09 s | 0.51; 0.02 s | 0.14; 0.00 s | 0.61; 0.01 s | 0.50; 0.02 s |
+| Time down after a tap: truth; module; mean difference | 0.85; 0.85; 0.000 s | 1.13; 1.13; 0.001 s | 2.30; 2.31; 0.001 s | | 1.12; 1.12; 0.003 s |
+| The run: within 10 degrees, last 120 s; effort, last 60 s | 91.6 %; 20.6 | 90.0 %; 17.6 | 75.0 %; 24.5 | 99.8 %; 8.8 | 89.7 %; 12.4 |
+
+**Reading.**
+
+1. *The sensor reads what the truth reads.* Effort is the brain's own command, so it is exact; the share up differs by
+   the encoder's resolution; the taps are found from the rule's surprise alone and timed to within a tick.
+2. *The knocks away from a tap cost nothing.* The surprise reaches its clip without a tap once every two to seven
+   minutes of held pole, and the pole does not leave the band (time down 0.00 to 0.09 s). They add zeros to the time
+   down; a model that reads the mean should read it over knocks that left the band, or read the share up.
+3. *The handle acts, and matches M1.* A multiplier of 0.3 on the 0.30 m pole gives a rate scale of 30.1, an effort of
+   12.4 and 89.7 % under knocks; M1's fixed scales of 20 and 40 gave 12.1 and 13.7, 89.2 % and 89.9 %.
+4. *The time down after a tap did not move with the rate scale* (1.12 s against 1.13 s on 0.30 m). On this pole the
+   rate scale buys effort, not recovery. The handle for recovery is more likely the look-ahead (M4), and the time down
+   grows with the pole (0.85, 1.13, 2.30 s).
+
+**Gates.** The stage P8 bench's row for 0.30 m is unchanged with the handle at 1 (2.9 s; 99.8 %; 9.4; rate scale
+101.32). In the scene (seed 0, disturbance 0.3, 12050 ticks) `brain_p8` with the new graph keeps its trace
+(`355c0a6d4817b9ce`), and `brain_p7` under taps every 10 s keeps its trace (`04fcb199515c236f`). With the multiplier at
+0.3, `brain_p8` spends less (command rms 3.02 against 3.52 m/s²) and holds the same (98.9 % against 99.0 % within 10
+degrees). The two schema tests (`test_schema_defaults_effective`, `test_shipping_config_schema`) fail in
+modules and configs this stage does not touch (BeliefFilter, PoseSequencer, two Cell configs); they report nothing for
+the new module or graph.
+
+**Not done.** A panel of its own in the inspector (the module shows in the generic one); the launcher has no row for the
+multiplier; the constants 20 e-folds and the one-second hold were not varied.

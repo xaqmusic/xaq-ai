@@ -20,8 +20,11 @@ extends Node3D
 ##        OGMA_PCART_REACH_SPIKE the reach leaves out windows in which the pole rule's surprise spiked past this many of its own spreads
 ##                               (plan §11.18; default 0: every window counts; 4 for brain_p7)
 ##        OGMA_PCART_REACH_FRESH 1 = the reach's curve starts again when the brain takes the cart (default 0; 1 for brain_p7)
+##        OGMA_PCART_RATE_SCALE  multiplier on the scale of the error's rate term, the meta loop's first handle (plan §11.20)
+##                               (default 1: as it was); [ and ] halve and double it live
 ##        OGMA_PCART_TAP_EVERY   seconds between taps of 3 rad/s, alternating sides, while the brain acts   (default 0: none)
-##        OGMA_PCART_GRAPH_CONFIG  the bus graph to load (default: the stage P4 graph; the stage P7 graph for brain_p7)
+##        OGMA_PCART_GRAPH_CONFIG  the bus graph to load (default: the stage P4 graph; the stage P7 graph for brain_p7; the stage M0
+##                               graph, which adds the episode reader, for brain_p8)
 ##        OGMA_PCART_PLACED      1 = start with the pole placed near upright       (default 0: hanging, 1 s jostle)
 ##                               with the brain: the pole is placed when its random motion ends
 ##        OGMA_PCART_HZ          brain tick rate                                   (default 50)
@@ -53,6 +56,7 @@ var rig: PendulumCartNode
 ## inspector shows the brain that acts.  The EPM and the filter watch; they are not in the control loop (plan §11.5).
 const GRAPH_CONFIG: String = "res://addons/ami_ogma/configs/pendulum_cart_p4.json"
 const GRAPH_CONFIG_P7: String = "res://addons/ami_ogma/configs/pendulum_cart_p7.json"   # brain_p7: the same brain, three more instruments
+const GRAPH_CONFIG_M0: String = "res://addons/ami_ogma/configs/pendulum_cart_m0.json"   # brain_p8: the P7 graph and the meta loop's episode reader
 var ogma: OgmaBrain = null
 var _graph: String = ""
 var _tap_every: float = 0.0     # seconds between scripted taps while the brain acts (0 = none)
@@ -70,6 +74,7 @@ var _relearn_on: float = 0.02   # the gain [L] switches back to
 var _reach: float = 0.0
 var _reach_on: float = 17.0     # the error level, degrees, [F] switches back to
 var _reach_spike: float = 0.0
+var _rate_mult: float = 1.0     # multiplier on the rate term's scale ([ and ] move it)
 
 var _cart: MeshInstance3D
 var _pole_pivot: Node3D
@@ -106,12 +111,14 @@ func _ready() -> void:
 	if _reach > 0.0:
 		_reach_on = _reach
 	rig.set_brain_reach(_reach)
+	_rate_mult = float(_env("OGMA_PCART_RATE_SCALE", "1"))
+	rig.set_brain_rate_scale(_rate_mult)
 	if _env("OGMA_PCART_GRAPH", "1") != "0":
 		ogma = OgmaBrain.new()
 		ogma.name = "Brain"
 		add_child(ogma)
 		ogma.set_master_seed(run_seed)
-		_graph = _env("OGMA_PCART_GRAPH_CONFIG", GRAPH_CONFIG_P7 if controller in ["brain_p7", "brain_p8"] else GRAPH_CONFIG)
+		_graph = _env("OGMA_PCART_GRAPH_CONFIG", GRAPH_CONFIG_M0 if controller == "brain_p8" else GRAPH_CONFIG_P7 if controller == "brain_p7" else GRAPH_CONFIG)
 		if not ogma.setup(_graph) or not rig.attach_brain("brain"):
 			push_warning("pendulum cart: the bus graph did not come up; running without it (no inspector)")
 			ogma.queue_free()
@@ -184,6 +191,9 @@ func _unhandled_key_input(event: InputEvent) -> void:
 	elif k == KEY_F:
 		_reach = 0.0 if _reach > 0.0 else _reach_on
 		rig.set_brain_reach(_reach)
+	elif k == KEY_BRACKETLEFT or k == KEY_BRACKETRIGHT:
+		_rate_mult = clampf(_rate_mult * (0.5 if k == KEY_BRACKETLEFT else 2.0), 1.0 / 64.0, 64.0)
+		rig.set_brain_rate_scale(_rate_mult)
 	elif k == KEY_R:
 		rig.reset_metrics()
 
@@ -306,6 +316,7 @@ func _draw() -> void:
 			"fixed  ([F] sets it from the pole rule's reach)" if _reach <= 0.0 else "from the pole rule's reach: its forecasts are wrong by %.0f deg that far ahead (now %.1f)%s" % [
 				_reach, rig.brain_reach_deg(rig.brain_horizon()),
 				"   %.0f %% of windows left out (the rule was surprised in them)" % (100.0 * rig.brain_reach_left_out()) if _reach_spike > 0.0 else ""]],
+		"rate scale:       x %.3f of the brain's own   (the rate term's scale is %.1f; [ halves it, ] doubles it)" % [rig.brain_rate_mult(), rig.brain_rate_scale()],
 		"",
 		_brain_line(),
 		"",
@@ -314,9 +325,9 @@ func _draw() -> void:
 			rig.holds(), rig.falls(), ("%.1f s" % first) if first >= 0.0 else "never"],
 		"cart rms %.3f m   command rms %.2f m/s^2   stop hits %d" % [rig.rms_x(), rig.rms_accel(), rig.stop_hits()],
 		"",
-		("inspector: tools/run_inspector.sh  (sense, epm_pole, bf_pole, brain%s)" % (", meta, epm_meta, reach_by_node" if _graph == GRAPH_CONFIG_P7 else "")) if ogma != null else "no bus graph (OGMA_PCART_GRAPH=0)",
+		("inspector: tools/run_inspector.sh  (sense, epm_pole, bf_pole, brain%s)" % (", meta, epm_meta, reach_by_node, episode" if _graph == GRAPH_CONFIG_M0 else ", meta, epm_meta, reach_by_node" if _graph == GRAPH_CONFIG_P7 else "")) if ogma != null else "no bus graph (OGMA_PCART_GRAPH=0)",
 		"[1] rest  [2] random  [3] greedy  [4] reference, true  [5] reference, encoder  [6] BRAIN  [7] brain babble     [H] hang  [P] place  [R] restart metrics",
-		"perturb:  [T] tap the pole 3 rad/s   [W] weight: pole length 0.40 / 0.20 / 0.30 m   [K] motor skips 2 cm   [E] encoder silent 0.4 s   [L] re-learning on/off   [F] look-ahead fixed / from the rule's reach",
+		"perturb:  [T] tap the pole 3 rad/s   [W] weight: pole length 0.40 / 0.20 / 0.30 m   [K] motor skips 2 cm   [E] encoder silent 0.4 s   [L] re-learning on/off   [F] look-ahead fixed / from the rule's reach   [ ] rate scale down / up",
 	])
 
 func _brain_line() -> String:

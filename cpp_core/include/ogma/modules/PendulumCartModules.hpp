@@ -33,6 +33,16 @@
 //                     that was the winner when the window began.  It reports the look-ahead each node's own curve
 //                     would give, from every window and from the windows with no spike of the pole rule's own surprise
 //                     (a knock shows there within a tick, plan §11.17).  Nothing reads it yet.
+//
+// PendulumCartEpisode   the meta loop's sensor (plan §11.20, stage M0), an instrument.  While the brain has the cart it
+//                     cuts the life into episodes, each a stretch at one setting whose length is a multiple of the
+//                     pole's own time constant (read from the pole rule), and publishes one ProprioToken an episode:
+//                         [rate-scale multiplier, mean look-ahead, mean squared command, share of ticks within the band,
+//                          spikes, mean time down of the knocks that ended in it (s; -1 = none), knocks ended, ticks]
+//                     A knock is the pole rule's surprise at its clip while the pole was held (PendulumCartMeta's fourth
+//                     number); its time down runs from that tick to the start of the next full second within the band.
+//                     Everything it reads is the brain's own: its command, its angle, its rule's surprise.  It is the
+//                     reduction a model of settings learns from; nothing reads it yet.
 #pragma once
 
 #include <deque>
@@ -138,6 +148,40 @@ private:
     int    winner_ = -1; bool fresh_ = false, baked_now_ = false; std::vector<int> pruned_now_;
     std::deque<int> ring_; int64_t seen_ = 0, filed_ = 0;
     std::map<int, Stat> stats_;
+};
+
+class PendulumCartEpisode : public Module {
+public:
+    static constexpr int kOut = 8;
+    struct Ep { double setting = 1, horizon = 0, effort = 0, up = 0, spikes = 0, down_s = -1, knocks = 0, ticks = 0; };
+    std::string_view       type_name()      const override { return "PendulumCartEpisode"; }
+    std::vector<TopicSpec> input_topics()   const override;
+    std::vector<TopicSpec> output_topics()  const override;
+    ParamSchema            params_schema()  const override;
+    ParamMap               current_params() const override;
+    void on_setup(Bus* bus, ParamMap const& params) override;
+    void tick(uint64_t tick_id) override;
+    nlohmann::json snapshot_state() const override;
+    nlohmann::json diag_snapshot() const override { return snapshot_state(); }
+    std::vector<Ep> const& episodes() const { return eps_; }             // every finished episode, for a bench
+    // every finished knock: the tick it began (this module's own count of ticks) and its time down, ticks
+    std::vector<std::pair<int64_t, int64_t>> const& knocks() const { return knocks_; }
+    int64_t ticks_seen() const { return ticks_; }
+    int     episode_ticks() const { return len_; }
+
+private:
+    void start(body::PendulumCartBrain const& b);
+    std::string brain_id_ = "brain", meta_topic_ = "obs.pcart.meta", output_topic_ = "episode.pcart";
+    double efolds_ = 20.0, band_deg_ = 10.0, spike_at_ = 2.0; int64_t keep_ = 60;
+    bool   fresh_ = false, spike_now_ = false, spike_prev_ = false;
+    int64_t ticks_ = 0, run_ = 0, wait_ = 0;
+    // the episode in progress
+    bool   open_ = false; int len_ = 0; double efold_ticks_ = 0, setting_ = 1; int64_t n_ = 0, up_n_ = 0, spikes_ = 0, down_sum_ = 0, down_n_ = 0;
+    double effort_ = 0, horizon_ = 0;
+    // the knock in progress
+    bool   knock_ = false, left_ = false; int64_t knock_t0_ = 0;
+    std::vector<Ep> eps_; std::vector<std::pair<int64_t, int64_t>> knocks_;
+    int64_t spikes_total_ = 0; double down_total_ = 0;
 };
 
 }  // namespace ogma

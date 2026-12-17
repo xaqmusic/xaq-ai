@@ -51,6 +51,10 @@ public:
     void   set_brain_reach_spike(double spreads);
     void   set_brain_reach_fresh(bool on);
     double brain_reach_left_out() const;      // share of finished windows the reach left out
+    // The meta loop's first handle (plan §11.20): the rate term's scale is multiplied by this (1 = as it was).  Live.
+    void   set_brain_rate_scale(double mult);
+    double brain_rate_mult() const;
+    double brain_rate_scale() const;          // the rate term's scale in use, multiplier included
     int64_t brain_horizon() const;            // the look-ahead in use, ticks
     double brain_reach_deg(int64_t k) const;  // recent rms error of the rule's forecast k ticks ahead, degrees
     // Step the brain that a PendulumCartBrain module in an OgmaBrain graph owns (by the module's id), so the inspector
@@ -112,7 +116,7 @@ private:
 
     ogma::body::PendulumCartBrainSession b_;
     bool swingup_ = false, demo_ = false, self_ = false;
-    double babble_s_ = 60.0, relearn_ = 0.0, reach_ = 0.0, reach_spike_ = 0.0;
+    double babble_s_ = 60.0, relearn_ = 0.0, reach_ = 0.0, reach_spike_ = 0.0, rate_mult_ = 1.0;
     bool reach_fresh_ = false;
 };
 

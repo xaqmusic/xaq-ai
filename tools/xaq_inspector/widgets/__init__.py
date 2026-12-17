@@ -127,6 +127,7 @@ WIDGET_REGISTRY: dict[str, Type[QWidget]] = {
     "PendulumCartBrain":    PendulumCartBrainInspector,
     "PendulumCartMeta":     PendulumCartMetaInspector,
     "PendulumCartReachByNode": PendulumCartReachByNodeInspector,
+    "PendulumCartEpisode":  ReflexInspector,
     "PendulumCartSense":    ReflexInspector,
     # Generic reflex / detector widget — auto-discovers fields from the
     # snapshot, so one ReflexInspector suffices for every reflex type

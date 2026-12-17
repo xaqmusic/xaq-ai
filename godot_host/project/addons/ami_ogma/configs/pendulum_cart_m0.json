@@ -1,0 +1,80 @@
+{
+  "metadata": {
+    "name": "Pendulum cart — stage M0: the stage P7 graph and the meta loop's episode reader",
+    "description": "The stage P7 graph (docs/plans-and-designs/pendulum_cart_bench_plan.md §11.17) and one more instrument, the meta loop's sensor (§11.20). episode cuts the brain's life into stretches at one setting, each a multiple of the pole's own time constant, and publishes for each the setting in force (the multiplier on the rate term's scale), the mean squared command, the share of time within 10 degrees of upright, and the time down after each knock, a knock being a spike of the pole rule's own surprise while the pole was held. Nothing in this graph is read by the brain. The scene's brain_p8 mode loads it; [ and ] in the scene move the setting by hand.",
+    "env_target": "pendulum_cart",
+    "phase_tag": "pcart M0"
+  },
+  "version": 1,
+  "runtime": {
+    "thread_pool": "per_instance",
+    "num_threads": 0
+  },
+  "modules": [
+    {
+      "id": "sense",
+      "type": "PendulumCartSense",
+      "params": {}
+    },
+    {
+      "id": "epm_pole",
+      "type": "EPM",
+      "params": {
+        "modality_group": "pcart",
+        "modality_name": "pole",
+        "encoder_kind": "identity",
+        "input_topic": "obs.pcart.pole",
+        "projection_dim": 2,
+        "subtract_descending_prediction": false,
+        "baking_threshold": 50,
+        "min_insertion_error": 0.02,
+        "health_death_spares_baked": true
+      }
+    },
+    {
+      "id": "bf_pole",
+      "type": "BeliefFilter",
+      "params": {
+        "reality_topic": "reality.pcart.pole",
+        "obs_topic": "obs.pcart.pole_raw",
+        "head_update": "own",
+        "diag_detail": true
+      }
+    },
+    {
+      "id": "brain",
+      "type": "PendulumCartBrain",
+      "params": {}
+    },
+    {
+      "id": "meta",
+      "type": "PendulumCartMeta",
+      "params": {}
+    },
+    {
+      "id": "epm_meta",
+      "type": "EPM",
+      "params": {
+        "modality_group": "pcart",
+        "modality_name": "meta",
+        "encoder_kind": "identity",
+        "input_topic": "obs.pcart.meta",
+        "projection_dim": 7,
+        "subtract_descending_prediction": false,
+        "baking_threshold": 50,
+        "min_insertion_error": 0.3,
+        "health_death_spares_baked": true
+      }
+    },
+    {
+      "id": "reach_by_node",
+      "type": "PendulumCartReachByNode",
+      "params": {}
+    },
+    {
+      "id": "episode",
+      "type": "PendulumCartEpisode",
+      "params": {}
+    }
+  ]
+}

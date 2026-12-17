@@ -833,6 +833,10 @@ target_link_libraries(pendulum_cart_p6 PRIVATE Threads::Threads)
 add_executable(pendulum_cart_p7 bench/pendulum_cart_p7.cpp)
 target_link_libraries(pendulum_cart_p7 PRIVATE ogma_core pthread)
 
+# pendulum_cart_m0 — the meta loop's sensor (PendulumCartEpisode) against the bench's truth (plan §11.20)
+add_executable(pendulum_cart_m0 bench/pendulum_cart_m0.cpp)
+target_link_libraries(pendulum_cart_m0 PRIVATE ogma_core pthread)
+
 # pendulum_cart_p8 — stage P8: a life from power-on with no random phase (header-only)
 add_executable(pendulum_cart_p8 bench/pendulum_cart_p8.cpp)
 target_include_directories(pendulum_cart_p8 PRIVATE include)

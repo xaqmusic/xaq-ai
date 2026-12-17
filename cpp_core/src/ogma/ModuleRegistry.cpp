@@ -237,6 +237,7 @@ ModuleRegistry& ModuleRegistry::instance() {
         reg.register_type("PendulumCartBrain",   [](){ return std::make_unique<PendulumCartBrainModule>(); });
         reg.register_type("PendulumCartMeta",    [](){ return std::make_unique<PendulumCartMeta>(); });           // stage P7 instruments, 2026-12-14
         reg.register_type("PendulumCartReachByNode", [](){ return std::make_unique<PendulumCartReachByNode>(); });
+        reg.register_type("PendulumCartEpisode", [](){ return std::make_unique<PendulumCartEpisode>(); });
         reg.register_type("StanceFeatures",      [](){ return std::make_unique<StanceFeatures>(); });   // the careful stepper's stance, conditioned, for a stance EPM (learned stepper Phase 3, 2026-11-15)
         reg.register_type("StepPath",            [](){ return std::make_unique<StepPath>(); });   // each step's path through the stance vocabulary, for a slow EPM (2026-11-29)
         reg.register_type("StepSensitivity",     [](){ return std::make_unique<StepSensitivity>(); });   // does a step still change anything: homeokinetic boredom at the step level, instrument (2026-11-29)

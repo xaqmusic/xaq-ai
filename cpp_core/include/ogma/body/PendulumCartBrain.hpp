@@ -100,6 +100,9 @@ struct PendulumCartBrainOptions {
     //   1  each term's running mean over the life so far (measured: the brain stays still, plan §11.19)
     //   2  none: each scale is 1
     int scale_self = 0;
+    // The meta loop's first handle (§11.20): the rate term's scale is multiplied by this, whatever its source.  1 = as it
+    // was.  Live (set_rate_scale); a higher loop is meant to move it.
+    double rate_mult = 1.0;
 };
 
 // The brain.  It is given: the tick length, the encoder's and the stepper's resolution, the rail's length (from the homing
@@ -121,6 +124,7 @@ public:
     // A new reading.  `sent` is the command the brain sent for the tick that just ended.
     // `enc_valid` false: no encoder reading arrived this tick; `enc` is then the last one that did (see `missing`).
     void observe(int64_t steps, int64_t enc, double sent, bool learn, bool enc_valid = true) {
+        sent_ = sent;
         double theta = M_PI + enc * per_; const double x = steps * step_;
         bool learn_pole = learn, graded = true;
         if (o_.missing > 0) {
@@ -198,7 +202,11 @@ public:
     void set_explore(double scale) { o_.explore = scale > 0.0 ? scale : 0.0; }   // live
     bool has_spread() const { return mn_ > 0 || own_; }
     int64_t learned() const { return static_cast<int64_t>(pole_.n); }
-    double spread(int i) const {
+    double spread(int i) const { const double s = spread_base(i); return i == 1 && o_.scale_spread ? s * o_.rate_mult : s; }
+    void   set_rate_scale(double mult) { o_.rate_mult = mult > 0.0 ? mult : 1.0; }   // live
+    double rate_scale() const { return o_.rate_mult; }
+    double sent() const { return sent_; }                      // the command the brain last saw sent, m/s^2
+    double spread_base(int i) const {
         if (!o_.scale_spread) return 1.0;
         if (o_.scale_given[i] > 0) return o_.scale_given[i];
         if (mn_ > 0) return std::max(1e-12, m_[i] / mn_);
@@ -408,7 +416,7 @@ private:
     double z_ = 1, keep_ = 1, forgot_ = 0;
     double last_pred_ = 0, last_err_ = 0, innov_var_ = 0, innov_n_ = 0, cand_mean_ = 0, cand_max_ = 0;
     std::vector<double> plan_theta_, plan_x_;
-    int64_t coasted_ = 0; int resync_ = 0;
+    int64_t coasted_ = 0; int resync_ = 0; double sent_ = 0;
     struct Snap { double th, ch, pr, acc; bool spike; };
     bool spike_ = false; double sp_n_ = 0, sp_mean_ = 0, sp_var_ = 0; int64_t reach_used_ = 0;
     std::deque<Snap> snaps_; std::vector<double> reach_sq_[2], reach_ms_, reach_last_; int64_t reach_n_[2] = {0, 0}, reach_seen_ = 0; int h_ = 25, efold_wait_ = 0;
@@ -514,6 +522,7 @@ public:
     void set_reach_spike(double spreads) { opt_.reach_spike = spreads; B().set_reach_spike(spreads); }
     void set_reach_fresh(bool on) { opt_.reach_fresh = on; B().set_reach_fresh(on); }
     void set_explore(double scale) { opt_.explore = scale; B().set_explore(scale); }
+    void set_rate_scale(double mult) { opt_.rate_mult = mult > 0.0 ? mult : 1.0; B().set_rate_scale(mult); }
 
     PendulumCartSession const& session() const { return ses_; }
     PendulumCartBrain const&   brain()   const { return ext_ ? *ext_ : brain_; }

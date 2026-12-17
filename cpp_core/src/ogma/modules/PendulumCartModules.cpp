@@ -318,4 +318,101 @@ nlohmann::json PendulumCartReachByNode::snapshot_state() const {
             {"nodes_with_lookahead", with}, {"windows_filed", filed_}, {"level_deg", level_deg_}, {"tick_dt", b ? b->tick_dt() : 0.02}};
 }
 
+// ---- PendulumCartEpisode ----------------------------------------------------------------------------------------------
+std::vector<TopicSpec> PendulumCartEpisode::input_topics() const {
+    return { TopicSpec{meta_topic_, std::type_index(typeid(ConsensusToken)), SubscriptionKind::Direct, false} };
+}
+std::vector<TopicSpec> PendulumCartEpisode::output_topics() const { return { TopicSpec{output_topic_, std::type_index(typeid(ProprioToken))} }; }
+ParamSchema PendulumCartEpisode::params_schema() const {
+    return {
+        {"brain_id", ParamMutability::ConstructionOnly, "Id of the PendulumCartBrain module this reads.", ParamValue{std::string("brain")}},
+        {"meta_topic", ParamMutability::ConstructionOnly, "The fused vector (PendulumCartMeta's output); its fourth number is the pole rule's scaled surprise. One arrives a tick: it is this module's clock.", ParamValue{std::string("obs.pcart.meta")}},
+        {"output_topic", ParamMutability::ConstructionOnly, "Output: one ProprioToken an episode: [rate-scale multiplier, mean look-ahead, mean squared command, share within the band, spikes, mean time down (s, -1 none), knocks ended, ticks].", ParamValue{std::string("episode.pcart")}},
+        {"efolds", ParamMutability::ConstructionOnly, "Length of an episode, in the ticks a small lean takes to grow e-fold by the pole rule's own weights (about 0.3 s on the 0.30 m pole).", ParamValue{20.0}},
+        {"band_deg", ParamMutability::ConstructionOnly, "The pole is up within this many degrees of upright, by the brain's own angle.", ParamValue{10.0}},
+        {"spike_at", ParamMutability::ConstructionOnly, "Scaled rule surprise at or above which a tick is a spike (PendulumCartMeta's weight x clip).", ParamValue{2.0}},
+        {"keep", ParamMutability::ConstructionOnly, "Episodes the snapshot lists.", ParamValue{int64_t{60}}},
+    };
+}
+ParamMap PendulumCartEpisode::current_params() const {
+    return {{"brain_id", ParamValue{brain_id_}}, {"meta_topic", ParamValue{meta_topic_}}, {"output_topic", ParamValue{output_topic_}},
+            {"efolds", ParamValue{efolds_}}, {"band_deg", ParamValue{band_deg_}}, {"spike_at", ParamValue{spike_at_}}, {"keep", ParamValue{keep_}}};
+}
+void PendulumCartEpisode::on_setup(Bus* bus, ParamMap const& params) {
+    bus_ = bus;
+    apply_param(params, "brain_id",     [&](auto const& v){ brain_id_ = get_string(v, "brain_id"); });
+    apply_param(params, "meta_topic",   [&](auto const& v){ meta_topic_ = get_string(v, "meta_topic"); });
+    apply_param(params, "output_topic", [&](auto const& v){ output_topic_ = get_string(v, "output_topic"); });
+    apply_param(params, "efolds",       [&](auto const& v){ efolds_ = std::max(1.0, get_double(v, "efolds")); });
+    apply_param(params, "band_deg",     [&](auto const& v){ band_deg_ = get_double(v, "band_deg"); });
+    apply_param(params, "spike_at",     [&](auto const& v){ spike_at_ = get_double(v, "spike_at"); });
+    apply_param(params, "keep",         [&](auto const& v){ keep_ = std::max<int64_t>(1, get_int(v, "keep")); });
+    sub_ids_.push_back(bus_->subscribe(meta_topic_, SubscriptionKind::Direct, [this](std::string_view, MessagePtr p) {
+        auto t = std::dynamic_pointer_cast<const ConsensusToken>(p);
+        if (!t) return;
+        spike_now_ = t->fused_embedding.size() > 3 && t->fused_embedding[3] >= 0.999 * spike_at_; fresh_ = true;
+    }));
+}
+void PendulumCartEpisode::start(body::PendulumCartBrain const& b) {
+    open_ = false;
+    if (b.learned() < 25) return;
+    const double e = b.lean_efold_ticks();
+    if (e <= 0) return;
+    efold_ticks_ = e; len_ = std::max(1, static_cast<int>(std::lround(efolds_ * e)));
+    setting_ = b.rate_scale(); n_ = up_n_ = spikes_ = down_sum_ = down_n_ = 0; effort_ = horizon_ = 0; open_ = true;
+}
+void PendulumCartEpisode::tick(uint64_t tick_id) {
+    if (!fresh_) return;
+    fresh_ = false; ++ticks_;
+    const bool spike = spike_now_, onset = spike && !spike_prev_; spike_prev_ = spike; spike_now_ = false;
+    const body::PendulumCartBrain* b = find_brain(brain_id_);
+    if (!b || b->driver_code != 2) { open_ = false; knock_ = false; run_ = 0; return; }
+    const int hz = std::max(1, static_cast<int>(std::lround(1.0 / b->tick_dt())));
+    const bool up = std::abs(std::remainder(b->theta(), 2.0 * M_PI)) < band_deg_ / kDeg;
+    const bool held = run_ >= hz;                          // before this tick: a full second within the band
+    run_ = up ? run_ + 1 : 0;
+    if (onset) ++spikes_total_;
+    // a knock: a spike while the pole was held; its time down ends where the next full second within the band begins
+    int64_t down = -1;
+    if (!knock_ && spike && held) { knock_ = true; left_ = false; knock_t0_ = ticks_; }
+    if (knock_) {
+        if (!up) left_ = true;
+        if (!left_ && ticks_ - knock_t0_ >= hz) down = 0;                              // it never left the band
+        else if (left_ && run_ >= hz) down = ticks_ - hz + 1 - knock_t0_;
+        if (down >= 0) { knock_ = false; knocks_.emplace_back(knock_t0_, down); down_total_ += double(down); }
+    }
+    // the episode
+    if (open_ && b->rate_scale() != setting_) open_ = false;                           // the setting moved: that stretch is not one setting's
+    if (!open_) { if (--wait_ <= 0) { wait_ = hz; start(*b); if (open_) wait_ = 0; } if (!open_) return; }
+    ++n_; effort_ += b->sent() * b->sent(); horizon_ += b->horizon_now(); up_n_ += up; if (onset) ++spikes_;
+    if (down >= 0) { down_sum_ += down; ++down_n_; }
+    if (n_ < len_) return;
+    Ep e; e.setting = setting_; e.horizon = horizon_ / double(n_); e.effort = effort_ / double(n_); e.up = double(up_n_) / double(n_);
+    e.spikes = double(spikes_); e.down_s = down_n_ > 0 ? double(down_sum_) / double(down_n_) * b->tick_dt() : -1.0; e.knocks = double(down_n_); e.ticks = double(n_);
+    eps_.push_back(e);
+    Eigen::VectorXf v(kOut); v << float(e.setting), float(e.horizon), float(e.effort), float(e.up), float(e.spikes), float(e.down_s), float(e.knocks), float(e.ticks);
+    auto t = std::make_shared<ProprioToken>();
+    t->tick_id = tick_id; t->producer_id = std::string(id()); t->sensor = "pcart_episode"; t->values = v;
+    bus_->publish(output_topic_, t);
+    start(*b);
+}
+nlohmann::json PendulumCartEpisode::snapshot_state() const {
+    nlohmann::json setting = nlohmann::json::array(), effort = nlohmann::json::array(), up = nlohmann::json::array(), spikes = nlohmann::json::array(), down = nlohmann::json::array();
+    const size_t from = eps_.size() > static_cast<size_t>(keep_) ? eps_.size() - static_cast<size_t>(keep_) : 0;
+    double m_effort = 0, m_up = 0;
+    for (size_t i = from; i < eps_.size(); ++i) { auto const& e = eps_[i]; setting.push_back(e.setting); effort.push_back(e.effort); up.push_back(100.0 * e.up); spikes.push_back(e.spikes); down.push_back(e.down_s); m_effort += e.effort; m_up += e.up; }
+    const double k = double(std::max<size_t>(1, eps_.size() - from));
+    const body::PendulumCartBrain* b = find_brain(brain_id_);
+    const double dt = b ? b->tick_dt() : 0.02;
+    Ep last; if (!eps_.empty()) last = eps_.back();
+    return {{"episodes", static_cast<int64_t>(eps_.size())}, {"episode_s", len_ * dt}, {"efold_s", efold_ticks_ * dt}, {"open", open_}, {"progress", len_ > 0 ? double(n_) / len_ : 0.0},
+            {"setting_now", b ? b->rate_scale() : 1.0}, {"rate_scale_now", b ? b->spread(1) : 0.0}, {"horizon_now", b ? b->horizon_now() : 0},
+            {"last_effort", last.effort}, {"last_up_pct", 100.0 * last.up}, {"last_spikes", last.spikes}, {"last_down_s", last.down_s},
+            {"recent_effort", m_effort / k}, {"recent_up_pct", 100.0 * m_up / k},
+            {"ep_setting", setting}, {"ep_effort", effort}, {"ep_up_pct", up}, {"ep_spikes", spikes}, {"ep_down_s", down},
+            {"spikes", spikes_total_}, {"knocks", static_cast<int64_t>(knocks_.size())}, {"knock_open", knock_},
+            {"knock_down_mean_s", knocks_.empty() ? 0.0 : down_total_ / double(knocks_.size()) * dt},
+            {"knock_down_last_s", knocks_.empty() ? 0.0 : double(knocks_.back().second) * dt}, {"tick_dt", dt}};
+}
+
 }  // namespace ogma

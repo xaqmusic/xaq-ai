@@ -1204,6 +1204,26 @@ DOCS["PendulumCartReachByNode"] = ModuleDoc(
     ),
 )
 
+DOCS["PendulumCartEpisode"] = ModuleDoc(
+    title="Pendulum cart, stage M0 — what one setting cost and held, an episode at a time",
+    summary=(
+        "An instrument, and the sensor of a second, slower loop that is not built yet. While the brain has the cart "
+        "this module cuts its life into <b>episodes</b>: stretches at one setting, each about twenty times the pole's "
+        "own time constant (5 to 6 seconds on the 0.30 m pole). For every episode it reports the setting in force, "
+        "what the brain spent (its mean squared command), and how much of the time the pole was up. It also times "
+        "every <b>knock</b>: when the pole rule is sharply surprised while the pole is held, it counts the time until "
+        "the pole is next up for a full second. Everything it reads is the brain's own: its command, its angle, its "
+        "rule's surprise. Nothing reads these numbers yet."
+    ),
+    formulas=(
+        "<code>episode length = 20 · (ticks a small lean takes to grow e-fold, by the pole rule's own weights)</code><br>"
+        "<code>effort = mean(command²)</code> &nbsp; <code>up = share of ticks with |angle| &lt; 10°</code><br>"
+        "<code>time down = (start of the next full second within 10°) − (the tick of the spike)</code>, 0 if the pole never left<br><br>"
+        "<b>Glossary</b> — setting: the multiplier on the scale of the error's rate term (1 = the brain's own scale); "
+        "spike: the rule's surprise at its clip; held: within 10° for the last full second."
+    ),
+)
+
 # ------------------------------------------------------------------ the duck's look and chase loops (2026-10-12)
 DOCS["LookLoop"] = ModuleDoc(
     title="Look loop — will stopping here to look around pay off?",

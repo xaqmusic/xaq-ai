@@ -28,6 +28,9 @@ void PendulumCartNode::_bind_methods() {
     ClassDB::bind_method(D_METHOD("set_brain_reach_spike", "spreads"), &PendulumCartNode::set_brain_reach_spike);
     ClassDB::bind_method(D_METHOD("set_brain_reach_fresh", "on"), &PendulumCartNode::set_brain_reach_fresh);
     ClassDB::bind_method(D_METHOD("brain_reach_deg", "k"), &PendulumCartNode::brain_reach_deg);
+    ClassDB::bind_method(D_METHOD("set_brain_rate_scale", "mult"), &PendulumCartNode::set_brain_rate_scale);
+    ClassDB::bind_method(D_METHOD("brain_rate_mult"), &PendulumCartNode::brain_rate_mult);
+    ClassDB::bind_method(D_METHOD("brain_rate_scale"), &PendulumCartNode::brain_rate_scale);
     ClassDB::bind_method(D_METHOD("attach_brain", "module_id"), &PendulumCartNode::attach_brain);
     ClassDB::bind_method(D_METHOD("detach_brain"), &PendulumCartNode::detach_brain);
 #define PC_GET(name) ClassDB::bind_method(D_METHOD(#name), &PendulumCartNode::name)
@@ -64,7 +67,7 @@ void PendulumCartNode::configure(const String& controller, bool placed, int64_t 
     if (c == "brain_p6" || c == "brain_p7" || demo_ || self_) o.missing = 2;
     o.relearn = relearn_;
     o.reach = 64;                       // the reach probe runs as an instrument (it reads; the trace is the same without it)
-    o.reach_level = reach_; o.reach_spike = reach_spike_; o.reach_fresh = reach_fresh_;
+    o.reach_level = reach_; o.reach_spike = reach_spike_; o.reach_fresh = reach_fresh_; o.rate_mult = rate_mult_;
     if (c == "brain" || c == "babble" || swingup_) { b_.configure(p, static_cast<uint64_t>(seed), o); start(controller, placed); }
     else b_.configure_instrument(p, controller_from_name(c), placed, static_cast<uint64_t>(seed));
 }
@@ -109,6 +112,9 @@ void   PendulumCartNode::set_brain_reach_spike(double spreads) { reach_spike_ = 
 void   PendulumCartNode::set_brain_reach_fresh(bool on) { reach_fresh_ = on; b_.set_reach_fresh(on); }
 double PendulumCartNode::brain_reach_left_out() const { const auto& b = b_.brain(); return b.reach_seen() > 0 ? double(b.reach_seen() - b.reach_used()) / double(b.reach_seen()) : 0.0; }
 int64_t PendulumCartNode::brain_horizon() const { return b_.brain().horizon_now(); }
+void   PendulumCartNode::set_brain_rate_scale(double mult) { rate_mult_ = mult > 0.0 ? mult : 1.0; b_.set_rate_scale(rate_mult_); }
+double PendulumCartNode::brain_rate_mult() const { return b_.brain().rate_scale(); }
+double PendulumCartNode::brain_rate_scale() const { return b_.brain().spread(1); }
 double PendulumCartNode::brain_reach_deg(int64_t k) const { return b_.brain().reach_recent_rms(static_cast<int>(k)) * 180.0 / M_PI; }
 void   PendulumCartNode::set_brain_babble(double seconds) { babble_s_ = seconds > 0.0 ? seconds : 0.0; }
 
