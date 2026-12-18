@@ -82,9 +82,10 @@ class PendulumCartBrainModule : public Module {
 public:
     ~PendulumCartBrainModule() override;
     std::string_view       type_name()      const override { return "PendulumCartBrain"; }
-    std::vector<TopicSpec> input_topics()   const override { return {}; }
+    std::vector<TopicSpec> input_topics()   const override;
     std::vector<TopicSpec> output_topics()  const override { return {}; }
-    ParamSchema            params_schema()  const override { return {}; }
+    ParamSchema            params_schema()  const override;
+    ParamMap               current_params() const override;
     void on_setup(Bus* bus, ParamMap const& params) override;
     void on_teardown() override;
     void tick(uint64_t) override {}
@@ -94,7 +95,8 @@ public:
 
 private:
     body::PendulumCartBrain brain_;
-    std::string key_;
+    std::string key_, rate_scale_topic_;
+    int64_t rate_writes_ = 0;
 };
 
 class PendulumCartMeta : public Module {

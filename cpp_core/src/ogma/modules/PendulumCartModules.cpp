@@ -89,10 +89,27 @@ nlohmann::json PendulumCartSense::snapshot_state() const {
 
 // ---- PendulumCartBrain ------------------------------------------------------------------------------------------------
 PendulumCartBrainModule::~PendulumCartBrainModule() { on_teardown(); }
-void PendulumCartBrainModule::on_setup(Bus* bus, ParamMap const&) {
+std::vector<TopicSpec> PendulumCartBrainModule::input_topics() const {
+    if (rate_scale_topic_.empty()) return {};
+    return { TopicSpec{rate_scale_topic_, std::type_index(typeid(ProprioToken)), SubscriptionKind::Direct, false} };
+}
+ParamSchema PendulumCartBrainModule::params_schema() const {
+    return {
+        {"rate_scale_topic", ParamMutability::ConstructionOnly, "A ProprioToken topic whose first value is written to the brain's rate-scale multiplier as it arrives (a selector's output; stage M2). Empty = nothing writes it.", ParamValue{std::string("")}},
+    };
+}
+ParamMap PendulumCartBrainModule::current_params() const { return {{"rate_scale_topic", ParamValue{rate_scale_topic_}}}; }
+void PendulumCartBrainModule::on_setup(Bus* bus, ParamMap const& params) {
     bus_ = bus;
     key_ = std::string(id());
     body::pendulum_cart_brain_registry()[key_] = &brain_;
+    apply_param(params, "rate_scale_topic", [&](auto const& v){ rate_scale_topic_ = get_string(v, "rate_scale_topic"); });
+    if (!rate_scale_topic_.empty())
+        sub_ids_.push_back(bus_->subscribe(rate_scale_topic_, SubscriptionKind::Direct, [this](std::string_view, MessagePtr p) {
+            auto t = std::dynamic_pointer_cast<const ProprioToken>(p);
+            if (!t || t->values.size() < 1 || !(t->values[0] > 0.0f)) return;
+            brain_.set_rate_scale(t->values[0]); ++rate_writes_;
+        }));
 }
 void PendulumCartBrainModule::on_teardown() {
     auto& r = body::pendulum_cart_brain_registry();

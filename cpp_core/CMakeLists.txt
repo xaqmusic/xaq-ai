@@ -272,6 +272,7 @@ add_library(ogma_core
     src/ogma/modules/SensorBundle.cpp
     src/ogma/modules/KeyframeAverager.cpp
     src/ogma/modules/Generator.cpp
+    src/ogma/modules/ActionGenerator.cpp
     src/ogma/modules/LiftDescent.cpp
     src/ogma/modules/GaitErrors.cpp
     src/ogma/modules/BeliefFilter.cpp
@@ -396,6 +397,8 @@ add_executable(test_load_phase_gait tests/ogma/test_load_phase_gait.cpp)
 target_link_libraries(test_load_phase_gait PRIVATE ogma_core GTest::gtest_main pthread)
 add_executable(test_generator tests/ogma/test_generator.cpp)
 target_link_libraries(test_generator PRIVATE ogma_core GTest::gtest_main pthread)
+add_executable(test_action_generator tests/ogma/test_action_generator.cpp)
+target_link_libraries(test_action_generator PRIVATE ogma_core GTest::gtest_main pthread)
 add_executable(test_lift_descent tests/ogma/test_lift_descent.cpp tests/ogma/test_gait_errors.cpp)
 target_link_libraries(test_lift_descent PRIVATE ogma_core GTest::gtest_main pthread)
 add_executable(test_belief_filter tests/ogma/test_belief_filter.cpp)
@@ -695,6 +698,7 @@ gtest_discover_tests(test_after_touch)
 gtest_discover_tests(test_bearing_to_intent)
 gtest_discover_tests(test_load_phase_gait)
 gtest_discover_tests(test_generator)
+gtest_discover_tests(test_action_generator)
 gtest_discover_tests(test_lift_descent)
 gtest_discover_tests(test_belief_filter)
 gtest_discover_tests(test_feature_window)
@@ -836,6 +840,9 @@ target_link_libraries(pendulum_cart_p7 PRIVATE ogma_core pthread)
 # pendulum_cart_m0 — the meta loop's sensor (PendulumCartEpisode) against the bench's truth (plan §11.20)
 add_executable(pendulum_cart_m0 bench/pendulum_cart_m0.cpp)
 target_link_libraries(pendulum_cart_m0 PRIVATE ogma_core pthread)
+# pendulum_cart_m2 — the meta loop's first lever: the generator of settings and the selection on the rate scale (plan §11.22)
+add_executable(pendulum_cart_m2 bench/pendulum_cart_m2.cpp)
+target_link_libraries(pendulum_cart_m2 PRIVATE ogma_core pthread)
 
 # pendulum_cart_p8 — stage P8: a life from power-on with no random phase (header-only)
 add_executable(pendulum_cart_p8 bench/pendulum_cart_p8.cpp)

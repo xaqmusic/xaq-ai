@@ -1586,3 +1586,374 @@ the new module or graph.
 
 **Not done.** A panel of its own in the inspector (the module shows in the generic one); the launcher has no row for the
 multiplier; the constants 20 e-folds and the one-second hold were not varied.
+
+### 11.22 Stage M2: the first lever on the rate scale (2026-12-18; n = 20 seeds, a signal; `IN_FLIGHT`, the gate is not met)
+
+**Built.**
+
+| Part | Where | What it does |
+|---|---|---|
+| The model | `ActionGenerator` (new, generic; `modules/ActionGenerator.hpp`) | learns each outcome as a quadratic in the log of one setting by recursive least squares, one model for all situations or one per node of an EPM. Each sample is predicted before it is learned from and scored against the outcome's running mean and against persistence. It publishes its weights, their covariance and each outcome's residual variance |
+| The selection | `PosteriorSelector` (same file; off by default) | on each model, draws one set of weights from the posterior and takes that hypothesis's best setting on a grid: the primary outcome first, the secondary descended among settings whose drawn primary is within `tolerance` standard deviations of the drawn best. The setting moves at most one octave a choice |
+| The write | `PendulumCartBrain`'s `rate_scale_topic` (empty by default) | the brain module writes the first value of that topic to its rate-scale multiplier |
+| The bench | `cpp_core/bench/pendulum_cart_m2.cpp` | a stage P8 life with the M0 graph, the model on `episode.pcart` (share up, log effort) and the selection. Arms: `own`, `loop`, `wrong` (ascends effort), `nohold` (effort alone), and `--given-rate` for a fixed scale |
+
+Neither module knows the cart. The multiplier is searched between 1/32 and 4 from 1.
+
+**Gates.** With the selection off the bench repeats stage M0's run (240 s, taps: 90.0 %; 17.6). The stage P8 row for
+0.30 m and the stage M0 bench are unchanged (2.9 s; 99.8 %; 9.4; 101.32). Six unit tests pass
+(`test_action_generator`). The Godot host was not rebuilt and no config carries the new modules.
+
+**Measured.** A life of 600 s from power-on, disturbance 0.3. Each cell: share of the last 120 s within 10 degrees;
+mean squared command over the last 60 s; then the share within 10 degrees from 60 s to the end.
+
+| Arm | 0.30 m, no knocks | 0.30 m, a tap every 10 s | 0.50 m, a tap every 10 s |
+|---|---|---|---|
+| The brain's own scale | 99.8 %; 9.4 (240 s) | 89.8 %; 17.8; 90.1 % | 76.9 %; 25.4; 76.4 % |
+| Fixed scale of 30 | not run | 89.6 %; 12.7; 89.8 % | not run |
+| The loop, forgetting 0.97 | 99.3 %; 6.2; 99.3 % | 89.2 %; 14.2; 86.0 % | 58.7 %; 23.3; 46.5 % (5 of 20 lost) |
+| The loop, no forgetting | 99.3 %; 6.4; 99.3 % | 89.4 %; 16.0; 82.8 % | not run |
+| Effort alone (no hold) | not run | 88.5 %; 13.4; 86.5 % | not run |
+| Wrong sign | not run | 89.5 %; 17.1; 88.2 % | not run |
+
+The rate scale each seed ends at (median of its last 60 s), with forgetting 0.97: 3.8 to 318 with no knocks (3 of 20
+between 20 and 40, 10 under 10); 14.7 to 235 under knocks (8 of 20 between 20 and 40, none under 10); 0.5 to 118 on
+0.50 m (9 of 20, 4 under 10). The wrong-sign arm's median is 91.
+
+**Reading.**
+
+1. *The direction is found.* On 0.30 m the loop takes most of the best fixed setting's saving in effort (14.2 against
+   17.8 and 12.7 under knocks; 6.2 against 9.4 with none) at about the same late hold, and the wrong sign moves the
+   scale up and saves nothing.
+2. *The gate is not met.* The scale does not settle between 20 and 40: seeds end from 4 to 318. Most of the movement is
+   in the first sixth of the life, when nothing is known and the draw walks an octave an episode at random; after it the
+   posterior has closed around wherever that walk left it.
+3. *The search costs hold, and on the long pole it loses the pole.* Over the life under knocks the loop is up 86.0 %
+   against 90.1 %. On 0.50 m the early walk crosses the cliff (geometric mean scale 6.3 in the second sixth) and 5 of 20
+   seeds end under 50 %: a `REGRESSION` against the brain's own scale on that pole.
+4. *The model fails its own grade.* Its error is above the running mean's on both outcomes (share up 0.057 against
+   0.037; log effort 0.54 against 0.39, under knocks). The selection acted on a prediction worse than no model.
+5. *The ordering earned nothing here.* Effort alone did as well as hold-then-effort (88.5 %; 13.4 against 89.2 %;
+   14.2). A quadratic fitted across the cliff gives the hold a hump, so the hold term did not read the cliff as one.
+6. *The cliff of §11.20 is a cliff for getting up.* With no knocks, seeds that ended at a scale of 3 to 5 held 97 to
+   99 % at an effort of 5 to 6; stage M1's fixed scale of 5 from power-on never held. A brain that is already up stays
+   up at a scale it could not have risen with.
+
+**Verdict.** `IN_FLIGHT`. The lever's sign is right and the saving is real on 0.30 m (signal, n = 20 fixed seeds). As
+built it is not safe on the long pole and its model does not beat the mean. Not tuned: tolerance, step, range and the
+forgetting factor were run at one or two values.
+
+**Next, proposed.** The selection acts only once the model beats both of its baselines, and its step is scaled by
+that; until then the setting stays where it is. This is the generator note's own rule (nothing acts on an ungraded
+prediction), which this first build did not enforce.
+
+Reproduce: `pendulum_cart_m2 --arm loop --seconds 600 --forget 0.97 [--tap 10 --relearn 0.02] [--length0 0.50]`.
+
+### 11.23 Stage M2 from a bad start (2026-12-18; n = 20 seeds; operator's proposal)
+
+**The question.** §11.22 started the loop at the brain's own scale, which already sits on the flat part of the curve:
+little to gain, and the loop's own search the largest disturbance. The operator's proposal: start it at a setting that
+is wrong, and ask whether it brings the setting back. The loop is §11.22's, unchanged (forgetting 0.97). Each row is the
+loop against the same start left fixed; the multiplier starts at 1/16, 1/4, 1 or 4 times the brain's own scale.
+
+**Measured.** A life of 600 s, disturbance 0.3. Each cell: share of the last 120 s within 10 degrees; effort over the
+last 60 s; in brackets the seeds of 20 under 50 %.
+
+*0.30 m, a tap every 10 s (own scale about 106).*
+
+| Start (rate scale) | Left fixed | The loop | The loop's scale at the end: geometric mean; spread across seeds |
+|---|---|---|---|
+| 1/16 (about 5) | 9.7 %; 39.1 (19) | 89.7 %; 15.7 | 68; 1.1 octaves |
+| 1/4 (27) | 89.4 %; 12.5 | 89.6 %; 17.1 | 88; 1.0 |
+| 1 (106) | 89.8 %; 17.8 | 89.2 %; 14.2 | 34; 1.1 |
+| 4 (425) | 89.4 %; 23.8 | 89.4 %; 14.2 | 45; 1.1 |
+| 1/16, handed over at 120 s | 7.7 %; 43.3 (20) | 89.2 %; 15.2 | 50; 0.7 |
+| 1/4, at 120 s | 89.6 %; 12.1 | 89.5 %; 14.2 | 43; 0.5 |
+| 4, at 120 s | 89.3 %; 24.1 | 89.3 %; 14.1 | 41; 0.5 |
+
+*0.50 m, a tap every 10 s (own scale about 62).*
+
+| Start (rate scale) | Left fixed | The loop | The loop's scale at the end |
+|---|---|---|---|
+| 1/16 (about 2) | 0.0 %; 35.5 (20) | 77.2 %; 21.1 (1) | 31; 0.8 |
+| 1/4 (8 to 14) | 39.5 %; 31.0 (9) | 69.3 %; 23.5 (3) | 30; 1.9 |
+| 1 (62) | 76.9 %; 25.4 | 58.7 %; 23.3 (5) | 17; 2.4 |
+| 4 (253) | 49.0 %; 59.9 (9) | 55.4 %; 22.7 (6) | 12; 2.6 |
+
+*0.30 m, no knocks (own scale about 103).*
+
+| Start (rate scale) | Left fixed | The loop | The loop's scale at the end |
+|---|---|---|---|
+| 1/16 (6.5) | 99.0 %; 5.5 | 99.9 %; 9.3 | 76; 1.1 |
+| 1/4 (26) | 99.7 %; 6.4 | 99.2 %; 8.8 | 37; 2.6 |
+| 1 (103) | 99.8 %; 9.5 | 99.3 %; 6.2 | 14; 1.5 |
+| 4 (414) | 99.8 %; 14.9 | 99.6 %; 7.6 | 35; 1.7 |
+
+Within a seed the scale still moves over the last third of the life: 0.5 to 0.9 octaves (sd) under knocks, 0.2 with
+none. Left fixed it moves 0.03 to 0.06.
+
+**Reading.**
+
+1. *From a setting that cannot hold, the loop recovers the pole.* On 0.30 m a start of 5 holds 10 % left alone and
+   89.7 % with the loop, from power-on and handed over in mid-life alike. On 0.50 m a start of 2 holds nothing left
+   alone and 77.2 % with the loop, which is the brain's own figure (76.9 %) for less effort (21.1 against 25.4).
+2. *From a setting that wastes, the loop takes the waste out.* A start of 425 on 0.30 m: 23.8 down to 14.2 at the same
+   hold; with no knocks 14.9 down to 7.6.
+3. *From a setting that is already good, the loop is a cost.* A start of 27 on 0.30 m is the best fixed row in every
+   table (12.5; 6.4) and the loop makes it worse (17.1; 8.8). On 0.50 m a start at the brain's own scale loses 5 of 20.
+4. *It returns to a region, not to a value.* Handed over at 120 s, three starts 6 octaves apart end within a quarter
+   octave of each other in the mean (41 to 50), each seed within about half an octave. From power-on the ends depend on
+   the start (34 to 88) and seeds spread an octave. With no knocks nothing pulls the scale together (1 to 2.6 octaves):
+   the curve there is flat from 5 to 100.
+5. *It does not go quiet.* Under knocks the setting is still moving by half an octave or more late in the life.
+6. *The lowest start does best on the long pole.* Its first episodes are below the cliff, so the model has the cliff in
+   its data before it has anything to lose. Where the start gave the outcomes something to depend on, the model's error
+   for the share up is below the running mean's (0.012 against 0.018 on 0.30 m, 0.049 against 0.059 on 0.50 m); from a
+   good start it is not (§11.22 reading 4).
+
+**Verdict.** The lever on the rate scale, from a bad start: `WORKING` as a recovery (signal, n = 20 fixed seeds, loud:
+0 % to 77 %, 10 % to 90 %). From a good start: a cost, and on 0.50 m a `REGRESSION` (§11.22). §11.20's gate (settle
+between 20 and 40) is met in the mean only in the mid-life rows and by no row seed by seed.
+
+**What it points to.** The search should be as wide as the first level is doing badly. Two readings the brain already
+has could carry that with no threshold: the agreement among many draws of the posterior in place of one (little known:
+they cancel and the setting stays; known: they agree and it moves), and the model's own gain over its mean baseline.
+Not built.
+
+Reproduce: `cpp_core/bench/pendulum_cart_m2_bad_start.sh <pendulum_cart_m2> <out dir>`; every run of 2026-12-18 is in
+[`data/pendulum_cart_m2_bad_start.tsv`](data/pendulum_cart_m2_bad_start.tsv).
+
+### 11.24 Stage M2 with many hypotheses: a step by the agreement of the draws (2026-12-18; n = 20 seeds)
+
+**The lever.** §11.23 pointed to a search that is wide only where the first level is doing badly. The first attempt at
+it with no threshold: `PosteriorSelector`'s `draws`. At 1 the selector is §11.22's (the row for 0.30 m under knocks
+repeats: 89.2 %; 14.2; scale 34.1). Above 1, each hypothesis votes for one step down, none, or one step up, and the
+setting moves by the mean vote, so that where little is known the votes cancel and the setting stays. The vote is local:
+a first version that averaged each hypothesis's step toward its best on the whole grid pulled, under ignorance, toward
+the middle of the search range, which sits beside the answer (a multiplier of 0.35), and was dropped before any run.
+
+**Measured.** §11.23's runs with 16 draws. Each cell: share of the last 120 s within 10 degrees; effort over the last
+60 s; in brackets the seeds of 20 under 50 %. Then the scale's movement within a seed over the last third of the life.
+
+| Start | One draw (§11.23) | 16 draws | Late movement, octaves: one; 16 |
+|---|---|---|---|
+| 0.30 m, knocks, 1/16 | 89.7 %; 15.7 | 62.9 %; 20.8 (6) | 0.48; 0.16 |
+| 0.30 m, knocks, 1/4 | 89.6 %; 17.1 | 72.0 %; 21.8 (4) | 0.69; 0.40 |
+| 0.30 m, knocks, 1 | 89.2 %; 14.2 | 89.1 %; 19.1 | 0.53; 0.15 |
+| 0.30 m, knocks, 4 | 89.4 %; 14.2 | 85.4 %; 15.9 (1) | 0.64; 0.20 |
+| 0.50 m, knocks, 1/16 | 77.2 %; 21.1 (1) | 61.0 %; 25.4 (5) | 0.49; 0.35 |
+| 0.50 m, knocks, 1/4 | 69.3 %; 23.5 (3) | 67.0 %; 27.8 (2) | 0.85; 0.22 |
+| 0.50 m, knocks, 1 | 58.7 %; 23.3 (5) | 55.7 %; 37.3 (4) | 0.89; 0.25 |
+| 0.50 m, knocks, 4 | 55.4 %; 22.7 (6) | 66.8 %; 22.8 (3) | 0.79; 0.45 |
+| 0.30 m, no knocks, 1 | 99.3 %; 6.2 | 99.8 %; 11.9 | 0.23; 0.04 |
+
+With 64 draws: 0.30 m from 1, 89.6 %; 18.9; 0.50 m from 1, 59.0 %; 40.7 (6); 0.50 m from 1/16, 46.3 %; 26.7 (8).
+From the brain's own scale on 0.30 m the scale's median across seeds ends at 282 (one draw: 28).
+
+**Reading.**
+
+1. *It goes quiet, and that is all it gains.* Late movement falls by half to three quarters, and on 0.30 m from the
+   brain's own scale the hold over the life is no longer paid for (89.6 % against 86.0 %).
+2. *It no longer recovers from below the cliff.* 62.9 % against 89.7 % on 0.30 m, 61.0 % against 77.2 % on 0.50 m, and
+   worse with more draws. One step either side of a setting that cannot hold also cannot hold, so the votes cancel and
+   the setting stays where the pole is down. One draw's wide walk is what crossed the cliff.
+3. *From a good start it agrees on the wrong direction.* From the brain's own scale half the seeds climb to the top of
+   the range and effort rises (19.1 against the brain's own 17.8; on 0.50 m, 37.3 against 25.4). The setting barely
+   moves, so the model has little to tell the setting's effect from the young brain's own improvement over time; a small
+   early drift upward is credited with the fall in effort, the votes agree, and the drift confirms itself.
+4. *The two faults are one.* The quiet that was wanted near a good setting removes the movement the model learns from.
+
+**Verdict.** Many hypotheses with a local vote, against one hypothesis followed: `REGRESSION` on recovery and on effort
+from a good start; `WORKING` only on quiet (signal, n = 20 fixed seeds; 16 and 64 draws, nothing else varied).
+Re-use context: a model that already has the slope from elsewhere (a wide phase first, or a per-node model that has
+seen each situation), where only the stepping is wanted quiet. `draws` stays in the selector at its default of 1.
+
+**What it points to.** The width of the search should come from the first level's own error, not from the model's
+agreement with itself: a wide walk while the pole is not held (there is nothing to lose and the walk is what finds the
+way out), narrowing as it is held. Not built; the operator's call.
+
+### 11.25 Stage M2 with the search as wide as the hold's own error (2026-12-18; n = 20 seeds; operator's direction)
+
+**The lever.** `PosteriorSelector`'s `width_from_primary`, off by default (off, §11.22's row repeats: 89.2 %; 14.2;
+scale 34.1). One hypothesis is followed as in §11.22, but the largest step of an episode is one octave times how far
+the hold fell short of what is predicted of it in the last episode (the pole is up: 1), and never under a floor
+(`min_step_octaves`). A pole that is down gets the whole walk; a pole held 98 % of an episode gets a fiftieth of an
+octave or the floor. The floor is a constant chosen here: with none, a held pole stops the setting, and §11.24 showed
+what a model learns from a setting that does not move. The generator's token now carries its last sample, which is
+where the selector reads the hold.
+
+**Measured.** §11.23's runs, floor 0.125 octaves. Each cell: share of the last 120 s within 10 degrees; effort over the
+last 60 s; in brackets the seeds of 20 under 50 %.
+
+| Start | Left fixed | One draw, full step (§11.23) | Width from the hold |
+|---|---|---|---|
+| 0.30 m, knocks, 1/16 | 9.7 %; 39.1 (19) | 89.7 %; 15.7 | 89.8 %; 14.3 |
+| 0.30 m, knocks, 1/4 | 89.4 %; 12.5 | 89.6 %; 17.1 | 89.7 %; 15.1 |
+| 0.30 m, knocks, 1 | 89.8 %; 17.8 | 89.2 %; 14.2 | 89.6 %; 15.0 |
+| 0.30 m, knocks, 4 | 89.4 %; 23.8 | 89.4 %; 14.2 | 89.7 %; 16.7 |
+| 0.50 m, knocks, 1/16 | 0.0 %; 35.5 (20) | 77.2 %; 21.1 (1) | 73.4 %; 21.1 (2) |
+| 0.50 m, knocks, 1/4 | 39.5 %; 31.0 (9) | 69.3 %; 23.5 (3) | 79.2 %; 21.8 |
+| 0.50 m, knocks, 1 | 76.9 %; 25.4 | 58.7 %; 23.3 (5) | 80.3 %; 19.5 |
+| 0.50 m, knocks, 4 | 49.0 %; 59.9 (9) | 55.4 %; 22.7 (6) | 60.5 %; 21.6 (5) |
+| 0.30 m, no knocks, 1/16 | 99.0 %; 5.5 | 99.9 %; 9.3 | 99.6 %; 7.5 |
+| 0.30 m, no knocks, 1 | 99.8 %; 9.5 | 99.3 %; 6.2 | 99.6 %; 8.2 |
+| 0.30 m, no knocks, 4 | 99.8 %; 14.9 | 99.6 %; 7.6 | 99.8 %; 8.8 |
+
+Share up from 60 s to the end, from the brain's own scale: 0.30 m, 89.5 % (one draw 86.0 %; left fixed 90.1 %); 0.50 m,
+69.9 % (46.5 %; 76.4 %). Late movement within a seed: 0.17 to 0.51 octaves under knocks (one draw 0.48 to 0.89), 0.07
+to 0.10 with none. The scale's geometric mean at the end: 42 to 89 on 0.30 m under knocks, 15 to 45 on 0.50 m; seeds
+spread 0.6 to 2.5 octaves. The model's error for the share up is below the running mean's in all twenty runs.
+
+*The floor,* from the brain's own scale unless stated:
+
+| Floor, octaves | 0.30 m | 0.30 m from 4 | 0.50 m |
+|---|---|---|---|
+| 0 | 89.6 %; 16.1 | 89.9 %; 18.0 | 74.6 %; 21.3 (1) |
+| 0.125 | 89.6 %; 15.0 | 89.7 %; 16.7 | 80.3 %; 19.5 |
+| 0.25 | 89.4 %; 14.6 | 89.6 %; 15.8 | 70.3 %; 23.2 (2) |
+
+**Reading.**
+
+1. *The recovery is kept.* From a setting that cannot hold: 89.8 % on 0.30 m; 73.4 % and 79.2 % on 0.50 m.
+2. *The loss from a good start is gone on the long pole.* From the brain's own scale on 0.50 m no seed is lost, and the
+   late hold and effort are both better than the brain's own (80.3 % against 76.9 %; 19.5 against 25.4). On 0.30 m the
+   search no longer costs hold over the life (89.5 % against 86.0 %).
+3. *What it pays is speed.* From a wasteful setting that holds, the walk is at the floor: effort from a scale of 425
+   comes down to 16.7 where the full step reached 14.2. The floor trades that against quiet, a point of effort for each
+   doubling on 0.30 m.
+4. *Two rows are not repaired.* 0.50 m from a scale of 253 still loses 5 of 20 (left fixed it loses 9). On 0.50 m the
+   search still costs hold over the life from the brain's own scale (69.9 % against 76.4 %), paid early and recovered by
+   the end.
+5. *A good fixed setting is still better left alone* (0.30 m at 27: 12.5 fixed, 15.1 with the loop).
+6. *§11.20's gate is not met:* the scale returns to a region one to two octaves wide that contains 20 to 40, not to it.
+
+**Verdict.** Width from the hold's error, against one draw at full step: `PARTIAL` (signal, n = 20 fixed seeds, one
+floor and two beside it on three rows). It keeps the recovery, removes the regression on the long pole and makes the
+loop no worse than the brain's own scale in every row run from it; it gives up part of the saving from a wasteful
+start. Not a finding: fixed seeds, no varied rig, the floor's effect on 0.50 m is inside the spread across seeds
+(sd 19 to 25 points where seeds are lost).
+
+**Not done.** 0.20 m and 0.40 m; the wrong-sign and no-hold controls with the width on; the floor read from the
+model's own uncertainty in place of a constant; the perturbation of stage M3; a config and the scene.
+
+Reproduce: `pendulum_cart_m2 --arm loop --seconds 600 --forget 0.97 --width 1 --floor 0.125 --start S [--tap 10
+--relearn 0.02] [--length0 0.50]`; the rows are in `data/pendulum_cart_m2_bad_start.tsv` (`width_floor_oct`).
+
+### 11.26 Stage M2, width from the hold: the controls, and what they take back from §11.25 (2026-12-18; n = 20 seeds)
+
+All under a tap every 10 s, width from the hold, floor 0.125 octaves. Each cell: share of the last 120 s within 10
+degrees; effort over the last 60 s; in brackets the seeds of 20 under 50 %.
+
+**The other two poles.**
+
+| Start | 0.20 m, left fixed | 0.20 m, the loop | 0.40 m, left fixed | 0.40 m, the loop |
+|---|---|---|---|---|
+| 1/16 | 79.3 %; 16.9 (1) | 91.4 %; 17.0 | 0.0 %; 34.7 (20) | 83.9 %; 16.7 (1) |
+| 1 | 91.8 %; 21.2 | 91.4 %; 17.9 | 88.1 %; 17.7 | 83.8 %; 15.1 (1) |
+| 4 | 91.7 %; 25.6 | 92.1 %; 21.3 | 85.3 %; 26.8 | 88.0 %; 16.8 |
+
+**The sign, and the range.** On 0.30 m unless stated; then the rate scale at the end (geometric mean over seeds).
+
+| Start | The loop | Wrong sign | Every setting admitted (effort alone) |
+|---|---|---|---|
+| 1/16 | 89.8 %; 14.3; scale 42 | 89.7 %; 19.3; 142 | 89.6 %; 13.0; 32 |
+| 1 | 89.6 %; 15.0; 53 | 89.8 %; 14.7; 51 | 89.5 %; 15.1; 53 |
+| 4 | 89.7 %; 16.7; 89 | 89.7 %; 18.8; 131 | 89.7 %; 16.2; 73 |
+| 1, the range symmetric about the start (1/32 to 32) | 89.7 %; 17.9; 105 | 89.6 %; 18.4; 152 | not run |
+| 0.50 m, 1 | 80.3 %; 19.5; 38 | 66.4 %; 26.8 (3); 44 | 70.2 %; 22.2 (2); 27 |
+
+The brain's own scale left fixed on 0.30 m: 89.8 %; 17.8; scale 106.
+
+**Reading.**
+
+1. *From the brain's own scale the saving of §11.25 was the range, not the model.* The wrong sign saved as much
+   (14.7 against 15.0). The range ran five octaves below the start and two above, so a walk that is turned back at the
+   top drifts down, and down is where effort is less. With the range symmetric about the start the loop ends where it
+   began (scale 105, effort 17.9 against 17.8 left fixed). §11.25's reading 2 stands for the hold; its effort figures
+   from a start of 1 and of 4 (the top of the range) do not show a descent of effort.
+2. *The sign acts where the walk is wide.* From below the cliff the wrong sign climbs to 142 and spends 19.3 against
+   14.3; on 0.50 m it loses 3 seeds where the loop loses none. With the range symmetric the wrong sign drifts up (105 to
+   152 over the life) and the right sign does not drift: the model has the direction, and at the floor's step it is not
+   followed far in 600 s.
+3. *So this loop is a recovery, not yet an economy.* It finds a setting that holds from one that does not, on four
+   poles. From a setting that holds and wastes, it does not come down by its own model.
+4. *The ordering earns on the long pole and costs on the short one.* On 0.50 m hold-then-effort loses none where effort
+   alone loses 2 (inside the spread across seeds: sd 25 points). On 0.30 m from below the cliff, effort alone ends lower
+   and tighter (scale 32, 13 of 20 between 20 and 40, effort 13.0 against 14.3).
+5. *0.40 m from the brain's own scale loses one seed of 20* (83.8 % against 88.1 %); 0.20 m is as 0.30 m.
+6. *A control that did not act.* The `nohold` arm has no primary, so the width switch did nothing and it repeated
+   §11.22's full-step row to the digit. It is in the table as such; "every setting admitted" is the control it was
+   meant to be.
+
+**Verdict.** Width from the hold's error: `WORKING` as a recovery from a setting that cannot hold (signal, n = 20 fixed
+seeds, four poles: 0 to 10 % left fixed against 74 to 91 % with the loop on three of them, 79.3 % against 91.4 % on
+0.20 m). As a descent of effort from a setting that holds: `NULL` at this floor and life (the saving reported in §11.25
+from the brain's own scale is a `TAUTOLOGY` of the range's shape). Re-use context for the descent: a wider floor, a
+longer life, or a range symmetric about the start with the full step, none run.
+
+**Lesson for the bench.** A range that is not symmetric about the start is a drift. Every row from here on carries
+either a symmetric range or the wrong-sign arm beside it.
+
+### 11.27 Stage M2: does the loop descend effort from a setting that holds? (2026-12-18; n = 20 seeds; a stopping point)
+
+**The question.** §11.26 left one thing open: from a setting that already holds, does the loop come down in effort by its
+own model? Every row here has the search range symmetric about its start (five octaves each way) and the wrong-sign arm
+beside it, so a drift of the range cannot pass as a saving. 22 runs of 20 seeds, forget 0.97, one draw; rows `desc_*` in
+`data/pendulum_cart_m2_bad_start.tsv`. Each cell: share of the last 120 s within 10 degrees; effort over the last 60 s;
+geometric mean across seeds of the rate scale at the end; brackets are seeds of 20 lost.
+
+**0.30 m under knocks, from the brain's own scale (about 105)**
+
+| Life | Step | The loop | Wrong sign | The brain's own scale, fixed |
+|---|---|---|---|---|
+| 600 s | full | 89.2 %; 16.7; 75 | 89.2 %; 23.0; 382 | 89.8 %; 17.8; 105 |
+| 600 s | width, floor 0.25 | 89.6 %; 17.6; 104 | 89.6 %; 19.8; 202 | |
+| 600 s | width, floor 0.5 | 89.5 %; 18.1; 110 | 89.4 %; 21.8; 254 | |
+| 1800 s | full | 88.8 %; 15.2; 39 | 89.4 %; 24.2; 530 | 90.0 %; 17.4; 105 |
+| 1800 s | width, floor 0.125 | 89.8 %; 15.1; 52 | 89.6 %; 19.9; 174 | |
+
+**Other starts and poles, 600 s**
+
+| Case | Step | The loop | Wrong sign | Left fixed |
+|---|---|---|---|---|
+| 0.30 m, knocks, start 4 (scale about 420) | full | 89.4 %; 19.5; 211 | 89.0 %; 27.3; 2802 | 89.7 %; 23.8 (§11.23) |
+| 0.30 m, knocks, start 4 | width, floor 0.125 | 89.8 %; 20.8; 233 | 89.1 %; 28.3; 2026 | |
+| 0.30 m, no knocks, start 1 | full | 99.7 %; 10.1; 73 | 99.7 %; 16.0; 742 | 99.8 %; 9.5; 103 |
+| 0.50 m, knocks, start 1 (scale about 62) | full | 60.0 %; 24.6; 18 (6) | 69.7 %; 32.1; 78 (1) | 76.9 %; 25.4 (§11.22) |
+| 0.50 m, knocks, start 1 | width, floor 0.125 | 74.6 %; 23.5; 43 (1) | 77.9 %; 23.0; 51 (0) | |
+
+**What it shows.**
+
+1. *The model has the direction, everywhere.* In all ten pairs the right sign ends below the wrong sign, by one to four
+   octaves on 0.30 m. With the range symmetric this is the model's doing and not the range's.
+2. *The descent is real and slow.* On 0.30 m under knocks a life of 600 s saves nothing that clears the spread across
+   seeds (16.7 to 18.1 against 17.8, sd 5 across seeds). A life of 1800 s does: effort 15.1 to 15.2 against 17.4 (sd
+   about 3, so three standard errors), the scale's geometric mean 39 to 52, 8 of 20 seeds between 20 and 40. The path by
+   sixths of the life is 81, 79, 58, 45, 46, 41 with the full step and 105, 104, 102, 81, 72, 56 with the width, the
+   second still falling at the end. The saving is 13 %; a scale of 30 held fixed gives 29 % (§11.22).
+3. *Why it is slow.* For the first 600 s the mean model's best setting sits near 180, above the start; by 1800 s it is
+   36. Early in the life the young brain's effort falls with time whatever the setting, so the model cannot yet tell
+   the setting's effect from the brain's own improvement.
+4. *From a wasteful start it comes down sooner.* From four times the brain's own scale, 600 s cuts effort from 23.8 to
+   19.5 to 20.8 while the wrong sign raises it to 27 to 28. The slope is steeper there.
+5. *Without knocks, 600 s saves nothing* (10.1 against 9.5; the spread across seeds is 2.6 octaves and two seeds end
+   under a scale of 10). The 6.2 of §11.22 was the range.
+6. *On 0.50 m there is no economy, and the full step costs the hold.* The full step walks under the cliff (6 of 20
+   lost). With the width the loop holds as well as the fixed scale within the spread (74.6 % against 76.9 %, 1 lost)
+   and saves nothing against the wrong sign (23.5 against 23.0). The cheap settings sit one octave from the cliff on
+   this pole, and the brain's own scale is already close to them.
+7. *The width from the hold is the form to keep.* At 1800 s it reaches the same effort as the full step with the hold
+   intact (89.8 % against 88.8 %), and it is the only form that does not lose the long pole.
+
+**Verdict.** The descent of effort from a setting that holds: `PARTIAL` (signal, n = 20 fixed seeds). The direction is
+learned on every case run; the saving is 13 % on 0.30 m and needs a life of about 30 minutes; it is absent at 600 s,
+absent without knocks at 600 s, and absent on 0.50 m. The gate of §11.20 (a scale of 20 to 40 on every pole, with and
+without knocks) is not met: 8 of 20 seeds at best. M2 as a whole: `WORKING` as a recovery from a setting that cannot
+hold (§11.26), `PARTIAL` as an economy.
+
+**Stopping point.** `PosteriorSelector` stays default off and no config carries it. The setting of record for any later
+run is: width from the hold, floor 0.125 octaves, forget 0.97, one draw, a range symmetric about the start. Re-use
+context for the economy: (a) a model that separates the setting's effect from the brain's age (time, or the brain's own
+maturity, as a second input to the generator), which is what item 3 points at; (b) lives of 30 minutes or more;
+(c) a pole whose own scale is far from the cliff. Not run: 0.20 m and 0.40 m with the symmetric range, the long life
+without knocks, M3 (perturbation), M4 (the look-ahead handle).
