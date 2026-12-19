@@ -173,6 +173,7 @@ const _ENV_LABEL := {
 # what it offers is the bench's instruments, one per mode.  Its options are created in code (.tscn untouched) and
 # reach the scene as OGMA_PCART_* environment keys, the same keys a headless run uses.
 const _PCART_MODES: Array = [
+	{"id": "brain_m2",          "label": "THE BRAIN, meta loop (stage M2) — the stage P8 brain, and a second, slower loop above it. Every few seconds the loop reads what the last stretch cost and how much of it the pole was up, models both against one setting of the brain (the scale of its rate term), and moves the setting toward the cheapest one that still holds the pole. Start it from a poor setting below and watch the chart: the green band is where a fixed setting is cheapest. [M] loop off / on, [N] reverse its sign (the control), [ ] knock the setting, [G] run faster. In the inspector: gen_rate (the model) and select_rate (the choice)"},
 	{"id": "brain_demo",        "label": "THE BRAIN, demo — learns from random motion, then takes the cart with the pole wherever it is: no hand places or stills it (the start option is not used). Swing-up, re-learning on; [T] tap, [W] pole length, [K] motor skip, [E] encoder silent, [L] re-learning on/off"},
 	{"id": "brain",             "label": "THE BRAIN (stage P4) — learns from random motion, then balances on its own rules; choose 'Placed' to have the pole set upright when it starts to act"},
 	{"id": "brain_swingup",     "label": "THE BRAIN, swing-up (stage P5) — the same brain looking 0.64 s ahead and asking for stillness only where the pole is up; choose 'Hanging' and it starts from rest after its random motion"},
@@ -190,8 +191,19 @@ const _PCART_STARTS: Array = [
 	{"id": "1", "label": "Placed near upright"},
 ]
 const _PCART_RATES: Array = [50, 100]
+# The meta loop's starting setting, as a multiple of the brain's own scale (about 105 on the 0.30 m pole).  Measured,
+# plan §11.27 and §11.28: from 4 the effort comes down within ten minutes; from 1 it needs half an hour; from 1/16 the
+# pole cannot be held and the loop finds a setting that holds in about 14 lives of 20.
+const _PCART_LOOP_STARTS: Array = [
+	{"mult": 4.0,    "label": "4 x the brain's own: holds, and wastes effort (the descent shows within ten minutes)"},
+	{"mult": 16.0,   "label": "16 x the brain's own: holds, and wastes more"},
+	{"mult": 1.0,    "label": "the brain's own (the descent needs about half an hour)"},
+	{"mult": 0.25,   "label": "1/4 of the brain's own: near the cheapest"},
+	{"mult": 0.0625, "label": "1/16 of the brain's own: cannot hold the pole; the loop has to find a setting that does"},
+]
+const _PCART_SPEEDS: Array = [1, 2, 4, 8]
 # Remembered across a run and back (the launcher is rebuilt on return; the process is the same).
-static var _pcart_state: Dictionary = {"mode": 0, "start": 1, "rate": 0, "disturbance": 0.3, "babble": 60.0}
+static var _pcart_state: Dictionary = {"mode": 0, "start": 1, "rate": 0, "disturbance": 0.3, "babble": 60.0, "loop_start": 0, "tap": 10.0, "speed": 0}
 
 # config registry: env_target → list of {path, name, description, phase_tag}
 # body_env keys THIS launcher set, and the value it set.  Static because the launcher and
@@ -337,10 +349,17 @@ var _pcart_disturbance: SpinBox
 var _pcart_babble: SpinBox
 
 var _pcart_mode_note: Label
+var _pcart_loop_start: OptionButton
+var _pcart_tap: SpinBox
+var _pcart_speed: OptionButton
+var _pcart_loop_rows: Array = []      # the rows only the meta-loop mode uses
 
 func _on_pcart_mode_changed(index: int) -> void:
 	var parts: PackedStringArray = str(_PCART_MODES[index]["label"]).split(" — ", true, 1)
 	_pcart_mode_note.text = parts[1] if parts.size() > 1 else ""
+	var m2: bool = str(_PCART_MODES[index]["id"]) == "brain_m2"
+	for row in _pcart_loop_rows:
+		row.visible = m2
 
 func _pcart_row(label_text: String, control: Control) -> void:
 	var row := HBoxContainer.new()
@@ -351,6 +370,8 @@ func _pcart_row(label_text: String, control: Control) -> void:
 	row.add_child(label)
 	row.add_child(control)
 	_pcart_box.add_child(row)
+	if control == _pcart_loop_start or control == _pcart_tap:
+		_pcart_loop_rows.append(row)
 
 func _build_pendulum_cart_options() -> void:
 	_pcart_box = VBoxContainer.new()
@@ -377,7 +398,22 @@ func _build_pendulum_cart_options() -> void:
 	_pcart_mode_note.add_theme_color_override("font_color", Color(0.7, 0.75, 0.82))
 	_pcart_box.add_child(_pcart_mode_note)
 	_pcart_mode.item_selected.connect(_on_pcart_mode_changed)
-	_on_pcart_mode_changed(_pcart_mode.selected)
+	_pcart_loop_start = OptionButton.new()
+	_pcart_loop_start.fit_to_longest_item = false
+	_pcart_loop_start.clip_text = true
+	_pcart_loop_start.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for st in _PCART_LOOP_STARTS:
+		_pcart_loop_start.add_item(st["label"])
+	_pcart_loop_start.select(int(_pcart_state.get("loop_start", 0)))
+	_pcart_loop_start.tooltip_text = "Meta loop mode only: the setting the loop starts from. Its search reaches 5 octaves each side of it."
+	_pcart_row("Meta loop: starting setting", _pcart_loop_start)
+	_pcart_tap = SpinBox.new()
+	_pcart_tap.min_value = 0.0
+	_pcart_tap.max_value = 120.0
+	_pcart_tap.step = 1.0
+	_pcart_tap.value = float(_pcart_state.get("tap", 10.0))
+	_pcart_tap.tooltip_text = "Meta loop mode only: seconds between taps of the pole (3 rad/s, alternating sides). 0 = none. 10 is the bench's setting; with taps the effort differs more between settings."
+	_pcart_row("Meta loop: a tap of the pole every (s, 0 = none)", _pcart_tap)
 	_pcart_start = OptionButton.new()
 	for s in _PCART_STARTS:
 		_pcart_start.add_item(s["label"])
@@ -402,6 +438,13 @@ func _build_pendulum_cart_options() -> void:
 		_pcart_rate.add_item("%d Hz" % r)
 	_pcart_rate.select(int(_pcart_state["rate"]))
 	_pcart_row("Tick rate", _pcart_rate)
+	_pcart_speed = OptionButton.new()
+	for sp in _PCART_SPEEDS:
+		_pcart_speed.add_item("%d x the clock" % sp)
+	_pcart_speed.select(int(_pcart_state.get("speed", 0)))
+	_pcart_speed.tooltip_text = "How fast the run starts; [G] in the scene changes it. The physics and the brain are the same at any speed."
+	_pcart_row("Run speed", _pcart_speed)
+	_on_pcart_mode_changed(_pcart_mode.selected)
 	$Margin/V.add_child(_pcart_box)
 	# Above the launch buttons rather than below them.
 	$Margin/V.move_child(_pcart_box, $Margin/V/ConfigRow.get_index() + 1)
@@ -409,7 +452,13 @@ func _build_pendulum_cart_options() -> void:
 func _launch_pendulum_cart() -> void:
 	var seed_value: int = (randi() % 1000000) if _seed_random.button_pressed else int(_seed_spin.value)
 	_pcart_state = {"mode": _pcart_mode.selected, "start": _pcart_start.selected, "rate": _pcart_rate.selected,
-		"disturbance": _pcart_disturbance.value, "babble": _pcart_babble.value}
+		"disturbance": _pcart_disturbance.value, "babble": _pcart_babble.value,
+		"loop_start": _pcart_loop_start.selected, "tap": _pcart_tap.value, "speed": _pcart_speed.selected}
+	# The meta loop's two keys are cleared for every other mode, so a later launch does not inherit them.
+	var m2: bool = str(_PCART_MODES[_pcart_mode.selected]["id"]) == "brain_m2"
+	OS.set_environment("OGMA_PCART_RATE_SCALE", str(_PCART_LOOP_STARTS[_pcart_loop_start.selected]["mult"]) if m2 else "")
+	OS.set_environment("OGMA_PCART_TAP_EVERY", str(_pcart_tap.value) if m2 else "")
+	OS.set_environment("OGMA_PCART_SPEED", str(_PCART_SPEEDS[_pcart_speed.selected]))
 	OS.set_environment("OGMA_PCART_CONTROLLER", str(_PCART_MODES[_pcart_mode.selected]["id"]))
 	OS.set_environment("OGMA_PCART_PLACED", str(_PCART_STARTS[_pcart_start.selected]["id"]))
 	OS.set_environment("OGMA_PCART_HZ", str(_PCART_RATES[_pcart_rate.selected]))

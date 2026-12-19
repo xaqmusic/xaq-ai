@@ -175,6 +175,8 @@ void ActionGenerator::sample(Eigen::VectorXf const& values, uint64_t tick_id) {
     g_n_ += 1.0; g_mean_ += (y - g_mean_) / g_n_;
     last_ = y; have_last_ = true; ++samples_;
     last_action_ = u; last_pred_ = pred; last_y_ = y;
+    { std::vector<double> r{u}; for (int j = 0; j < T; ++j) r.push_back(y[j]); for (int j = 0; j < T; ++j) r.push_back(pred[j]);
+      recent_.push_back(std::move(r)); if (recent_.size() > 240) recent_.erase(recent_.begin()); }
 
     Eigen::VectorXf out(kHeader + T * kF + kF * kF + T + T);
     int i = 0;
@@ -205,7 +207,10 @@ nlohmann::json ActionGenerator::snapshot_state() const {
             ext.push_back(std::abs(c) > 1e-12 ? (action_log_ ? std::exp(std::max(-20.0, std::min(20.0, x))) : x) : 0.0);
         }
         j["weights"] = w; j["extremum"] = ext;
+        j["P"] = std::vector<double>(m.P.data(), m.P.data() + 9);
     }
+    j["action_log"] = action_log_; j["target_log"] = std::vector<int>(target_log_.begin(), target_log_.end());
+    j["forget"] = forget_; j["recent"] = recent_;
     return j;
 }
 
@@ -223,10 +228,10 @@ ParamSchema PosteriorSelector::params_schema() const {
         {"primary_sign", ParamMutability::ConstructionOnly, "+1: more of the primary is better; -1: less.", ParamValue{1.0}},
         {"secondary_index", ParamMutability::ConstructionOnly, "The outcome descended among the settings that hold the primary, as an index into the generator's targets.", ParamValue{int64_t{1}}},
         {"secondary_sign", ParamMutability::HotMutable, "-1: less of the secondary is better; +1: more (the wrong-sign control).", ParamValue{-1.0}},
-        {"lo", ParamMutability::ConstructionOnly, "The lowest setting considered.", ParamValue{1.0 / 32.0}},
-        {"hi", ParamMutability::ConstructionOnly, "The highest setting considered.", ParamValue{4.0}},
+        {"lo", ParamMutability::HotMutable, "The lowest setting considered.", ParamValue{1.0 / 32.0}},
+        {"hi", ParamMutability::HotMutable, "The highest setting considered.", ParamValue{4.0}},
         {"grid", ParamMutability::ConstructionOnly, "Settings considered between lo and hi (evenly in the logarithm when the model is in the logarithm).", ParamValue{int64_t{33}}},
-        {"start", ParamMutability::ConstructionOnly, "The setting in force before the first choice.", ParamValue{1.0}},
+        {"start", ParamMutability::HotMutable, "The setting in force before the first choice. Changed live, it is the setting in force from now (something else moved the handle).", ParamValue{1.0}},
         {"max_step_octaves", ParamMutability::HotMutable, "The most the setting moves in one choice, in octaves (in the setting's own units when the model is not in the logarithm).", ParamValue{1.0}},
         {"tolerance", ParamMutability::HotMutable, "A setting holds the primary if its drawn value is within this many standard deviations (of the model's own prediction there) of the drawn best.", ParamValue{1.0}},
         {"draw", ParamMutability::HotMutable, "Scale of the draw from the posterior. 1 = a draw from the posterior itself; 0 = the mean model (no search).", ParamValue{1.0}},
@@ -286,6 +291,9 @@ void PosteriorSelector::on_param_change(std::string_view key, ParamValue const& 
     else if (key == "draws") draws_ = int(std::max<int64_t>(1, get_int(value, "draws")));
     else if (key == "width_from_primary") width_from_primary_ = get_bool(value, "width_from_primary");
     else if (key == "min_step_octaves") min_step_ = std::max(0.0, get_double(value, "min_step_octaves"));
+    else if (key == "lo") { const double v = get_double(value, "lo"); if (v < hi_) lo_ = v; }
+    else if (key == "hi") { const double v = get_double(value, "hi"); if (v > lo_) hi_ = v; }
+    else if (key == "start") { start_ = get_double(value, "start"); setting_ = start_; }
 }
 void PosteriorSelector::choose(Eigen::VectorXf const& m, uint64_t tick_id) {
     const int H = ActionGenerator::kHeader, F = ActionGenerator::kF;
@@ -359,10 +367,10 @@ void PosteriorSelector::choose(Eigen::VectorXf const& m, uint64_t tick_id) {
     step /= double(draws_); xsum /= double(draws_);
     admissible_ = int(std::lround(adm / double(draws_))); agreement_ = std::abs(pos) / double(draws_); step_ = step;
     mean_best_ = lg ? std::exp(xm) : xm; drawn_best_ = lg ? std::exp(xsum) : xsum;
-    ++choices_;
+    ++choices_; step_limit_ = max_step;
+    if (enabled_) { const double next = cur + step; setting_ = std::max(lo_, std::min(hi_, lg ? std::exp2(next) : next)); }
+    hist_.push_back({setting_, drawn_best_, mean_best_, width_, step_}); if (hist_.size() > 240) hist_.erase(hist_.begin());
     if (!enabled_) return;
-    const double next = cur + step;
-    setting_ = std::max(lo_, std::min(hi_, lg ? std::exp2(next) : next));
     trail_.push_back(setting_); if (trail_.size() > 120) trail_.erase(trail_.begin());
     Eigen::VectorXf v(4); v << float(setting_), float(drawn_best_), float(admissible_), m[0];
     auto t = std::make_shared<ProprioToken>();
@@ -371,7 +379,9 @@ void PosteriorSelector::choose(Eigen::VectorXf const& m, uint64_t tick_id) {
 }
 nlohmann::json PosteriorSelector::snapshot_state() const {
     return {{"enabled", enabled_}, {"setting", setting_}, {"drawn_best", drawn_best_}, {"mean_best", mean_best_}, {"admissible", admissible_}, {"grid", grid_},
-            {"choices", choices_}, {"bad_models", bad_}, {"draws", draws_}, {"agreement", agreement_}, {"step", step_}, {"width", width_}, {"trail", trail_}};
+            {"choices", choices_}, {"bad_models", bad_}, {"draws", draws_}, {"agreement", agreement_}, {"step", step_}, {"width", width_}, {"trail", trail_},
+            {"lo", lo_}, {"hi", hi_}, {"secondary_sign", secondary_sign_}, {"width_from_primary", width_from_primary_}, {"step_limit", step_limit_},
+            {"min_step_octaves", min_step_}, {"max_step_octaves", max_step_}, {"tolerance", tolerance_}, {"history", hist_}};
 }
 
 }  // namespace ogma

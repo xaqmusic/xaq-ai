@@ -48,6 +48,7 @@ from .motion_field_inspector       import MotionFieldInspector
 from .belief_filter_inspector      import BeliefFilterInspector
 from .pendulum_cart_brain_inspector import PendulumCartBrainInspector
 from .pendulum_cart_meta_inspector import PendulumCartMetaInspector, PendulumCartReachByNodeInspector
+from .action_generator_inspector import ActionGeneratorInspector, PosteriorSelectorInspector
 from .look_loop_inspector          import LookLoopInspector
 from .stalk_loop_inspector         import StalkLoopInspector
 from .thing_belief_inspector       import ThingBeliefInspector
@@ -129,6 +130,10 @@ WIDGET_REGISTRY: dict[str, Type[QWidget]] = {
     "PendulumCartReachByNode": PendulumCartReachByNodeInspector,
     "PendulumCartEpisode":  ReflexInspector,
     "PendulumCartSense":    ReflexInspector,
+    # The meta loop's two generic modules (2026-12-18): a model of what each setting of a handle does to its outcomes,
+    # and the selection that draws a hypothesis from it and moves the setting.
+    "ActionGenerator":      ActionGeneratorInspector,
+    "PosteriorSelector":    PosteriorSelectorInspector,
     # Generic reflex / detector widget — auto-discovers fields from the
     # snapshot, so one ReflexInspector suffices for every reflex type
     # without per-type bespoke panels.

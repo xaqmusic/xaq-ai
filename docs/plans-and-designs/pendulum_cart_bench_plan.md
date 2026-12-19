@@ -1957,3 +1957,57 @@ context for the economy: (a) a model that separates the setting's effect from th
 maturity, as a second input to the generator), which is what item 3 points at; (b) lives of 30 minutes or more;
 (c) a pole whose own scale is far from the cliff. Not run: 0.20 m and 0.40 m with the symmetric range, the long life
 without knocks, M3 (perturbation), M4 (the look-ahead handle).
+
+### 11.28 Stage M2 in the scene and the inspector, and what the symmetric range takes back from the recovery (2026-12-18)
+
+**What was built, for watching.** Operator: "make a config for the launcher that demonstrates the parameter descent best
+as possible. I'd like to observe and get ideas."
+
+- `configs/pendulum_cart_m2.json`: the stage M0 graph, `gen_rate` (`ActionGenerator`), `select_rate`
+  (`PosteriorSelector`, the setting of record of §11.27: width from the hold, floor 0.125 octaves, forget 0.97, one
+  draw), and `brain` taking the setting from `action.select_rate`.
+- The scene's `brain_m2` mode (launcher: "THE BRAIN, meta loop (stage M2)"): the stage P8 brain under that graph, a tap
+  every 10 s and re-learning 0.02 by default. The launcher gives the starting setting (4, 16, 1, 1/4 or 1/16 times the
+  brain's own scale) and the run speed. The scene sets the selector's start and puts its search 5 octaves each side of
+  it. Keys: `[M]` loop off / on, `[N]` the wrong sign, `[ ]` knock the setting an octave (the loop carries on from
+  there), `[G]` run 1 / 2 / 4 / 8 times the clock. The HUD has four lines for the loop and two charts: the rate scale
+  over the life against the 20 to 40 band, and each episode's hold and effort.
+- `PosteriorSelector`: `start`, `lo` and `hi` are now live parameters (a live `start` is the setting in force from
+  now), and both modules' snapshots carry what the views draw (the generator's covariance and last 240 samples, the
+  selector's last 240 choices). Nothing in the choice changed.
+- The inspector has a view for each: `ActionGenerator` (each outcome against the setting, the curve and its
+  uncertainty, the grade against guessing the usual value) and `PosteriorSelector` (the setting choice by choice
+  against the drawn and the mean model's best, the step and the shortfall that sets its width).
+
+**Gates.** The stage P8 scene's trace hash is the same before and after (`db6144fefd856237`, 6000 ticks, seed 3, taps);
+`brain_m2` with the loop off gives that same hash; the bench's reference row is unchanged (89.2 %; 14.2; scale 34.1);
+`test_action_generator` 8 of 8. The scene and both views were looked at as rendered images; the launcher was loaded
+headless without a script error and its new rows were not clicked through.
+
+**What the first run in the scene showed: part of the recovery was the range too.** From 1/16 of the brain's own scale
+with the search symmetric about the start, seed 3 walked down to the lower end and never held the pole. §11.23 to
+§11.26 ran that start with the lower end only one octave under it (1/32), so the walk could go little but up. On the
+bench, 0.30 m under knocks, 600 s, width from the hold, n = 20:
+
+| Start 1/16 of own (scale about 6.5) | Last 120 s within 10 deg | Seeds of 20 lost | Scale, geometric mean |
+|---|---|---|---|
+| left fixed (§11.23) | 9.7 % | 19 | 6.5 |
+| the loop, lower end one octave under the start (as §11.23 to §11.26) | 89.8 % | 0 | 43 |
+| the loop, range symmetric about the start (1/512 to 2) | 66.8 % | 6 | 14 |
+
+From 1/4 with a symmetric range: 85.2 %, 1 of 20 lost (89.7 % and none with the old range, §11.25).
+
+*Why.* Below the cliff the pole is never up, so the hold reads zero at every setting nearby and has no slope; the
+effort does have one, and it points down, because a brain that is not holding spends less the weaker its rate term.
+With nothing to stop it the walk follows the effort down. The wide step from the hold's shortfall is what gets 14 of 20
+out; the lower end one octave under the start got the other 6.
+
+**Verdict, replacing §11.26's on the recovery.** `WORKING` with a lower end near the start (0 of 20 lost; that end is a
+scaffold: it tells the loop the answer is not below); `PARTIAL` with a symmetric range (14 of 20 recover against 1 of 20
+left fixed). Re-use context: an ordering in which a hold of zero admits no descent of effort at all (the loop has no
+grounds to prefer cheaper while nothing holds), or a primary with a slope below the cliff (time until the fall, which
+is graded where the share up is not).
+
+**What the scene shows by default (start 4, seed 3).** The scale falls from about 420 to about 170 in the first minute,
+while the young brain is not yet holding and the step is wide, then sits between 150 and 200: near the brain's own
+scale, not in the 20 to 40 band. That is §11.27's row (geometric mean 233 at 600 s) seen in one life.

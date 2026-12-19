@@ -1224,6 +1224,55 @@ DOCS["PendulumCartEpisode"] = ModuleDoc(
     ),
 )
 
+DOCS["ActionGenerator"] = ModuleDoc(
+    title="Action generator — what each setting of one handle does",
+    summary=(
+        "A model for a slower loop that sits above another. It watches one <b>setting</b> (a single number some other "
+        "module can be given) and a few <b>outcomes</b> that arrive one sample at a time, and it learns a smooth curve "
+        "of each outcome against the setting. On the pendulum cart the setting is the scale of the brain's rate term, "
+        "and the outcomes are how much of an episode the pole was up and what the brain spent. Every forecast is "
+        "graded <b>before</b> the sample is learned, against two cheap guesses: the usual value so far, and the last "
+        "value. A model that does not beat the usual value has not yet learned anything about the setting. The blue "
+        "band is how unsure the curve is; it is wide where few settings have been tried."
+    ),
+    formulas=(
+        "<code>x = ln(setting)</code> (or the setting itself) &nbsp; <code>f = [1, x, x²]</code><br>"
+        "<code>outcome_j ≈ w_j · f</code>, each <code>w_j</code> fitted by recursive least squares with forgetting; "
+        "the outcomes share one covariance <code>P</code><br>"
+        "<code>var of the mean at x = s²_j · fᵀ P f</code> &nbsp; <code>s²_j</code> = running mean of the squared, "
+        "scaled residual<br>"
+        "<code>curve turns at x = −w₁ / (2 w₂)</code><br><br>"
+        "<b>Glossary</b> — sample: one token of outcomes and the setting they came from; forgetting: each new sample "
+        "counts a little more than the last, so the model follows a lower level that is still changing; NIS: squared "
+        "error over the model's own predicted variance, 1 when its spread is right."
+    ),
+)
+
+DOCS["PosteriorSelector"] = ModuleDoc(
+    title="Posterior selector — draw one hypothesis, step toward its best setting",
+    summary=(
+        "The acting half of the slower loop. After every sample it takes the generator's model and draws <b>one "
+        "hypothesis</b> from it: one plausible version of the curves, more varied where the model is unsure. Under "
+        "that hypothesis it finds the settings that still <b>hold</b> the first outcome (the pole is up), and among "
+        "those the one with the least of the second (effort). It then moves the setting a step toward it. Because a "
+        "fresh hypothesis is drawn each time, an unsure model makes it try different settings, and a sure one makes "
+        "it settle. The step is as wide as the first outcome's own shortfall: wide while the pole is not being held, "
+        "narrow once it is. Switched off, it writes nothing and only reports what it would have chosen. Measured on "
+        "the cart: it recovers from a setting that cannot hold in most lives, and it lowers effort from a wasteful "
+        "setting slowly."
+    ),
+    formulas=(
+        "<code>w̃_j = w_j + draw · √s²_j · L z</code>, <code>L Lᵀ = P</code>, <code>z ~ N(0, I)</code><br>"
+        "<code>holds(x): hold̃(x) ≥ max hold̃ − tolerance · sd(x)</code><br>"
+        "<code>best = argmin over the settings that hold of effort̃(x)</code><br>"
+        "<code>largest step = max(min step, max step · clip(|target − last hold| / span, 0, 1))</code><br>"
+        "<code>setting ← setting · 2^clip(log₂(best / setting), ± largest step)</code>, held inside the search<br><br>"
+        "<b>Glossary</b> — hypothesis: one draw of the curves' weights from the model's posterior; mean model: the "
+        "curves with no draw; octave: a factor of two in the setting; the control: the sign of the second outcome "
+        "reversed, so the selector climbs it."
+    ),
+)
+
 # ------------------------------------------------------------------ the duck's look and chase loops (2026-10-12)
 DOCS["LookLoop"] = ModuleDoc(
     title="Look loop — will stopping here to look around pay off?",

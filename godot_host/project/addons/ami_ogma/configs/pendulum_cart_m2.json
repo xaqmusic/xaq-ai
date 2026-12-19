@@ -1,0 +1,120 @@
+{
+  "metadata": {
+    "name": "Pendulum cart — stage M2: the meta loop sets the scale of the brain's rate term",
+    "description": "The stage M0 graph (docs/plans-and-designs/pendulum_cart_bench_plan.md §11.21) and the second, slower loop that reads it (§11.22 to §11.27). episode reports, for each stretch at one setting, what the brain spent and how much of the time the pole was up. gen_rate fits a model of those two outcomes against the setting, the multiplier on the scale of the error's rate term. select_rate draws one hypothesis from that model after each episode and moves the setting toward the cheapest setting that still holds the pole, by a step as wide as the hold's own shortfall and never under an eighth of an octave. brain takes the setting from select_rate. The scene's brain_m2 mode loads it and sets select_rate's start and range from the launcher's starting setting; in the scene [M] switches the loop off and on, [N] reverses the sign of the effort it descends (the control), [ and ] knock the setting an octave.",
+    "env_target": "pendulum_cart",
+    "phase_tag": "pcart M2"
+  },
+  "version": 1,
+  "runtime": {
+    "thread_pool": "per_instance",
+    "num_threads": 0
+  },
+  "modules": [
+    {
+      "id": "sense",
+      "type": "PendulumCartSense",
+      "params": {}
+    },
+    {
+      "id": "epm_pole",
+      "type": "EPM",
+      "params": {
+        "modality_group": "pcart",
+        "modality_name": "pole",
+        "encoder_kind": "identity",
+        "input_topic": "obs.pcart.pole",
+        "projection_dim": 2,
+        "subtract_descending_prediction": false,
+        "baking_threshold": 50,
+        "min_insertion_error": 0.02,
+        "health_death_spares_baked": true
+      }
+    },
+    {
+      "id": "bf_pole",
+      "type": "BeliefFilter",
+      "params": {
+        "reality_topic": "reality.pcart.pole",
+        "obs_topic": "obs.pcart.pole_raw",
+        "head_update": "own",
+        "diag_detail": true
+      }
+    },
+    {
+      "id": "brain",
+      "type": "PendulumCartBrain",
+      "params": {
+        "rate_scale_topic": "action.select_rate"
+      }
+    },
+    {
+      "id": "meta",
+      "type": "PendulumCartMeta",
+      "params": {}
+    },
+    {
+      "id": "epm_meta",
+      "type": "EPM",
+      "params": {
+        "modality_group": "pcart",
+        "modality_name": "meta",
+        "encoder_kind": "identity",
+        "input_topic": "obs.pcart.meta",
+        "projection_dim": 7,
+        "subtract_descending_prediction": false,
+        "baking_threshold": 50,
+        "min_insertion_error": 0.3,
+        "health_death_spares_baked": true
+      }
+    },
+    {
+      "id": "reach_by_node",
+      "type": "PendulumCartReachByNode",
+      "params": {}
+    },
+    {
+      "id": "episode",
+      "type": "PendulumCartEpisode",
+      "params": {}
+    },
+    {
+      "id": "gen_rate",
+      "type": "ActionGenerator",
+      "params": {
+        "target_topic": "episode.pcart",
+        "target_indices": [
+          3,
+          2
+        ],
+        "target_log": [
+          0,
+          1
+        ],
+        "action_index": 0,
+        "forget": 0.97
+      }
+    },
+    {
+      "id": "select_rate",
+      "type": "PosteriorSelector",
+      "params": {
+        "model_topic": "model.gen_rate",
+        "enabled": true,
+        "primary_index": 0,
+        "secondary_index": 1,
+        "secondary_sign": -1.0,
+        "lo": 0.03125,
+        "hi": 32.0,
+        "start": 1.0,
+        "max_step_octaves": 1.0,
+        "tolerance": 1.0,
+        "draw": 1.0,
+        "draws": 1,
+        "width_from_primary": true,
+        "min_step_octaves": 0.125,
+        "seed": 0
+      }
+    }
+  ]
+}

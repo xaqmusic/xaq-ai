@@ -102,6 +102,7 @@ private:
     Eigen::VectorXd g_mean_, last_; double g_n_ = 0; bool have_last_ = false;
     std::vector<double> mse_, base_mean_, base_pers_, nis_; int64_t scored_ = 0, samples_ = 0, skipped_ = 0;
     double last_action_ = 0; Eigen::VectorXd last_pred_, last_y_;
+    std::vector<std::vector<double>> recent_;   // for the inspector: the last samples, each [setting, outcomes, what was predicted of them]
 };
 
 class PosteriorSelector : public Module {
@@ -137,6 +138,8 @@ private:
     std::mt19937_64 rng_;
     double setting_ = 1.0, drawn_best_ = 1.0, mean_best_ = 1.0, agreement_ = 0.0, step_ = 0.0; int admissible_ = 0; int64_t choices_ = 0, bad_ = 0;
     std::vector<double> trail_;
+    double step_limit_ = 1.0;                    // the largest step allowed at the last choice
+    std::vector<std::vector<double>> hist_;     // for the inspector: per choice [setting, drawn best, mean model's best, width, step]
 };
 
 }  // namespace ogma

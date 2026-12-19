@@ -77,6 +77,17 @@ The pendulum-cart scene (launcher → "Pendulum cart") serves four modules on th
 - **`PendulumCartBrain`** — the bench's stage P4 brain: its pole rule as a belief over the rule's weights, the plan it
   chose and what its own rules predict for it, and the terms of its error.
 
+### The meta loop's views (2026-12-18)
+
+The launcher's "THE BRAIN, meta loop (stage M2)" mode adds two generic modules, and each has its own view:
+
+- **`ActionGenerator`** (`gen_rate`) — each outcome against the setting: the samples, the model's curve and how unsure
+  it is, where the curve turns, and how its forecasts grade against guessing the usual value.
+- **`PosteriorSelector`** (`select_rate`) — the setting choice by choice against what the drawn hypothesis and the mean
+  model each called best, the ends of the search, and the step with the hold's shortfall that sets its width.
+
+Both serve any config that carries the module; neither names the cart.
+
 ## The duck's three brains (2026-10-02)
 
 The MuJoCo host runs up to three brains, and each serves its own pair of ports from the base
