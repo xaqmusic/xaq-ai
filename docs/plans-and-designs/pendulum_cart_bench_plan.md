@@ -327,6 +327,7 @@ here.
 | P8 | **no random phase: WORKING** (signal, n = 20; §11.19). The brain has the cart from the first second and first holds the pole about 3 s after power-on (63 s with the random phase), on 0.20 to 0.50 m, with and without knocks. What the random phase supplied was the error's three scales, not the rules; the scales now come from the brain's own rule (`scale_self`). The lever first built, exploration by drawing the rules from their own uncertainty (`explore`), is NULL here. Scene mode `brain_p8` | 2026-12-15 |
 | M1 | **the meta loop, truth reading: a lever exists on the rate scale** (signal, n = 20; §11.20). Fixed rate scales of 20 to 40 hold what the brain's own scale holds for 20 to 45 % less effort on 0.20 to 0.40 m, and hold more for less on 0.50 m. One fixed value near 30 takes most of it, so a vocabulary of situations has little to earn on this handle. The design of the loop is in §11.20; nothing of it is built | 2026-12-17 |
 | M0 | **the meta loop's sensor and its first handle: built, instruments** (§11.21). `PendulumCartEpisode` cuts the life into episodes at one setting and reports effort, share of time up and time down after each knock; against the bench's truth the effort is exact, 98.5 to 100 % of taps on a held pole are found, and the time down agrees to 0.003 s. The rate scale has a live multiplier (default 1, traces unchanged; `[` and `]` in the scene). Graph `pendulum_cart_m0.json`, loaded by `brain_p8` | 2026-12-17 |
+| D0 | **the two-link rig: built, gates pass, truth reading done** (§12). A regulator given the true model holds both links at 50 Hz on what the brain may read; with no command they fall in 0.55 s; the single rig's regulator on the lower link alone adds 0.1 s. Knocks above 0.2 rad/s and a start beyond about 5° are outside what the true model can hold on this rail and drive | 2026-12-19 |
 | P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -2011,3 +2012,83 @@ is graded where the share up is not).
 **What the scene shows by default (start 4, seed 3).** The scale falls from about 420 to about 170 in the first minute,
 while the young brain is not yet holding and the step is wide, then sits between 150 and 200: near the brain's own
 scale, not in the 20 to 40 band. That is §11.27's row (geometric mean 233 at 600 s) seen in one life.
+
+## 12. A second link (operator's direction, 2026-12-18; started 2026-12-19)
+
+The operator's proposal: add a second link to the pole. "Predicting the motion of two linked elements is significantly
+harder. If our system can figure out a solution to balance both even for a few moments it is a big deal."
+
+### 12.1 Stage D0: the two-link rig and its truth reading (2026-12-19; n = 20 seeds; instruments only, no brain)
+
+**The rig.** `cpp_core/include/ogma/body/PendulumCart2.hpp`: the rig of §1 with a second rod hinged freely on the end of
+the first, a weight at the joint and a weight at the far end. Defaults: both links 0.30 m, equal weights; the rail, the
+drive, the tick and the friction are the single rig's. One motor, two free joints. The brain may read the step count,
+the limit switches, the pivot encoder and a **joint encoder that reads the upper link against the lower one**, both
+2400 counts a turn and neither carrying a rate. The single rig is untouched.
+
+**Gates** (`pendulum_cart2_bench --gate`, 10 of 10 pass): energy to 2e-9 over ten minutes of swinging and 8e-7 over two
+minutes of tumbling; friction never adds energy; with a weightless upper link the lower link is the single rig to the
+last bit under the same commands; the two hanging modes have the periods theory gives (1.4356 s and 0.5947 s); the
+upright's fast mode grows at the rate theory gives; encoders; determinism; the regulator holds a quiet rig.
+
+**What makes it harder, in numbers.** The upright has two ways of falling instead of one. With the default links they
+grow at 10.6 /s and 4.4 /s: time constants of 0.095 s and 0.228 s, that is 4.7 and 11.4 ticks at 50 Hz. The single rig
+of 0.30 m grows at 5.7 /s (8.7 ticks). The fast one is the two links folding against each other, and one motor has to
+stop both.
+
+**The truth reading** (placed within 1° of upright, a named scaffold; 60 s; "fallen" is either link beyond 45°). Every
+controller is given the true model and none is a brain. Table: `docs/plans-and-designs/data/pendulum_cart2_d0_truth.tsv`,
+made by `cpp_core/bench/pendulum_cart2_d0_truth.sh`.
+
+| Controller, 50 Hz, disturbance 0.3 | Median time until the fall | Seeds of 20 still up at 60 s |
+|---|---|---|
+| No command | 0.55 s | 0 |
+| The single rig's regulator on the lower link, blind to the upper | 0.63 s | 0 |
+| Two-link regulator on the true state | 60 s | 20 |
+| Two-link regulator on the encoders and step count, rates by differencing one tick | 60 s | 20 |
+
+- **The rig can be held at the brain's tick with the brain's sensors.** 50 Hz and the drive's envelope are enough, on a
+  quiet rig and at disturbances 0.1 and 0.3. Commands are larger from the encoders (RMS 7.1 m/s² against 3.2), because
+  a differenced rate is noisy.
+- **A faster tick does not help a differenced rate, it hurts:** at 200 Hz the encoder arm loses every seed at
+  disturbance 0.3 (median 8.9 s). One count over a shorter tick is a larger rate error. A faster tick is not a free
+  improvement for a brain that has to infer its rates.
+- **Ignoring the upper link is worth a tenth of a second.** The single rig's regulator, given the true lower link, falls
+  at 0.63 to 0.69 s against 0.55 s with no command. This is the stand-in for "the present brain unchanged": the upper
+  link has to be sensed and acted on.
+- **The bar for "a few moments".** Doing nothing lasts 0.55 s. A brain that holds both links for several seconds from a
+  placed start is doing something no blind controller here does.
+
+**The envelope is far smaller than the single rig's** (two-link regulator, disturbance 0.3):
+
+| | True state | Encoders |
+|---|---|---|
+| Start within 2° | 20 of 20 hold | 20 |
+| Start within 5° | 18 | 13 |
+| Start within 10° | 9 | 8 |
+| Start within 20° | 5 | 4 |
+| A tap of 0.2 rad/s on both links every 10 s, 240 s | 20 | 20 |
+| A tap of 0.3 rad/s | 18 | 12 |
+| A tap of 0.5 rad/s | 1 | 0 |
+| A tap of 1 or 3 rad/s (the single rig's knock) | 0, at the first tap | 0 |
+| Disturbance 0.5, no taps, 240 s | not run | 0 (median 13.6 s) |
+
+The single rig's knock of 3 rad/s is ten times past what the true model can hold here, and its disturbance of 0.3 is
+near the limit: the regulator already uses 0.10 m RMS of a rail that ends at 0.40 m, and the losses come with the cart
+at a stop. Tests on this rig start at disturbance 0.3 or below and knocks of 0.2 rad/s or below; a linear regulator is
+not the ceiling for large leans, so the start rows are a floor on the true envelope.
+
+**Geometry** (encoder regulator, disturbance 0.3): links of 0.30 + 0.15 m, 0.15 + 0.30 m and 0.20 + 0.20 m all hold 20 of
+20. Links of 0.50 + 0.50 m hold 0 (median 10.2 s, 1.5 stop hits a run): slower to fall, but the rail is too short for
+them. The default of 0.30 + 0.30 m stays.
+
+**Not done.** The present brain on this rig (it is written against the single rig's type); swing-up of two links, which
+is a separate and harder problem and is not proposed; the Godot scene.
+
+**What this fixes for the next stage.**
+
+1. Stage D1 is a truth reading of prediction, as §11.3 was: under random commands near upright and in free fall, what
+   the two encoders and the command pin down about the next reading, against the true-model floor and persistence. The
+   single rig's one rule over the whole circle will not carry over as it is, because the two links' motion is coupled.
+2. The score is the time until the fall from a placed start, by events, with the 0.55 s of no command beside it.
+3. The placed start is a scaffold and is named as one; removing it means swinging two links up.
