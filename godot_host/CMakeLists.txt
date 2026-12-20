@@ -82,6 +82,7 @@ add_library(ami_ogma_host SHARED
     src/StrideOdometry.cpp # binding for cpp_core/ogma/body/StrideOdometry (port step b)
     src/DeadReckon.cpp    # binding for cpp_core/ogma/body/DeadReckon (MicroDuck port S1)
     src/PendulumCart.cpp  # binding for cpp_core/ogma/body/PendulumCartSession (pendulum cart bench, P0)
+    src/PendulumCart2.cpp  # binding for cpp_core/ogma/body/PendulumCart2Session (two-link pendulum cart, plan §12)
 )
 
 # No "lib" prefix — we reference it as "ami_ogma_host.so" in the .gdextension.

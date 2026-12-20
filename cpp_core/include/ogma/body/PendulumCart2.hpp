@@ -204,6 +204,7 @@ public:
         return std::clamp(u, -p_.accel_max, p_.accel_max);
     }
     const double* gains() const { return K_; }
+    double cost_to_go(int i, int j) const { return Pm_[i][j]; }      // the regulator's own summed cost from a state z: z' P z
 
     // Growth rates (1/s) of the two unstable modes of the upright, without friction: the roots of
     //   s^4 L1 L2 (1 - mu) - s^2 g (L1 + L2) + g^2 = 0.
@@ -280,11 +281,12 @@ private:
             for (int j = 0; j < N; ++j) K_[j] = BPA[j] / BPB;
             if (diff < 1e-12) break;
         }
+        for (int i = 0; i < N; ++i) for (int j = 0; j < N; ++j) Pm_[i][j] = P[i][j];
     }
 
     PendulumCart2Params p_;
     PendulumCart2ReferenceParams r_;
-    double K_[N] = {};
+    double K_[N] = {}, Pm_[N][N] = {};
 };
 
 }  // namespace ogma::body

@@ -15,6 +15,8 @@
 //         lqr_enc     the same regulator on what the brain may read: angles from the two encoders and the step count,
 //                     rates by differencing one tick
 //         one_link    the single rig's regulator on the lower link alone, blind to the upper link
+//         lqr_gyro    the regulator on the encoders' angles and the TRUE rates: what a rate gyro on each link would add
+//                     (--row only)
 //
 //   pendulum_cart2_bench --row --controller C [--hz 50] [--disturbance 0] [--tap 0] [--tap_every 0] ...   one row.
 //
@@ -206,6 +208,11 @@ Row run_row(Opts const& o) {
             double u = 0.0;
             if (o.controller == "lqr_truth") u = ref.command(s.theta1, s.theta2, s.omega1, s.omega2, s.x, s.v);
             else if (o.controller == "one_link") u = one.command(s.theta1, s.omega1, s.x, s.v);
+            else if (o.controller == "lqr_gyro") {            // angles from the encoders, rates as a gyro on each link would give them
+                const auto ob = rig.observe();
+                u = ref.command(wrap_pi(M_PI + ob.encoder1 * per), wrap_pi(M_PI + (ob.encoder1 + ob.encoder2) * per), s.omega1, s.omega2,
+                                ob.steps * p.step_length, s.v);
+            }
             else if (o.controller == "lqr_enc") {
                 const auto ob = rig.observe();
                 const double th1 = wrap_pi(M_PI + ob.encoder1 * per), th2 = wrap_pi(M_PI + (ob.encoder1 + ob.encoder2) * per);

@@ -172,7 +172,22 @@ const _ENV_LABEL := {
 # 2026-12-10 — the pendulum cart (docs/plans-and-designs/pendulum_cart_bench_plan.md).  It has no brain config yet:
 # what it offers is the bench's instruments, one per mode.  Its options are created in code (.tscn untouched) and
 # reach the scene as OGMA_PCART_* environment keys, the same keys a headless run uses.
+const _PCART2_SCENE: String = "res://scenes/the_pendulum_cart2.tscn"
 const _PCART_MODES: Array = [
+	# 2026-12-19 — the two-link rig (plan §12): one entry per stage.  An id that begins "two_" opens the two-link scene
+	# with OGMA_PCART2_MODE set to the rest of the id.
+	{"id": "two_d4_recall_teacher",    "label": "TWO LINKS, the memory filled by the reference regulator (stage D4, instrument) — a situation EPM over the body's state, and per situation a rule for the command, fitted here to the commands of the regulator computed from the true model. Measured: stretches lengthen steadily on every seed, from 1.4 s to about 4.6 s over 30 minutes and still rising. It shows the memory's form can hold the links; nothing here has learned the commands"},
+	{"id": "two_d4_recall",            "label": "Two links, the brain with a memory of what it did (stage D4) — the same situation memory fitted to the brain's own commands, each weighted by how much less error than usual followed it; its proposal is one more candidate for the look-ahead. Measured: no improvement over 30 minutes (median about 1.4 s)"},
+	{"id": "two_d3_value_handed",      "label": "TWO LINKS, the brain with the value handed over (stage D3, instrument) — the stage D2 brain, its own learned rule and its own search, looking 8 ticks ahead, with one thing given to it from the true model: how much error follows from the state its plan ends in. Measured: it holds both links to the 60 s cap on every seed. This is what a brain that had learned that value would do; nothing here has learned it yet"},
+	{"id": "two_d3_value_followed",    "label": "Two links, the brain with a learned value, taught on what followed (stage D3) — a second rule predicts the brain's own later error from a state, learned from what in fact followed each state, and is added where the plan ends. Measured: most lives are worse than stage D2 (median about 0.9 s) and a few hold both links for 30 to 60 s"},
+	{"id": "two_d3_value_plans",       "label": "Two links, the brain with a learned value, taught on its own plans (stage D3) — the same second rule taught on the cost of the brain's own best plan from each state. Measured: no better than stage D2 (median 1.34 s)"},
+	{"id": "two_d2_brain",             "label": "TWO LINKS, THE BRAIN (stage D2) — a second rod hinged on the end of the first; a hand places both near upright and again after every fall. The brain moves the cart at random for a minute, learning one rule for both links from the falls, then acts on that rule. Measured: it keeps both links up for a median 1.50 s where no command gives 0.52 s, on every seed, and never past 5 s; the chart at the top right shows every stretch. [T] tap, [P] place, [G] run faster"},
+	{"id": "two_d2_no_coupling",       "label": "Two links, the brain without the coupling inputs (stage D2, control) — the same brain whose rule is not given the angle between the links. Measured: 0.44 s, shorter than with no command"},
+	{"id": "two_d1_babble",            "label": "Two links, random commands (stage D1) — what the brain's rule is taught on: falls from a placed start under random commands. The scene shows the rule's error one tick ahead as it learns. Measured: after a minute it is 0.68 deg off 5 ticks ahead, where the disturbance alone leaves 0.31"},
+	{"id": "two_d0_reference_encoder", "label": "Two links, reference on the encoders (stage D0) — a regulator given the true model, reading what the brain may read. Measured: holds 20 lives of 20; the rig can be held at 50 Hz with these sensors"},
+	{"id": "two_d0_reference",         "label": "Two links, reference on the true state (stage D0) — the ceiling"},
+	{"id": "two_d0_one_link",          "label": "Two links, the one-link regulator (stage D0) — the single rig's regulator on the lower link, blind to the upper. Measured: falls in 0.63 s"},
+	{"id": "two_d0_rest",              "label": "Two links, no command (stage D0) — floor. Measured: both links fall in 0.55 s"},
 	{"id": "brain_m2",          "label": "THE BRAIN, meta loop (stage M2) — the stage P8 brain, and a second, slower loop above it. Every few seconds the loop reads what the last stretch cost and how much of it the pole was up, models both against one setting of the brain (the scale of its rate term), and moves the setting toward the cheapest one that still holds the pole. Start it from a poor setting below and watch the chart: the green band is where a fixed setting is cheapest. [M] loop off / on, [N] reverse its sign (the control), [ ] knock the setting, [G] run faster. In the inspector: gen_rate (the model) and select_rate (the choice)"},
 	{"id": "brain_demo",        "label": "THE BRAIN, demo — learns from random motion, then takes the cart with the pole wherever it is: no hand places or stills it (the start option is not used). Swing-up, re-learning on; [T] tap, [W] pole length, [K] motor skip, [E] encoder silent, [L] re-learning on/off"},
 	{"id": "brain",             "label": "THE BRAIN (stage P4) — learns from random motion, then balances on its own rules; choose 'Placed' to have the pole set upright when it starts to act"},
@@ -470,6 +485,11 @@ func _launch_pendulum_cart() -> void:
 	ExperimentConfig.scene_path = scene_path      # so the launcher comes back to this environment
 	ExperimentConfig.seed_value = seed_value
 	ExperimentConfig.save_state()
+	var mode_id: String = str(_PCART_MODES[_pcart_mode.selected]["id"])
+	if mode_id.begins_with("two_"):
+		OS.set_environment("OGMA_PCART2_MODE", mode_id.substr(4))
+		get_tree().change_scene_to_file(_PCART2_SCENE)
+		return
 	get_tree().change_scene_to_file(scene_path)
 
 # ---- Config discovery -------------------------------------------------------

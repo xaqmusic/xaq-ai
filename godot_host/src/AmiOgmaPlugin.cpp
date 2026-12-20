@@ -17,6 +17,7 @@
 #include "StrideOdometry.hpp"
 #include "DeadReckon.hpp"
 #include "PendulumCart.hpp"
+#include "PendulumCart2.hpp"
 
 using namespace godot;
 
@@ -33,6 +34,7 @@ static void initialize_ami_ogma_module(ModuleInitializationLevel p_level) {
     ClassDB::register_class<StrideMath>();
     ClassDB::register_class<DeadReckonNode>();
     ClassDB::register_class<PendulumCartNode>();
+    ClassDB::register_class<PendulumCart2Node>();
 }
 
 static void uninitialize_ami_ogma_module(ModuleInitializationLevel p_level) {

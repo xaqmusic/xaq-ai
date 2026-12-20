@@ -329,6 +329,9 @@ here.
 | M0 | **the meta loop's sensor and its first handle: built, instruments** (§11.21). `PendulumCartEpisode` cuts the life into episodes at one setting and reports effort, share of time up and time down after each knock; against the bench's truth the effort is exact, 98.5 to 100 % of taps on a held pole are found, and the time down agrees to 0.003 s. The rate scale has a live multiplier (default 1, traces unchanged; `[` and `]` in the scene). Graph `pendulum_cart_m0.json`, loaded by `brain_p8` | 2026-12-17 |
 | D0 | **the two-link rig: built, gates pass, truth reading done** (§12). A regulator given the true model holds both links at 50 Hz on what the brain may read; with no command they fall in 0.55 s; the single rig's regulator on the lower link alone adds 0.1 s. Knocks above 0.2 rad/s and a start beyond about 5° are outside what the true model can hold on this rail and drive | 2026-12-19 |
 | D1 | **two links, a truth reading of prediction: one linear rule predicts both links near upright** (signal, n = 20; §12.2). Learned from one minute of falls from a placed start, it is within about twice the disturbance's own floor at 5 and 12 ticks, and it carries over to a held rig. It needs the angle between the links among its inputs. No linear rule here predicts the links going round, and data gathered under a hold does not teach a usable rule | 2026-12-19 |
+| D2 | **two links, the brain: PARTIAL** (signal, n = 20; §12.3). On its own rule it keeps both links up a median 1.50 s where no command gives 0.52 s, on every seed, and never past 5 s. The limit is the selection and not the rule: the same search on the true model also gives 1.5 s. In the launcher and the scene, one entry per stage (D0, D1, D2) | 2026-12-19 |
+| D3 | **two links, the brain's longer view: the idea confirmed with an instrument, the learned form not yet working** (signal, n = 20; §12.4). Handed the value of where its plan ends, the brain's own rule and search hold both links to the 60 s cap on every seed. A second rule learning that value from what followed makes most lives worse and a few hold 30 to 60 s; taught on the brain's own plans it changes nothing. `IN_FLIGHT` | 2026-12-19 |
+| D4 | **two links, a memory of what was done: the form works, the brain's own teaching of it does not yet** (signal, n = 20; §12.5). A situation EPM with a rule for the command per situation, filled with the reference regulator's commands, lengthens stretches steadily on every seed (1.34 to 4.60 s over 30 minutes, still rising); with one situation it does nothing. Filled with the brain's own commands weighted by what followed, it is flat. `IN_FLIGHT` | 2026-12-20 |
 | P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -2162,3 +2165,264 @@ precedent), if swinging two links up is ever taken on. The coupling inputs are a
    ticks where the command and the lean are not tied, and this needs a measurement before it is designed.
 4. Not answered here: whether the single rig's action selection (descent of the predicted error over the look-ahead)
    finds the command when one motor has to stop two ways of falling. That is D2's question.
+
+### 12.3 Stage D2: the brain on two links (2026-12-19; n = 20 seeds unless stated; PARTIAL)
+
+**What was built.** `cpp_core/include/ogma/body/PendulumCart2Brain.hpp`: the single rig's brain with its one rule
+widened to §12.2's (25 inputs, two outputs, both links), the cart rule, and the same selection: 400 candidate command
+sequences rolled 16 ticks through the brain's own rules, the lowest summed error wins. The error is, for each link,
+`1 - cos(angle)` and the squared rate over a scale read from the brain's own rule (as at stage P8), and the cart's
+place on the rail. The brain is given no length, weight, gravity or drive limit. The same header holds the life
+(`PendulumCart2Session`): a hand places both links within 2° of upright at the start and after every fall (a named
+scaffold), the brain is told only that it was handled, and it learns on every tick. The brain moves the cart at random
+for 60 s, then acts for the rest of 600 s. Bench `pendulum_cart2_d2`; table
+`docs/plans-and-designs/data/pendulum_cart2_d2_brain.tsv`, made by `cpp_core/bench/pendulum_cart2_d2_brain.sh`.
+
+**The unit is the stretch from a placing to the fall** (either link beyond 45°), counted as events.
+
+| Who drives (disturbance 0.3) | Stretches | Median | 90th percentile | Longest | Median in the last third of the life, worst to best seed |
+|---|---|---|---|---|---|
+| No command | 22 512 | 0.52 s | 0.66 | 1.24 | 0.50 to 0.52 |
+| The single rig's regulator on the lower link (true model) | 18 833 | 0.60 s | 0.82 | 1.72 | 0.60 to 0.62 |
+| The brain without the coupling inputs (control) | 24 983 | 0.42 s | 0.50 | 1.10 | 0.38 to 0.44 |
+| **The brain** | 6 635 | **1.50 s** | 2.28 | 4.80 | **1.42 to 1.58** |
+| The brain's search and error on the true model, true state (60 s lives) | 704 | 1.52 s | 2.42 | 4.52 | 1.40 to 2.07 |
+| Two-link regulator on the encoders (true model) | 200 | 60 s (the cap) | | | 199 of 200 reach the cap |
+
+**What it says.**
+
+- **The brain holds both links about three times as long as no command, on every seed.** 1.50 s against 0.52 s, with
+  the worst seed at 1.42 s. It is also well past the one-link regulator given the true model (0.60 s). The stretch does
+  not lengthen over the life (the last third reads the same as the whole).
+- **It does not balance them.** No stretch in 6 635 reached 5 s; the regulator given the true model holds for the full
+  minute.
+- **The coupling inputs are necessary.** Without the angle between the links the brain does worse than no command
+  (0.42 s): it acts on a rule that cannot see the fold.
+- **The limit is the selection, not the learned rule.** The same candidates, look-ahead and error, rolled through the
+  true model from the true state, give 1.52 s. The learned rule costs nothing against the true model here; a better rule
+  would not lengthen the hold.
+
+**What limits the selection** (n = 8 seeds, 240 s: signals; the base at this size is 1.50 s). None of these moves it:
+
+| Changed | Median stretch |
+|---|---|
+| Look-ahead 8 / 25 / 40 ticks (16 is the base) | 0.78 / 1.44 / 1.32 s |
+| Look-ahead 32 ticks in blocks of 4 | 1.40 s |
+| 2 000 candidates; and with a 40-tick look-ahead | 1.56 s; 1.78 s |
+| A command for every tick (block 1) | 1.56 s |
+| The rate term's scale × 0.25 / 4 / 16 | 1.54 / 1.54 / 1.60 s |
+| Four rounds of search around the best so far (`refine`, off by default) | 1.54 s |
+| The sent command as the rule's acceleration input (`sent_accel`, off by default) | 1.54 s |
+| Rules frozen once the brain acts; twice the random motion | 1.62 s; 1.52 s |
+| The true model with a look-ahead of 25 / 40 ticks | 1.36 / 1.18 s |
+| A quiet rig; and placed within 0.2° | 2.24 s; 3.00 s |
+
+The last row gives the mechanism. On a quiet rig a start ten times closer to upright buys 0.76 s, which is a lean
+growing at about 3 /s. With no command the slow way of falling grows at 4.4 /s. The brain stops the fast fall (the
+fold) and slows the slow one (both links leaning together) without stopping it.
+
+**Why the slow fall escapes.** The regulator given the true model has gains of +260 on the lower link's lean and −393
+on the upper's: with both links leaning the same way it drives the cart *away* from the lean first, which folds the
+links, and then catches them. For several ticks that makes the summed error worse. A sum of error over the next 16
+ticks does not prefer it, and a longer look-ahead searched by random candidates does not find it, with the true model
+either. On one link the right command reduces the lean at once, which is why the same selection balanced one link.
+
+**Verdicts.** The brain on two links: **PARTIAL** (holds three times the floor on every seed; does not balance; n = 20,
+placed start, disturbance 0.3). `refine` and `sent_accel`: **NULL** in this context (n = 8, a signal; both stay in the
+code, off by default). §3.2 checks: the levers landed (the table's columns echo them); the consumer fired (the brain's
+commands differ from zero, mean squared 6 to 13); the control is healthy (the base matches the n = 20 row); the
+no-coupling arm shows the selection is reading the rule. **Re-use context** for `refine`: a selection whose cost
+separates good plans from bad ones by a small margin. For `sent_accel`: a brain whose commands change faster than its
+rule's inputs can follow, once something else no longer limits it.
+
+**In the scene and the launcher.** `scenes/the_pendulum_cart2.tscn` with `scripts/pendulum_cart2_body.gd`, on a new
+binding (`godot_host/src/PendulumCart2.*`, `PendulumCart2Node`) that steps the bench's own session. The launcher's
+pendulum cart list has one entry per stage, as the operator asked: no command, the one-link regulator and the two
+regulators (D0); random commands with the rule's error shown (D1); the brain and its no-coupling control (D2). The
+scene draws both links, the brain's forecast of where they will be at the end of its look-ahead, and a chart of every
+stretch against the no-command line. Keys 1 to 7 switch between the modes; `[P]` places, `[T]` taps both links
+0.2 rad/s, `[G]` runs faster. Checks: every mode runs headless without a script error; the scene's trace hash equals
+the bench's for the brain, the encoder regulator and random commands (seed 0, 4 000 ticks); the launcher loads. The
+launcher's new rows were not clicked through. The two-link brain is not a bus module, so the inspector shows nothing
+for it.
+
+**Open, the operator's call: how the brain gets the longer view.** The measurement says the rule is good enough and
+the look-ahead by search is not. Candidates, none built:
+
+1. *A learned prediction of its own future error, added at the end of the look-ahead.* The brain already has the data:
+   every fall gives, for each state on the way, how much error followed. A second rule, graded by its own error like
+   the first, predicts that sum from the state; the plan's cost becomes the 16 ticks plus the prediction for where it
+   ends. This is the "time until the fall" reading that §11.28 also asked for.
+2. *The brain's own rule taken to its fixed point.* Near upright the learned rule is linear, so the command that
+   minimises the summed error over an unbounded look-ahead can be computed from the rule's own weights, with no search.
+   It is exact where the rule is linear and says nothing elsewhere.
+3. *A better search of the same sum* (many more candidates, or a search that follows the cost downhill). The true-model
+   rows suggest this is the weakest: a longer look-ahead got worse, not better.
+
+### 12.4 Stage D3: the brain's longer view (2026-12-19; n = 20 seeds; operator's choice of §12.3's candidates; `IN_FLIGHT`)
+
+The operator chose candidate 1 of §12.3: a learned prediction of the brain's own future error, added at the end of the
+look-ahead. Everything below is off by default; with it off the stage D2 traces are unchanged (scene hash
+`77b5d76c44fc6119` before and after). Table: `docs/plans-and-designs/data/pendulum_cart2_d3_value.tsv`, made by
+`cpp_core/bench/pendulum_cart2_d3_value.sh`.
+
+**An instrument first: the value handed over.** `--value_oracle`: the plan's cost gets, for the state the plan ends
+in, the summed cost the true-model regulator would pay from there (`z' P z`). Everything else is the stage D2 brain:
+its own learned rule, its own 400 random candidates. No brain has this number; it answers whether the idea is enough.
+
+| The brain, with | Median stretch | Stretches reaching the 60 s cap | Last third of the life, worst to best seed |
+|---|---|---|---|
+| nothing after the look-ahead (stage D2, 16 ticks) | 1.50 s | 0 of 6 635 | 1.42 to 1.58 s |
+| a look-ahead of 8 ticks and nothing after | 0.78 s | 0 | 0.74 to 0.80 s |
+| **the value handed over, 8 ticks** | **60 s** | **151 of 219** | **57.8 to 60 s** |
+| the same at a quarter of the weight | 19.2 s | 64 of 413 | 8.3 to 60 s |
+| the value handed over, 4 ticks | 60 s | 127 of 219 | 10.6 to 60 s |
+| the value handed over, 16 ticks | 3.9 s | 0 of 2 260 | 3.1 to 4.7 s |
+
+- **The idea is enough, and the learned rule is good enough to balance two links.** With the right value of where the
+  plan ends, the brain's own rule and its plain search hold both links for the full minute on every seed.
+- **A shorter look-ahead is better once the value is right.** 16 ticks with the value gives 3.9 s, 8 ticks gives the
+  cap. Sixteen ticks is eight commands to find by random candidates; four commands are found well enough. The search
+  was a second limit hiding behind the first.
+
+**The learned forms.** A second rule over the squares and products of the two leans, the two changes and the cart's
+place and change (22 inputs, which can express the handed-over value exactly), learned by recursive least squares and
+graded by its own error:
+
+| The second rule is taught on | Median stretch | Reaching the cap | Last third, worst to best seed |
+|---|---|---|---|
+| what in fact followed each state (`--value`) | 0.38 s | 0 | 0.36 to 0.42 s |
+| the same, with ten spreads of its own doubt added and slow forgetting | 0.76 s | 2 of 3 007 | 0.54 to 16.2 s |
+| the brain's own best plan from the state (`--value_from 1`), 16 ticks | 1.34 s | 0 | 1.08 to 1.56 s |
+| the same, 8 ticks | 0.66 s | 0 | 0.44 to 0.90 s |
+
+- **Taught on what followed: worse in most lives, and the first real holds on learned rules alone in a few.** Plain, the
+  plan is drawn to states the rule has never seen followed and the brain thrashes (mean squared command 97 against 13).
+  Adding the rule's own uncertainty to its prediction stops that; two stretches then reach the cap and one seed's last
+  third has a median of 16 s. At 8 seeds the same setting gave holds of 30 to 55 s in two lives. It does not last: the
+  brain loses the hold and does not find it again.
+- **Why it mostly fails, as far as measured:** what followed a state is what followed *under the brain's behaviour at
+  the time*, which was falling. That prediction says how soon a state falls under bad behaviour, and the state the
+  regulator deliberately makes (cart moving away, links folding) looks bad under it.
+- **Taught on its own plans: no effect.** The value this learns adds nothing to the look-ahead it was taught from
+  (8 ticks with it 0.66 s, without it 0.78 s).
+
+**Verdicts.** A value at the end of the look-ahead: **WORKING as an instrument** (handed over from the true model;
+n = 20). The second rule taught on what followed: **REGRESSION** in this context, with isolated holds (n = 20; on-policy
+data from a falling brain; quadratic inputs). Taught on the brain's own plans: **NULL** in this context (n = 20). §3.2:
+the levers landed (the table's columns), the consumer fired (the scene shows the value's share of the plan's cost; the
+commands change), the baseline is the healthy stage D2 row, and the form can express the right answer, so the failure
+is in the teaching. **Re-use context:** the same second rule taught in a way that reaches what follows under good
+behaviour.
+
+**Not yet tried, in the order I would try them.**
+
+1. *The check that separates the form from the teaching:* fit the second rule directly to the handed-over value on the
+   states the brain visits, and run the brain on the fit. If that balances, only the teaching is left.
+2. *Teach it backwards through the brain's own rule over many states*, not only the one the brain is in: the cost of
+   the best command from a state plus the rule's prediction for the next, swept until it settles. This is §12.3's
+   candidate 2 reached by learning, and it is what the plan-taught form does too slowly, one state a tick.
+3. *Teach it on what followed, but only from the brain's better stretches*, so the data is not all falls.
+
+**In the launcher and the scene.** Three more entries (stage D3): the value handed over (it balances; this is the one
+to watch), taught on what followed, and taught on the brain's own plans. Keys 8, 9 and 0 in the scene. All three run
+headless without a script error; the launcher loads.
+
+**Additional sensors (operator's question, 2026-12-19).** Measured with the reference regulator, start within 5° and
+taps of 0.3 rad/s, 20 lives each (`pendulum_cart2_bench --row --controller lqr_gyro`):
+
+| The regulator reads | Start within 5°: lives held | Taps of 0.3 rad/s: lives held | RMS command |
+|---|---|---|---|
+| the true state | 18 | 18 | 3.2 m/s² |
+| the encoders' angles and the true rates (an ideal rate gyro on each link) | 18 | 18 | 3.3 |
+| the encoders alone, rates by differencing | 13 | 12 | 7.1 |
+
+- Nothing sensory limits the brain today: its search on the true model from the true state falls at the same 1.5 s
+  (§12.3), and the encoders alone are enough for the regulator to hold a minute.
+- A rate gyro on each link is the sensor that would pay later: it closes the whole gap between the encoders and the
+  true state in what can be recovered and in the size of the commands. The row is an ideal gyro, so it is an upper
+  bound. An accelerometer on a link mostly reads the link's own motion.
+- A camera would not help the balance: the fast fall has a time constant of 4.7 ticks, and a camera adds latency and
+  reads angles more coarsely than a 0.15° encoder. What it offers is an absolute angle with no power-on zero and a
+  harder perception problem for the EPM (the plan's original P8).
+
+### 12.5 Stage D4: a memory of what was done (2026-12-20; n = 20 seeds × 30 minutes of life; operator's design; `IN_FLIGHT`)
+
+The operator's direction after §12.4: the brain should come to its recoveries by attempting them and remembering what
+was followed by less error, held in a situation EPM the hypothesis generator can roll over; the gate is steady
+improvement over the brain's life, and the mechanism must not be specific to pendulums. Built in
+`cpp_core/include/ogma/body/PendulumCart2Recall.hpp`, off by default (`PendulumCart2BrainOptions.recall`); with it off
+the stage D2 trace is unchanged (bench hash `5114e65e27f9e3e7`, scene hash `77b5d76c44fc6119`, before and after).
+Curves and rows: `docs/plans-and-designs/data/pendulum_cart2_d4_recall.txt`, made by
+`cpp_core/bench/pendulum_cart2_d4_recall.sh`. The bench now prints a learning curve (`--curve N`: stretches by when
+they ended).
+
+**What was built.**
+
+- *Situations:* a real EPM (identity encoder, six inputs: the lower link's lean, the fold between the links, their
+  rates, the cart's place and rate, each over its own spread during the random motion, frozen when the brain starts to
+  act; baked nodes are spared from pruning, §11.7). It settles at 150 to 180 situations, nearly all baked; the busiest
+  tenth hold about a quarter of the visits.
+- *What was done:* per situation, a rule for the command as a function of where the state sits inside the situation,
+  fitted to the commands sent there, each weighted by how much less error than usual followed it (the situation's own
+  running mean and spread of what follows; what follows is the summed error to the end of the stretch, each later tick
+  counted 0.98 times the one before).
+- *How it is used:* the memory's proposal, rolled through the brain's own rule block by block, is one more candidate
+  for the look-ahead. Its cost is its look-ahead error plus the difference, in that situation, between what followed
+  ticks that used the memory and ticks that did not, less one spread over the root of its count.
+
+**Result.**
+
+| Arm | Median stretch, first 5 min | last 5 min | Seed means in the last 5 min, worst to best | Share of time in stretches of 5 s or more, last 5 min |
+|---|---|---|---|---|
+| The brain as built (stage D2) | 1.50 s | 1.48 s | 1.51 to 1.67 s | 0.000 |
+| **The lever: own commands, weighted by what followed, as a candidate** | 1.34 s | 1.34 s | 1.33 to 1.52 s | 0.000 |
+| Own commands, the proposal always sent, small adjustments | 1.28 s | 1.28 s | 1.25 to 1.42 s | 0.000 |
+| *Instrument:* the reference regulator's commands remembered, the proposal always sent | 1.34 s | **4.60 s** | 4.10 to 12.3 s | **0.77** |
+| *Instrument:* the same, the proposal as a candidate | 1.74 s | 2.28 s | 2.24 to 4.20 s | 0.19 |
+| *Instrument:* the same, always sent, one situation (`recall_mie 100`) | 0.62 s | 0.62 s | 0.61 to 0.67 s | 0.000 |
+
+- **The lever does not improve.** Flat for 30 minutes on every seed, a little under the brain as built. It landed and
+  fired: 150+ situations with a rule, the proposal sent on about four ticks in ten, mean squared command 60 against 14.
+- **The memory's form works, and gives exactly the curve asked for.** Filled with the right commands, stretches
+  lengthen in every five-minute bin on every seed and are still lengthening at 30 minutes; three quarters of the time
+  is then spent in stretches of five seconds or more, and one stretch reached the 60 s cap. The improvement comes from
+  the EPM: as the links stay up longer the brain spends more time near upright, and the vocabulary grows there.
+- **The situations are what does it.** With one situation the same instrument does nothing (0.62 s). One rule cannot
+  fit the regulator's commands, which sit at the drive's limit over most of the states visited.
+- **Two separate things fail in the lever.** *Where the commands come from:* weighting a tick's command by the error
+  that followed over the next second does not pick out better commands (own commands, always sent: flat). What follows
+  a tick is set mostly by where the state already was and by the fifty commands after it. *How the proposal is
+  admitted:* even with the right commands in memory, admission as a candidate reaches only 2.28 s against 4.60 s,
+  because the look-ahead's error counts against the regulator's first move and a tick-by-tick mix of two controllers
+  gives neither a fair trial.
+
+**Verdicts.** The situation memory with per-situation rules for the command: **WORKING as a form** (instrument;
+n = 20). The lever as specified (commands weighted by what followed each tick; admission as a look-ahead candidate):
+**NULL** in this context (n = 20; credit by tick over a one-second span; admission tick by tick). §3.2: not a tautology
+(the instrument arm differs only in which commands are remembered), the path is live (rules, use share, effort), the
+baseline is healthy, the consumer fired. One situation: **NULL**, which is the control that the EPM earns its place.
+**Re-use context:** the same memory with credit given to a whole attempt and not to a tick.
+
+**What this points to.** The unit of credit is wrong, and it is the unit the operator named: an attempt at a recovery.
+A tick cannot be graded; a stretch can. The next lever, in the order I would try it:
+
+1. *Adjust the memory for a whole stretch and keep what did better.* Each stretch runs with a small adjustment to the
+   rules of the situations it visits; the stretch's own summed error, against the usual, says whether the adjustment
+   is kept. The proposal is sent throughout the stretch, so the trial is fair. This is the many-draws search of §11.25
+   on the memory's weights.
+2. *Admit the memory by the stretch, not the tick:* a stretch is either the memory's or the look-ahead's, chosen by what
+   stretches of each have been followed by.
+3. *Let the links fall all the way during the watching phase* (operator, 2026-12-20), once the prediction rule also has
+   situations; see below.
+
+**The rule with no command (operator's question, 2026-12-20).** The rule's one-tick error with learning frozen after
+the random motion: 0.131° while the brain acts, 0.129° on falls with the cart held still (`--freeze --still`, n = 20).
+The random motion teaches the no-command case, because the rule is a part from the angles and rates plus a part
+proportional to the cart's acceleration, and every sample teaches both. What the brain never sees is the tumble and the
+settle to hanging: a hand re-places the links at 60°. §12.2 found no single rule of this form predicts the tumble, so
+that data wants per-situation rules.
+
+**In the launcher and the scene.** Two more entries (stage D4): the memory filled by the reference regulator (the one
+that improves; watch the chart of stretches rise) and the brain with its own memory. Keys minus and equals in the scene.
+Both run headless without a script error; the launcher loads.

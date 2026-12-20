@@ -1,0 +1,161 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Pendulum cart with two links, stage D2: the brain.  Plan: docs/plans-and-designs/pendulum_cart_bench_plan.md §12.3.
+//
+// One life per seed.  A hand places both links within start_deg of upright (a named scaffold) and again after every
+// fall.  The unit is the stretch from a placing to the fall: how long both links stayed within 45 degrees.
+//
+//   pendulum_cart2_d2 [--driver brain|rest|one_link|reference|reference_encoder|babble] [--seeds 20] [--seconds 600]
+//                     [--babble 60] [--horizon 16] [--block 2] [--candidates 400] [--refine 0] [--rate_mult 1] [--rate_given 0]
+//                     [--no_coupling] [--freeze] [--sent_accel] [--value [--value_gamma 0.98] [--value_weight 1] [--value_keep 0.9995] [--value_doubt 0] [--value_from 0]] [--value_oracle 0] [--disturbance 0.3] [--start_deg 2] [--cap 60] [--tap 0 --tap_every 0]
+//                     [--label NAME] [--header] [--jobs N]
+//
+// Per arm, over all seeds: the stretches' count, median, mean, 90th percentile and longest; how many lasted 1 s, 5 s and
+// to the cap; the median over the last third of each life; the share of acting time with both links within 10 degrees;
+// the mean squared command; and the rule's recent one-tick error.
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <future>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "ogma/body/PendulumCart2Brain.hpp"
+
+using namespace ogma::body;
+
+namespace {
+
+struct Cfg {
+    std::string driver = "brain", label; int seeds = 20, jobs = 0; double seconds = 600, babble = 60, disturbance = 0.3, start_deg = 2, cap = 60;
+    double tap = 0, tap_every = 0, oracle = 0; bool teacher = false, still = false; PendulumCart2BrainOptions o; bool header = false;
+};
+struct Out { std::vector<double> all, late; int capped = 0; double up = 0, effort = 0, err = 0, rate_scale = 0, verr = 0, vmean = 0; uint64_t hash = 0;
+             std::vector<std::pair<double, double>> ends; int nodes = 0, baked = 0, ruled = 0; double used = 0, top = 0, follows = 0, resid = 0; };
+
+Out run(Cfg const& c, int seed) {
+    PendulumCart2Params p; p.disturbance = c.disturbance;
+    PendulumCart2Session s; s.set_value_oracle(c.oracle); s.set_recall_teacher(c.teacher); s.set_still_after_babble(c.still);
+    s.configure(p, driver2_from_name(c.driver), static_cast<uint64_t>(seed), c.o, static_cast<int>(c.babble / p.tick_dt), c.start_deg, c.cap);
+    const int T = static_cast<int>(c.seconds / p.tick_dt), tap_ticks = c.tap_every > 0 ? static_cast<int>(c.tap_every / p.tick_dt) : 0;
+    PendulumCartRng coin(4000 + seed);
+    for (int t = 0; t < T; ++t) {
+        if (tap_ticks > 0 && s.acting() && s.age_seconds() > 0 && static_cast<int>(std::lround(s.age_seconds() / p.tick_dt)) % tap_ticks == 0) {
+            const double sg = coin.uniform() < 0.5 ? -1.0 : 1.0; s.tap(sg * c.tap, sg * c.tap);
+        }
+        s.tick();
+    }
+    Out o; const double late_from = c.seconds - (c.seconds - (c.driver == "brain" ? c.babble : 0)) / 3.0;
+    for (auto const& h : s.holds()) { o.all.push_back(h.seconds); o.ends.push_back({h.ended_at, h.seconds}); if (h.ended_at >= late_from) o.late.push_back(h.seconds); o.capped += h.capped; }
+    o.up = s.up_share(); o.effort = s.effort(); o.err = s.brain().error_rms() * 180.0 / M_PI; o.rate_scale = s.brain().rate_scale(); o.hash = s.trace_hash(); o.verr = s.brain().value_error_rms(); o.vmean = s.brain().value_mean();
+    if (auto* r = s.brain().recall()) { o.nodes = r->nodes(); o.baked = r->baked(); o.ruled = r->with_rule(); o.used = r->used_share(); o.top = r->visit_top_share(); o.follows = r->follows_mean(); o.resid = r->resid_mean(); }
+    return o;
+}
+
+double quantile(std::vector<double> v, double q) {
+    if (v.empty()) return 0.0;
+    std::sort(v.begin(), v.end());
+    const double i = q * (v.size() - 1); const size_t a = static_cast<size_t>(i);
+    return a + 1 < v.size() ? v[a] + (i - a) * (v[a + 1] - v[a]) : v[a];
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    Cfg c; bool per_seed = false; int curve = 0;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto val = [&]() { return i + 1 < argc ? std::atof(argv[++i]) : 0.0; };
+        if (a == "--header") c.header = true;
+        else if (a == "--per_seed") per_seed = true;
+        else if (a == "--no_coupling") c.o.coupling = false;
+        else if (a == "--freeze") c.o.freeze = true;
+        else if (a == "--sent_accel") c.o.sent_accel = true;
+        else if (a == "--value") c.o.value = true;
+        else if (a == "--value_oracle") c.oracle = val();
+        else if (a == "--value_from") c.o.value_from = static_cast<int>(val());
+        else if (a == "--recall") c.o.recall = true;
+        else if (a == "--recall_teacher") c.teacher = true;
+        else if (a == "--still") c.still = true;
+        else if (a == "--recall_adjust") c.o.recall_adjust = val();
+        else if (a == "--recall_use") c.o.recall_use = static_cast<int>(val());
+        else if (a == "--recall_mie") c.o.recall_mie = val();
+        else if (a == "--recall_gamma") c.o.recall_gamma = val();
+        else if (a == "--recall_keep") c.o.recall_keep = val();
+        else if (a == "--curve") curve = static_cast<int>(val());
+        else if (a == "--value_gamma") c.o.value_gamma = val();
+        else if (a == "--value_weight") c.o.value_weight = val();
+        else if (a == "--value_keep") c.o.value_keep = val();
+        else if (a == "--value_doubt") c.o.value_doubt = val();
+        else if (a == "--driver" && i + 1 < argc) c.driver = argv[++i];
+        else if (a == "--label" && i + 1 < argc) c.label = argv[++i];
+        else if (a == "--seeds") c.seeds = static_cast<int>(val());
+        else if (a == "--jobs") c.jobs = static_cast<int>(val());
+        else if (a == "--seconds") c.seconds = val();
+        else if (a == "--babble") c.babble = val();
+        else if (a == "--horizon") c.o.horizon = static_cast<int>(val());
+        else if (a == "--block") c.o.block = static_cast<int>(val());
+        else if (a == "--candidates") c.o.candidates = static_cast<int>(val());
+        else if (a == "--rate_mult") c.o.rate_mult = val();
+        else if (a == "--refine") c.o.refine = static_cast<int>(val());
+        else if (a == "--rate_given") c.o.rate_given = val();
+        else if (a == "--disturbance") c.disturbance = val();
+        else if (a == "--start_deg") c.start_deg = val();
+        else if (a == "--cap") c.cap = val();
+        else if (a == "--tap") c.tap = val();
+        else if (a == "--tap_every") c.tap_every = val();
+        else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
+    }
+    if (c.label.empty()) c.label = c.driver;
+    const int jobs = c.jobs > 0 ? c.jobs : std::max(1u, std::thread::hardware_concurrency());
+    std::vector<Out> outs(c.seeds);
+    for (int s0 = 0; s0 < c.seeds; s0 += jobs) {
+        std::vector<std::future<Out>> fs;
+        for (int s = s0; s < std::min(c.seeds, s0 + jobs); ++s) fs.push_back(std::async(std::launch::async, run, std::cref(c), s));
+        for (size_t k = 0; k < fs.size(); ++k) outs[s0 + k] = fs[k].get();
+    }
+    std::vector<double> all, late, seed_late; int capped = 0, n1 = 0, n5 = 0; double up = 0, effort = 0, err = 0, rs = 0;
+    for (auto const& o : outs) {
+        all.insert(all.end(), o.all.begin(), o.all.end()); late.insert(late.end(), o.late.begin(), o.late.end());
+        seed_late.push_back(quantile(o.late, 0.5));
+        capped += o.capped; up += o.up / c.seeds; effort += o.effort / c.seeds; err += o.err / c.seeds; rs += o.rate_scale / c.seeds;
+    }
+    if (per_seed) for (int s = 0; s < c.seeds; ++s) {
+        auto const& o = outs[s];
+        std::fprintf(stderr, "seed %2d  stretches %4zu  median %6.2f  late median %6.2f  longest %6.2f  capped %d  up %.3f  effort %6.1f  value: mean of what followed %7.2f, its error %7.2f\n",
+                     s, o.all.size(), quantile(o.all, 0.5), quantile(o.late, 0.5), quantile(o.all, 1.0), o.capped, o.up, o.effort, o.vmean, o.verr);
+    }
+    if (c.o.recall) for (int s = 0; s < c.seeds; ++s) {
+        auto const& o = outs[s];
+        std::fprintf(stderr, "seed %2d  situations %3d  baked %3d  with a rule %3d  busiest tenth holds %.2f of visits  memory used on %.2f of recent ticks  what follows a tick, recent mean %.2f  rule leaves %.3f of the command range\n",
+                     s, o.nodes, o.baked, o.ruled, o.top, o.used, o.follows, o.resid);
+    }
+    if (curve > 0) {
+        const double t0 = c.driver == "brain" ? c.babble : 0.0, w = (c.seconds - t0) / curve;
+        std::fprintf(stderr, "CURVE %s: stretches by when they ended (%d seeds)\n  from_s  to_s  stretches  median_s  mean_s  seed_mean_worst  seed_mean_best  share_of_time_in_5s_plus\n", c.label.c_str(), c.seeds);
+        for (int b = 0; b < curve; ++b) {
+            std::vector<double> v, sm; double tall = 0, t5 = 0;
+            for (auto const& o : outs) {
+                double su = 0; int n = 0;
+                for (auto const& e : o.ends) if (e.first > t0 + b * w && e.first <= t0 + (b + 1) * w + 1e-9) { v.push_back(e.second); su += e.second; ++n; tall += e.second; if (e.second >= 5.0) t5 += e.second; }
+                sm.push_back(n ? su / n : 0.0);
+            }
+            double mean = 0; for (double x : v) mean += x; mean = v.empty() ? 0.0 : mean / v.size();
+            std::fprintf(stderr, "  %6.0f  %5.0f  %6zu  %7.2f  %7.2f  %7.2f  %7.2f  %.3f\n", t0 + b * w, t0 + (b + 1) * w, v.size(), quantile(v, 0.5), mean, quantile(sm, 0.0), quantile(sm, 1.0), tall > 0 ? t5 / tall : 0.0);
+        }
+    }
+    for (double h : all) { n1 += h >= 1.0; n5 += h >= 5.0; }
+    double mean = 0; for (double h : all) mean += h / std::max<size_t>(1, all.size());
+    if (c.header) std::printf("label\tdriver\tseeds\tseconds\tbabble\thorizon\tblock\tcandidates\trefine\trate_mult\trate_given\tcoupling\tfreeze\tsent_accel\tvalue\tvalue_gamma\tvalue_weight\tvalue_keep\tvalue_doubt\tvalue_oracle\tvalue_from\tdisturbance\tstart_deg\tcap\ttap\ttap_every\t"
+                              "stretches\tmedian_s\tmean_s\tp90_s\tlongest_s\tover_1s\tover_5s\tcapped\tlate_median_s\tlate_median_worst_seed\tlate_median_best_seed\tup_share\teffort\trule_err_deg\trate_scale\thash_seed0\n");
+    std::printf("%s\t%s\t%d\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%d\t%d\t%d\t%d\t%g\t%g\t%g\t%g\t%g\t%d\t%g\t%g\t%g\t%g\t%g\t%zu\t%.2f\t%.2f\t%.2f\t%.2f\t%d\t%d\t%d\t%.2f\t%.2f\t%.2f\t%.3f\t%.2f\t%.3f\t%.1f\t%016llx\n",
+                c.label.c_str(), c.driver.c_str(), c.seeds, c.seconds, c.babble, c.o.horizon, c.o.block, c.o.candidates, c.o.refine, c.o.rate_mult, c.o.rate_given,
+                c.o.coupling ? 1 : 0, c.o.freeze ? 1 : 0, c.o.sent_accel ? 1 : 0, c.o.value ? 1 : 0, c.o.value_gamma, c.o.value_weight, c.o.value_keep, c.o.value_doubt, c.oracle, c.o.value_from, c.disturbance, c.start_deg, c.cap, c.tap, c.tap_every,
+                all.size(), quantile(all, 0.5), mean, quantile(all, 0.9), quantile(all, 1.0), n1, n5, capped,
+                quantile(late, 0.5), quantile(seed_late, 0.0), quantile(seed_late, 1.0), up, effort, err, rs,
+                static_cast<unsigned long long>(outs.empty() ? 0 : outs[0].hash));
+    return 0;
+}
