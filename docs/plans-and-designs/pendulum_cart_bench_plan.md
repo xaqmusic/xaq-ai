@@ -328,6 +328,7 @@ here.
 | M1 | **the meta loop, truth reading: a lever exists on the rate scale** (signal, n = 20; §11.20). Fixed rate scales of 20 to 40 hold what the brain's own scale holds for 20 to 45 % less effort on 0.20 to 0.40 m, and hold more for less on 0.50 m. One fixed value near 30 takes most of it, so a vocabulary of situations has little to earn on this handle. The design of the loop is in §11.20; nothing of it is built | 2026-12-17 |
 | M0 | **the meta loop's sensor and its first handle: built, instruments** (§11.21). `PendulumCartEpisode` cuts the life into episodes at one setting and reports effort, share of time up and time down after each knock; against the bench's truth the effort is exact, 98.5 to 100 % of taps on a held pole are found, and the time down agrees to 0.003 s. The rate scale has a live multiplier (default 1, traces unchanged; `[` and `]` in the scene). Graph `pendulum_cart_m0.json`, loaded by `brain_p8` | 2026-12-17 |
 | D0 | **the two-link rig: built, gates pass, truth reading done** (§12). A regulator given the true model holds both links at 50 Hz on what the brain may read; with no command they fall in 0.55 s; the single rig's regulator on the lower link alone adds 0.1 s. Knocks above 0.2 rad/s and a start beyond about 5° are outside what the true model can hold on this rail and drive | 2026-12-19 |
+| D1 | **two links, a truth reading of prediction: one linear rule predicts both links near upright** (signal, n = 20; §12.2). Learned from one minute of falls from a placed start, it is within about twice the disturbance's own floor at 5 and 12 ticks, and it carries over to a held rig. It needs the angle between the links among its inputs. No linear rule here predicts the links going round, and data gathered under a hold does not teach a usable rule | 2026-12-19 |
 | P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -2092,3 +2093,72 @@ is a separate and harder problem and is not proposed; the Godot scene.
    single rig's one rule over the whole circle will not carry over as it is, because the two links' motion is coupled.
 2. The score is the time until the fall from a placed start, by events, with the 0.55 s of no command beside it.
 3. The placed start is a scaffold and is named as one; removing it means swinging two links up.
+
+### 12.2 Stage D1: what the two encoders and the command pin down about the next reading (2026-12-19; n = 20 seeds; no brain)
+
+`pendulum_cart2_d1`. §11.5's question asked of two links. No brain and no EPM: linear rules learned by recursive least
+squares on what the brain may read (the two encoders' angles, their last changes, the acceleration the drive produced
+over the coming tick and over the last one), each rolled forward on its own output. Ten seeds teach, the other ten
+grade; 600 s a seed; errors are RMS degrees against the true angles, link 1 / link 2. Table:
+`docs/plans-and-designs/data/pendulum_cart2_d1_prediction.tsv`, made by `cpp_core/bench/pendulum_cart2_d1_prediction.sh`.
+
+**Where the data comes from.** *Falls*: placed within 2° of upright, random commands until a link passes 60°, then
+placed again (a fall lasts about 16 ticks; this is what a brain with a placed start has before it can hold anything).
+*Hold*: the reference regulator plus a dither of ±3 m/s², an instrument, since no brain has this data until it holds.
+*Tumble*: from the hang under random commands, both links going round.
+
+**Taught on falls, disturbance 0.3:**
+
+| Reader | Inputs | Graded on falls: 1 tick | 5 ticks | 12 ticks | Graded on the hold: 5 ticks | 12 ticks |
+|---|---|---|---|---|---|---|
+| persistence | | 4.49 / 1.62 | 21.1 / 7.6 | 36 / 20 | | |
+| constant rate | | 0.60 / 0.30 | 8.7 / 3.2 | 30 / 16 | | |
+| separate: the single rig's rule on each link, blind to the other | 10 each | 0.15 / 0.24 | 1.39 / 2.37 | 8.1 / 15.4 | | |
+| coupled: both links' `(sin, cos)`, changes, commands and products | 17 | 0.13 / 0.19 | 1.15 / 2.13 | 9.3 / 19.0 | | |
+| **coupled + the angle between the links** | 23 | 0.12 / 0.14 | 0.74 / 0.74 | 2.5 / 2.8 | 0.57 / 0.77 | 2.3 / 3.4 |
+| **the same + its own last error** | 25 | **0.11 / 0.13** | **0.68 / 0.68** | **2.4 / 2.6** | **0.52 / 0.58** | **2.5 / 2.7** |
+| true model from the readings and differenced rates | | 0.32 / 0.20 | 1.65 / 0.83 | 4.0 / 2.4 | 0.96 / 0.64 | 3.8 / 2.8 |
+| true model from the true state (what the disturbance alone leaves) | | 0.027 | 0.31 / 0.32 | 1.4 / 1.4 | 0.33 / 0.33 | 1.7 / 1.8 |
+
+The last row is a lower bound and not a filter: it is told the true state, which no reader of encoders has. A
+true-model filter on the encoders was not built for this rig, so the achievable floor lies between the last two rows.
+
+**What it says.**
+
+- **One linear rule predicts both links near upright.** With the angle between the links among its inputs (its sine and
+  cosine, the changes times its cosine, the squared changes times its sine), the rule is at 0.68° at 5 ticks and 2.5° at
+  12, against 0.31° and 1.4° for what the disturbance alone leaves. It beats the true model started from differenced
+  readings at 5 ticks on both links. On the quiet rig it reads 0.57 / 0.53° at 5 ticks.
+- **The coupling is the whole difference.** Without the angle between the links, the upper link is 2.1° off at 5 ticks
+  and 19° at 12, no better than each link predicting alone. The fast way of falling is the two links folding, and a
+  rule that cannot see the fold cannot follow it.
+- **Falls teach what a hold needs.** The rule taught on falls and graded under the regulator's hold (mean lean 2.3°)
+  reads 0.52 / 0.58° at 5 ticks. The placed start therefore gives a brain the data it needs before it has held anything.
+- **One minute is enough.** Taught on 3 000 ticks of falls (about 190 falls) the rule reads 0.69 / 0.64° at 5 ticks,
+  the same as on 300 000. (That row is graded on 2 600 ticks, so it is the noisier of the two.)
+- **Data from a hold does not teach a usable rule.** Taught under the regulator, the rule's rolls blow up, graded on
+  falls and at times on the hold itself (10^5 degrees at 5 ticks). Under a regulator the command is a fixed function of
+  the state, so the rule cannot tell what the command did from what the lean did; the dither of ±3 m/s² was not enough
+  to separate them. A brain that holds well stops gathering the data that told it how. The single rig's brain met this
+  as slow re-learning (§11.12).
+- **No linear rule here predicts the links going round.** Taught and graded on the tumble, the best rule is 11 / 16° off
+  at 5 ticks, and the true model from differenced readings is 5 / 7°. Over the whole circle the two-link motion is not
+  one rule in these inputs. The single rig's one rule over the whole circle (§11.5) does not carry over. Rules taught on
+  the tumble are also worse near upright (5° on the upper link at 5 ticks, graded on falls).
+
+**Verdicts.** One rule with the coupling inputs, near upright: **WORKING** as a predictor (a signal: n = 20, a truth
+reading with no brain, random commands, RLS without forgetting). One rule over the whole circle: **refuted in this
+context** (these 25 inputs, a linear rule, 100 minutes of tumbling). **Re-use context:** per-node rules over the angle
+between the links, where a local linear rule is the only linear option (§11.6's result on the raw angle is the
+precedent), if swinging two links up is ever taken on. The coupling inputs are a named scaffold, as `(sin, cos)` was in
+§11.5: they are the coordinates in which the physics near upright is close to linear.
+
+**What this fixes for stage D2 (the brain on two links).**
+
+1. The predictor is one rule with the coupling inputs and its own last error, taught from the falls of a placed start.
+2. The 12-tick roll is good to 2.5°, and the fast mode's time constant is 4.7 ticks. That is a usable look-ahead for a
+   balance that is decided in about ten ticks.
+3. The rule must keep learning from what moves it. A brain that holds will need its own dither, or to learn only on
+   ticks where the command and the lean are not tied, and this needs a measurement before it is designed.
+4. Not answered here: whether the single rig's action selection (descent of the predicted error over the look-ahead)
+   finds the command when one motor has to stop two ways of falling. That is D2's question.
