@@ -73,6 +73,15 @@ struct PendulumCart2BrainOptions {
     // How the memory's proposal meets the look-ahead.  0 = as one more candidate (above).  1 = an instrument: whenever
     // the memory has a proposal it is sent, whatever the look-ahead makes of it.
     int    recall_use = 0;
+    // Credit by the stretch (§12.6, PendulumCart2Recall.hpp).  0 = credit by the tick, as above.  1 = a situation's
+    // rule starts as a plain fit to what the look-ahead did, the memory's proposal is then always sent there, and the
+    // rules are adjusted by pairs of whole attempts.
+    int    recall_credit = 0;
+    // 2 = attempts in imagination (§12.7): the rules start the same way, the memory then drives there, and on every
+    // tick the present situation's rule is adjusted by attempts rolled through the brain's own prediction rule, over
+    // `recall_imagine_ticks` ticks, `recall_imagine_n` of them.
+    double recall_stretch_gamma = 0.999, recall_step = 0.3;
+    int    recall_imagine_ticks = 50, recall_imagine_n = 100;
     double recall_adjust = 1.0;    // the adjustment a used proposal is sent with, in spreads of what the situation's rule leaves unexplained
 };
 
@@ -90,7 +99,7 @@ public:
         cart_.w[1] = 1.0;
         nb_ = std::max(1, (o_.horizon + o_.block - 1) / o_.block);
         best_.assign(nb_, 0.0);
-        if (o_.recall) { recall_ = std::make_shared<PendulumCart2Recall>(o_.recall_mie, o_.recall_gamma, o_.recall_keep, umax_, seed); recall_->set_adjust_scale(o_.recall_adjust); }
+        if (o_.recall) { recall_ = std::make_shared<PendulumCart2Recall>(o_.recall_mie, o_.recall_gamma, o_.recall_keep, umax_, seed); recall_->set_adjust_scale(o_.recall_adjust); if (o_.recall_credit == 1) recall_->set_stretch_credit(o_.recall_stretch_gamma, o_.recall_step); if (o_.recall_credit == 2) recall_->set_imagine(o_.recall_step); }
     }
 
     // A new reading.  `sent` is the command sent for the tick that just ended.
@@ -139,9 +148,10 @@ public:
     double value_mean() const { return vmean_; }                                    // recent mean of what in fact followed
     int64_t value_learned() const { return static_cast<int64_t>(vn_); }
     // A hand was on the rig: what the brain remembered of the last few ticks no longer describes it.
-    void handled() { have_ = 0; c1_ = c2_ = dx_ = acc_ = e1_ = e2_ = 0; std::fill(best_.begin(), best_.end(), 0.0); if (recall_) recall_->handled(); }
+    void handled() { pend_.clear(); have_ = 0; c1_ = c2_ = dx_ = acc_ = e1_ = e2_ = 0; std::fill(best_.begin(), best_.end(), 0.0); if (recall_) recall_->handled(); }
 
     double choose() {
+        if (recall_ && o_.recall_credit == 2) { double u; if (choose_imagined(u)) return u; }
         const int K = std::max(4, o_.candidates);
         double best_cost = 1e300, c_sum = 0; std::vector<double> best_seq = best_, seq(nb_);
         for (int k = 0; k < K; ++k) {
@@ -166,15 +176,15 @@ public:
         bool used = false; double zn[6];
         if (recall_ && have_ >= 3) {
             state(zn, q1_, q2_, c1_, c2_, x_, dx_);
-            recall_->observe(zn);
+            if (o_.recall_credit != 2) recall_->observe(zn);      // (attempts in imagination: already observed this tick)
             if (propose(seq)) {
                 const double c = roll(seq) + recall_->allowance();
-                if (c < best_cost || o_.recall_use == 1) { best_cost = c; best_seq = seq; used = true; }
+                if (c < best_cost || o_.recall_use == 1 || o_.recall_credit == 1) { best_cost = c; best_seq = seq; used = true; }
             }
         }
         best_ = best_seq; last_cost_ = best_cost; cand_mean_ = c_sum / K;
         if (used) best_[0] = clamp(best_[0] + recall_->adjust());
-        if (recall_ && have_ >= 3) recall_->record(zn, teacher_on_ ? teacher_u_ : best_[0], tick_error(q1_, q2_, c1_, c2_, x_), used);
+        if (recall_ && have_ >= 3) recall_->record(zn, teacher_on_ ? teacher_u_ : best_[0], tick_error(q1_, q2_, c1_, c2_, x_), tick_error(q1_, q2_, 0.0, 0.0, x_), used);
         roll(best_, &plan1_, &plan2_, &plan_tail_);
         if (o_.value && o_.value_from == 1 && !o_.freeze && have_ >= 3) {
             double f[VD]; value_features(f, q1_, q2_, c1_, c2_, x_, dx_);
@@ -217,6 +227,11 @@ public:
     std::vector<double> const& plan_theta1() const { return plan1_; }
     std::vector<double> const& plan_theta2() const { return plan2_; }
     PendulumCart2BrainOptions const& options() const { return o_; }
+    // Attempts in imagination, graded against what happened (§12.7): the summed error the brain imagined for the ticks
+    // ahead, and the summed error those ticks then held.  Recent means, over stretches that lasted that long.
+    double imagined_mean() const { return im_pred_; }
+    double imagined_real_mean() const { return im_real_; }
+    double imagined_miss_mean() const { return im_miss_; }      // mean size of the difference
 
 private:
     double clamp(double u) const { return std::max(-umax_, std::min(umax_, u)); }
@@ -242,6 +257,77 @@ private:
             c1 = predict(0, f); c2 = predict(1, f);
             q1 += c1; q2 += c2; x += ndx; dx = ndx; up = acc; e1 = e2 = 0.0;
         }
+        return true;
+    }
+    // Attempts in imagination (§12.7).  The memory drives from the present state through the brain's own rules for
+    // recall_imagine_ticks ticks, the present situation's rule adjusted by d (nullptr: as it is); the summed error.
+    double imagine(const double* d, std::vector<double>* seq = nullptr) const {
+        double q1 = q1_, q2 = q2_, c1 = c1_, c2 = c2_, x = x_, dx = dx_, up = acc_, e1 = e1_, e2 = e2_, u = 0.0, cost = 0.0;
+        const double sr = scale_rate() * dt_ * dt_;
+        for (int k = 0; k < o_.recall_imagine_ticks; ++k) {
+            if (k % o_.block == 0) {
+                double z[6]; state(z, q1, q2, c1, c2, x, dx);
+                u = recall_->imagine_propose(z, d, u);
+                if (seq && k / o_.block < nb_) (*seq)[k / o_.block] = u;
+            }
+            double g[4] = {1.0, dx, u, up}; const double ndx = cart_.n > 0 ? cart_.predict(g) : dx + u * dt_ * dt_;
+            const double acc = o_.sent_accel ? u : (ndx - dx) / (dt_ * dt_);
+            double f[MAXD]; features(f, q1, q2, c1, c2, acc, up, e1, e2);
+            c1 = std::max(-1.0, std::min(1.0, predict(0, f))); c2 = std::max(-1.0, std::min(1.0, predict(1, f)));   // a link cannot turn a radian in a tick
+            q1 += c1; q2 += c2; x += ndx; dx = ndx; up = acc; e1 = e2 = 0.0;
+            const double r = x / travel_;
+            cost += (1.0 - std::cos(q1)) + (1.0 - std::cos(q2)) + (c1 * c1 + c2 * c2) / sr + r * r * r * r / 0.2;
+        }
+        return cost;
+    }
+    // One tick of it.  false: the memory has no rule for the present situation, and the look-ahead drives.
+    bool choose_imagined(double& out) {
+        if (have_ < 3) return false;
+        double zn[6]; state(zn, q1_, q2_, c1_, c2_, x_, dx_);
+        recall_->observe(zn);
+        const double err_now = tick_error(q1_, q2_, c1_, c2_, x_);
+        // what was imagined a while ago against what then happened
+        im_cum_ += err_now;
+        for (auto& p : pend_) --p.left;
+        while (!pend_.empty() && pend_.front().left == 0) {
+            const double real = im_cum_ - pend_.front().cum, pred = pend_.front().pred; pend_.erase(pend_.begin());
+            const double a = 1.0 / std::min<double>(++im_n_, 5000.0);
+            im_pred_ += a * (pred - im_pred_); im_real_ += a * (real - im_real_); im_miss_ += a * (std::abs(pred - real) - im_miss_);
+        }
+        if (!recall_->imagine_begin(zn)) { pend_.clear(); return false; }
+        constexpr int F = PendulumCart2Recall::F;
+        const int P = std::max(1, o_.recall_imagine_n / 2);
+        im_d_.resize(static_cast<size_t>(P) * F); im_c_.resize(2 * static_cast<size_t>(P));
+        const double c0 = imagine(nullptr);
+        double mean = c0, lo = c0;
+        for (int p = 0; p < P; ++p) {
+            double* d = &im_d_[static_cast<size_t>(p) * F]; double m[F];
+            recall_->imagine_draw(d); for (int i = 0; i < F; ++i) m[i] = -d[i];
+            const double a = imagine(d), b = imagine(m);
+            im_c_[2 * p] = a; im_c_[2 * p + 1] = b; mean += a + b; lo = std::min(lo, std::min(a, b));
+        }
+        mean /= 2 * P + 1;
+        double var = (c0 - mean) * (c0 - mean); for (double c : im_c_) var += (c - mean) * (c - mean);
+        const double sd = std::sqrt(var / (2 * P + 1));
+        double fav[F] = {}, wsum = 0.0;
+        if (sd > 1e-12 * std::max(1.0, mean)) {
+            wsum = std::exp(-(c0 - lo) / sd);
+            for (int p = 0; p < P; ++p) {
+                const double wa = std::exp(-(im_c_[2 * p] - lo) / sd), wb = std::exp(-(im_c_[2 * p + 1] - lo) / sd);
+                const double* d = &im_d_[static_cast<size_t>(p) * F];
+                for (int i = 0; i < F; ++i) fav[i] += (wa - wb) * d[i];
+                wsum += wa + wb;
+            }
+            for (int i = 0; i < F; ++i) fav[i] /= wsum;
+        }
+        std::vector<double> seq(nb_, 0.0);
+        const double cf = imagine(fav, &seq);
+        recall_->imagine_move(fav, sd > 0 ? (c0 - cf) / sd : 0.0);
+        best_ = seq; last_cost_ = cf; cand_mean_ = mean;
+        recall_->record(zn, best_[0], err_now, tick_error(q1_, q2_, 0.0, 0.0, x_), true);
+        roll(best_, &plan1_, &plan2_, &plan_tail_);
+        pend_.push_back({o_.recall_imagine_ticks, im_cum_, cf});
+        out = best_[0];
         return true;
     }
     double scale_rate() const {
@@ -358,6 +444,8 @@ private:
     double vw_[VD] = {}, vP_[VD][VD], vn_ = 0, verr_ms_ = 0, vmean_ = 0, plan_tail_ = 0;
     std::vector<Step> trail_;
     double oracle_[6][6] = {}; bool oracle_on_ = false;
+    struct Pend { int left; double cum, pred; };
+    std::vector<Pend> pend_; std::vector<double> im_d_, im_c_; double im_cum_ = 0, im_pred_ = 0, im_real_ = 0, im_miss_ = 0; int64_t im_n_ = 0;
     std::shared_ptr<PendulumCart2Recall> recall_; bool teacher_on_ = false; double teacher_u_ = 0;
 };
 

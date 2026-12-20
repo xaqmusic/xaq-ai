@@ -34,7 +34,8 @@ struct Cfg {
     double tap = 0, tap_every = 0, oracle = 0; bool teacher = false, still = false; PendulumCart2BrainOptions o; bool header = false;
 };
 struct Out { std::vector<double> all, late; int capped = 0; double up = 0, effort = 0, err = 0, rate_scale = 0, verr = 0, vmean = 0; uint64_t hash = 0;
-             std::vector<std::pair<double, double>> ends; int nodes = 0, baked = 0, ruled = 0; double used = 0, top = 0, follows = 0, resid = 0; };
+             std::vector<std::pair<double, double>> ends; int nodes = 0, baked = 0, ruled = 0; double used = 0, top = 0, follows = 0, resid = 0, pspread = 0, moved = 0; long pairs = 0;
+             long imagined = 0; double im_move = 0, im_rule = 0, im_gain = 0, im_pred = 0, im_real = 0, im_miss = 0; };
 
 Out run(Cfg const& c, int seed) {
     PendulumCart2Params p; p.disturbance = c.disturbance;
@@ -51,7 +52,9 @@ Out run(Cfg const& c, int seed) {
     Out o; const double late_from = c.seconds - (c.seconds - (c.driver == "brain" ? c.babble : 0)) / 3.0;
     for (auto const& h : s.holds()) { o.all.push_back(h.seconds); o.ends.push_back({h.ended_at, h.seconds}); if (h.ended_at >= late_from) o.late.push_back(h.seconds); o.capped += h.capped; }
     o.up = s.up_share(); o.effort = s.effort(); o.err = s.brain().error_rms() * 180.0 / M_PI; o.rate_scale = s.brain().rate_scale(); o.hash = s.trace_hash(); o.verr = s.brain().value_error_rms(); o.vmean = s.brain().value_mean();
-    if (auto* r = s.brain().recall()) { o.nodes = r->nodes(); o.baked = r->baked(); o.ruled = r->with_rule(); o.used = r->used_share(); o.top = r->visit_top_share(); o.follows = r->follows_mean(); o.resid = r->resid_mean(); }
+    if (auto* r = s.brain().recall()) { o.nodes = r->nodes(); o.baked = r->baked(); o.ruled = r->with_rule(); o.used = r->used_share(); o.top = r->visit_top_share(); o.follows = r->follows_mean(); o.resid = r->resid_mean(); o.pairs = r->pairs(); o.pspread = r->pair_spread(); o.moved = r->moved_share();
+        o.imagined = r->imagined(); o.im_move = r->imagine_move_size(); o.im_rule = r->imagine_rule_size(); o.im_gain = r->imagine_gain();
+        o.im_pred = s.brain().imagined_mean(); o.im_real = s.brain().imagined_real_mean(); o.im_miss = s.brain().imagined_miss_mean(); }
     return o;
 }
 
@@ -80,6 +83,11 @@ int main(int argc, char** argv) {
         else if (a == "--recall") c.o.recall = true;
         else if (a == "--recall_teacher") c.teacher = true;
         else if (a == "--still") c.still = true;
+        else if (a == "--recall_credit") c.o.recall_credit = static_cast<int>(val());
+        else if (a == "--recall_step") c.o.recall_step = val();
+        else if (a == "--imagine_ticks") c.o.recall_imagine_ticks = static_cast<int>(val());
+        else if (a == "--imagine_n") c.o.recall_imagine_n = static_cast<int>(val());
+        else if (a == "--recall_stretch_gamma") c.o.recall_stretch_gamma = val();
         else if (a == "--recall_adjust") c.o.recall_adjust = val();
         else if (a == "--recall_use") c.o.recall_use = static_cast<int>(val());
         else if (a == "--recall_mie") c.o.recall_mie = val();
@@ -130,8 +138,10 @@ int main(int argc, char** argv) {
     }
     if (c.o.recall) for (int s = 0; s < c.seeds; ++s) {
         auto const& o = outs[s];
-        std::fprintf(stderr, "seed %2d  situations %3d  baked %3d  with a rule %3d  busiest tenth holds %.2f of visits  memory used on %.2f of recent ticks  what follows a tick, recent mean %.2f  rule leaves %.3f of the command range\n",
-                     s, o.nodes, o.baked, o.ruled, o.top, o.used, o.follows, o.resid);
+        std::fprintf(stderr, "seed %2d  situations %3d  baked %3d  with a rule %3d  busiest tenth holds %.2f of visits  memory used on %.2f of recent ticks  what follows a tick, recent mean %.2f  rule leaves %.3f of the command range  pairs %ld (spread %.2f, %.2f moved a rule)\n",
+                     s, o.nodes, o.baked, o.ruled, o.top, o.used, o.follows, o.resid, o.pairs, o.pspread, o.moved);
+        if (c.o.recall_credit == 2) std::fprintf(stderr, "seed %2d  imagined on %ld ticks  favoured adjustment %.4f of the command range (the rule's own command %.3f)  imagined error saved %.3f spreads  imagined sum ahead %.2f, what those ticks held %.2f, mean difference %.2f\n",
+                     s, o.imagined, o.im_move, o.im_rule, o.im_gain, o.im_pred, o.im_real, o.im_miss);
     }
     if (curve > 0) {
         const double t0 = c.driver == "brain" ? c.babble : 0.0, w = (c.seconds - t0) / curve;

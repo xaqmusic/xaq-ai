@@ -46,7 +46,8 @@ void PendulumCart2Node::set_brain_value(int kind) {
     o_.value_doubt = kind == 1 ? 10.0 : 0.0; o_.value_keep = kind == 1 ? 0.9999 : 0.9995;
 }
 void PendulumCart2Node::set_brain_recall(int kind) {
-    o_.recall = kind == 1 || kind == 2; o_.recall_use = kind == 2 ? 1 : 0; teacher_ = kind == 2;
+    o_.recall = kind >= 1 && kind <= 4; o_.recall_use = kind == 2 ? 1 : 0; teacher_ = kind == 2;
+    o_.recall_credit = kind == 3 ? 1 : kind == 4 ? 2 : 0; o_.recall_step = 0.3;      // 3: credit by the stretch (plan §12.6); 4: attempts in imagination (§12.7)
 }
 int PendulumCart2Node::recall_situations() const { auto* r = s_.brain().recall(); return r ? r->nodes() : 0; }
 int PendulumCart2Node::recall_baked() const { auto* r = s_.brain().recall(); return r ? r->baked() : 0; }

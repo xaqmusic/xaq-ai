@@ -332,6 +332,8 @@ here.
 | D2 | **two links, the brain: PARTIAL** (signal, n = 20; §12.3). On its own rule it keeps both links up a median 1.50 s where no command gives 0.52 s, on every seed, and never past 5 s. The limit is the selection and not the rule: the same search on the true model also gives 1.5 s. In the launcher and the scene, one entry per stage (D0, D1, D2) | 2026-12-19 |
 | D3 | **two links, the brain's longer view: the idea confirmed with an instrument, the learned form not yet working** (signal, n = 20; §12.4). Handed the value of where its plan ends, the brain's own rule and search hold both links to the 60 s cap on every seed. A second rule learning that value from what followed makes most lives worse and a few hold 30 to 60 s; taught on the brain's own plans it changes nothing. `IN_FLIGHT` | 2026-12-19 |
 | D4 | **two links, a memory of what was done: the form works, the brain's own teaching of it does not yet** (signal, n = 20; §12.5). A situation EPM with a rule for the command per situation, filled with the reference regulator's commands, lengthens stretches steadily on every seed (1.34 to 4.60 s over 30 minutes, still rising); with one situation it does nothing. Filled with the brain's own commands weighted by what followed, it is flat. `IN_FLIGHT` | 2026-12-20 |
+| D5 | **two links, the memory adjusted by whole attempts: no gain; the rules wander more than they learn** (signal, n = 20; §12.6). Right-sign and wrong-sign arms both shorten the stretches (0.92 s and 0.80 s at 30 minutes against 1.17 s with no moves); the gap between them is the signal, and it is small. `NULL` in this context | 2026-12-20 |
+| D6 | **two links, the memory adjusted by imagined attempts: stretches lengthen steadily on every seed** (n = 20; §12.7). The brain imagines the memory driving one second ahead through its own prediction rule, a hundred times per tick with small adjustments to the present situation's rule, and the rule moves toward what held less error. Median stretch 1.46 to 2.14 s over 30 minutes and 3.06 s over 90, rising in every bin; flat with the rules held still (1.42 s) and worse with the sign reversed (0.86 s). No stretch reaches the cap yet. `WORKING`, short of a finding (fixed start conditions, no perturbation test) | 2026-12-20 |
 | P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -2426,3 +2428,124 @@ that data wants per-situation rules.
 **In the launcher and the scene.** Two more entries (stage D4): the memory filled by the reference regulator (the one
 that improves; watch the chart of stretches rise) and the brain with its own memory. Keys minus and equals in the scene.
 Both run headless without a script error; the launcher loads.
+
+### 12.6 Stage D5: credit by the stretch (2026-12-20; n = 20 seeds × 30 minutes of life; `NULL` in this context)
+
+§12.5 pointed at the unit of credit. Here an attempt is graded whole (`PendulumCart2BrainOptions.recall_credit = 1`,
+off by default; with it off the stage D2 and D4 rows are unchanged: bench hash `5114e65e27f9e3e7`, scene hash
+`77b5d76c44fc6119`, the D4 lever's first bin 1 092 stretches at 1.36 s before and after). Curves:
+`docs/plans-and-designs/data/pendulum_cart2_d5_stretch.txt`, made by `cpp_core/bench/pendulum_cart2_d5_stretch.sh`.
+
+**What was built.** A situation's rule starts as a plain fit to what the look-ahead did there; once it has one, the
+memory's proposal is always sent in that situation, so an attempt is the memory's own. Attempts come in pairs: before a
+pair every rule gets one adjustment (a draw sized by what the rule leaves unexplained, over the spread of each input);
+the first attempt runs with it added, the second with it subtracted. An attempt's worth is its summed error from the
+placing on (each later tick counted 0.999 times the one before). After the pair, every rule used in both attempts
+moves toward the side followed by less error, by `recall_step` times the difference over the running spread of such
+differences.
+
+**Two faults in the grading, found and fixed before the rows below.** As first built an attempt's worth took "the
+error at the fall goes on" from that fall's own last tick. That term was a thousand times the tick's error and varied
+mostly with how fast and how far a link had swung at the last tick, so attempts were graded on how tidily they fell
+(spread of pair differences 500 to 900). First the rate part was dropped from it; then every fall was charged the
+brain's own running mean of the pose error at a fall. The spread of pair differences is then about 10, and it follows
+when the links fell. The same change to the tick credit of §12.5 (pose only) left its curve where it was (1.34 to
+1.38 s).
+
+**Result.**
+
+| `recall_step` | Median stretch, first 5 min | last 5 min | Seed means in the last 5 min, worst to best |
+|---|---|---|---|
+| 0 (the rules never move: the memory imitating the look-ahead) | 1.12 s | 1.17 s | 1.12 to 1.26 s |
+| 0.03 | 1.10 s | 1.18 s | 1.15 to 1.26 s |
+| 0.3 | 1.08 s | 0.92 s | 0.87 to 1.04 s |
+| −0.3 (the wrong sign: a control) | 1.02 s | 0.80 s | 0.75 to 0.92 s |
+
+- **A step large enough to see makes the brain worse, steadily, on every seed.**
+- **So does the wrong sign, by a little more.** Most of the decline is the rules walking at random: about 900 pairs,
+  each moving 200 or so weights on one noisy difference. The right sign ends 0.12 s above the wrong sign, so the pairs
+  do carry the direction; the signal is real and small.
+- **A step small enough not to wander shows nothing in 30 minutes.** From the two arms at ±0.3, the gain at 0.03 would
+  be a few thousandths of a second per half hour. That is not the loud effect this project asks of a capability (§3.3
+  of the working rules).
+
+**Verdict.** Adjusting the memory's rules by pairs of real attempts: **NULL** in this context (n = 20; every rule of
+every situation adjusted at once; one real pair per three seconds of life). §3.2: the move is live (99% of pairs moved
+a rule), the sign is right (the wrong-sign control is worse), the baseline (`step 0`) is healthy. **Re-use context:**
+far fewer weights adjusted per pair (one situation at a time, the busiest first), or far more attempts per second of
+life.
+
+**What this points to.** Real attempts are too few and too noisy to search with. The brain has something that makes
+attempts cheap: its own rule, which predicts the links well for a few tenths of a second near upright (§12.2). The
+next lever is the one the operator first described, the hypothesis generator rolling over the memory:
+
+1. *Attempts in imagination.* The look-ahead's candidates are no longer random command sequences but the memory's own
+   rules with adjustments, rolled through the prediction rule for as long as the rule can be trusted (its own error
+   says how long). Hundreds of adjusted attempts are graded per tick, with no noise between them, and the rules move
+   toward what the imagined attempts favoured. The real attempt then confirms or contradicts it by its own error.
+2. *One situation at a time* for the real pairs, as the re-use context says.
+
+**In the launcher and the scene.** One more entry (stage D5), run headless without a script error.
+
+### 12.7 Stage D6: attempts in imagination (2026-12-20; n = 20 seeds × 30 and 90 minutes of life; `WORKING`)
+
+§12.6 found real attempts too few and too noisy to search with. Here the attempts are rolled through the brain's own
+prediction rule (`PendulumCart2BrainOptions.recall_credit = 2`, off by default; with it off the bench hash
+`5114e65e27f9e3e7` and the scene hash `77b5d76c44fc6119` are unchanged). Curves and per-seed lines:
+`docs/plans-and-designs/data/pendulum_cart2_d6_imagine.txt`, made by `cpp_core/bench/pendulum_cart2_d6_imagine.sh`.
+
+**What was built.** A situation's rule starts as a plain fit to what the look-ahead did there, as at stage D5; once it
+has one, the memory drives in that situation and the look-ahead of random command sequences is not run. On each such
+tick the brain imagines the memory driving from the present state for `recall_imagine_ticks` ticks (50, one second):
+once as it is, then in 50 pairs, the present situation's rule with an adjustment added and with it subtracted, every
+other situation's rule as it is. An adjustment is a draw sized by what the rule leaves unexplained over the spread of
+each input. The adjustments are averaged, each weighted by how much less summed error its imagined attempt held than
+the others, over the spread of those sums. The command sent is the adjusted rule's, and the rule moves toward the
+average by `recall_step` (0.3). The error is the brain's own tick error, summed, with nothing added after the last
+imagined tick. Nothing reads the rig.
+
+**Result** (median stretch by when the stretch ended; seed means worst to best in the last bin).
+
+| Arm | first 5 min | last 5 min of 30 | Seed means, last 5 min | Share of time in stretches of 5 s or more, last 5 min |
+|---|---|---|---|---|
+| Imagining 1 s ahead, rules move | 1.46 s | 2.14 s | 1.93 to 3.02 s | 0.09 |
+| The same, rules never move (`recall_step 0`; the favoured adjustment is still sent) | 1.30 s | 1.42 s | 1.38 to 1.67 s | 0.00 |
+| The same, wrong sign (`recall_step −0.3`) | 0.82 s | 0.86 s | 0.72 to 1.02 s | 0.00 |
+| Imagining 0.3 s ahead (16 ticks, the look-ahead's length) | 1.42 s | 1.42 s | 1.48 to 1.61 s | 0.00 |
+
+The main arm over 90 minutes of life, in ten-minute bins: median 1.58, 1.96, 2.12, 2.34, 2.52, 2.68, 2.78, 2.84,
+3.06 s; worst seed's mean 1.57 rising to 2.90 s; share of time in stretches of 5 s or more 0.01 rising to 0.42; longest
+stretch 23.5 s; none reaches the 60 s cap. Mean squared command 34 (the stage D2 brain: 14; the stage D4 lever: 60).
+
+- **The stretches lengthen in every bin and on every seed,** and the curve has not flattened at 90 minutes.
+- **The gain is held in the memory.** With the rules held still the curve is flat at the look-ahead's level; the
+  rise is the rules' accumulated moves, not planning done afresh each tick.
+- **The direction is the imagined attempts'.** Reversing the sign of the move drops the brain below the look-ahead.
+- **The length imagined matters.** At the look-ahead's own 0.3 s nothing accumulates, which agrees with §12.4: what
+  is missing is what follows the look-ahead, and a rule for the command can be rolled further than a list of commands
+  can be searched. At 2 s (n = 8, 16 minutes) the rise is slower (1.30 to 1.42 s).
+- **The imagined second is a poor forecast and still a useful grade.** Over stretches that lasted the second, the
+  brain imagined a summed error with median 14 to 18 across seeds where those ticks then held 5 to 6: the imagined
+  attempt falls more often than the real one. The comparison between adjustments survives that; the absolute number
+  does not, and it is the first thing to look at if the curve stalls.
+
+At n = 8 over 16 minutes: `recall_step 1` gives 1.44 to 1.82 s, adjustments a third the size 1.42 to 1.68 s (the
+default: 1.46 to 1.94 s).
+
+**Verdict.** **WORKING** (n = 20 seeds, one arm repeated at 90 minutes; controls for sign, for the memory, and for the
+imagined length). §3.2: the lever is live (imagined on about nine acting ticks in ten; about 170 situations with a rule at
+90 minutes), the baseline is healthy (the look-ahead's 1.5 s), the wrong sign is worse. Short of a finding: the hand's
+placings and the disturbance are the only variation between lives, and no perturbation test has been run. It is also
+far from the instruments: the memory filled by the reference regulator reached 4.6 s in 30 minutes (§12.5), and the
+value handed over held 60 s (§12.4).
+
+**Open, in the order they would be taken.**
+1. *How far the curve goes.* A life of several hours; whether it reaches the cap or stalls.
+2. *Why the imagined second overestimates the error,* and whether a rule graded on its own forecast over the second
+   (its own error says how far to imagine) lifts the rate of improvement.
+3. *The watching phase:* letting the links fall all the way during the random motion, with prediction rules per
+   situation (the operator's suggestion at §12.5), so the imagined attempts are accurate further from upright.
+4. *A perturbation test:* a tap mid-stretch, and a change of the rig (a heavier upper link) mid-life.
+
+**In the launcher and the scene.** One more entry (stage D6, `d6_imagined_attempts`), run headless without a script
+error.

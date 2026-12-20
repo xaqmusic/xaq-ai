@@ -1,0 +1,117 @@
+label	driver	seeds	seconds	babble	horizon	block	candidates	refine	rate_mult	rate_given	coupling	freeze	sent_accel	value	value_gamma	value_weight	value_keep	value_doubt	value_oracle	value_from	disturbance	start_deg	cap	tap	tap_every	stretches	median_s	mean_s	p90_s	longest_s	over_1s	over_5s	capped	late_median_s	late_median_worst_seed	late_median_best_seed	up_share	effort	rule_err_deg	rate_scale	hash_seed0
+seed  0  situations 233  baked 193  with a rule 198  busiest tenth holds 0.25 of visits  memory used on 0.86 of recent ticks  what follows a tick, recent mean 27.62  rule leaves 0.426 of the command range  pairs 758 (spread 17.49, 0.98 moved a rule)
+seed  1  situations 212  baked 183  with a rule 185  busiest tenth holds 0.26 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 22.82  rule leaves 0.408 of the command range  pairs 727 (spread 12.30, 0.98 moved a rule)
+seed  2  situations 217  baked 193  with a rule 194  busiest tenth holds 0.24 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 28.06  rule leaves 0.390 of the command range  pairs 722 (spread 18.80, 0.98 moved a rule)
+seed  3  situations 214  baked 182  with a rule 185  busiest tenth holds 0.24 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 24.47  rule leaves 0.413 of the command range  pairs 722 (spread 15.94, 0.98 moved a rule)
+seed  4  situations 207  baked 189  with a rule 190  busiest tenth holds 0.22 of visits  memory used on 0.92 of recent ticks  what follows a tick, recent mean 24.91  rule leaves 0.386 of the command range  pairs 718 (spread 15.09, 0.99 moved a rule)
+seed  5  situations 224  baked 184  with a rule 189  busiest tenth holds 0.24 of visits  memory used on 0.85 of recent ticks  what follows a tick, recent mean 26.67  rule leaves 0.405 of the command range  pairs 745 (spread 15.65, 0.99 moved a rule)
+seed  6  situations 212  baked 178  with a rule 184  busiest tenth holds 0.24 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 28.18  rule leaves 0.435 of the command range  pairs 732 (spread 17.23, 0.98 moved a rule)
+seed  7  situations 211  baked 186  with a rule 189  busiest tenth holds 0.22 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 25.49  rule leaves 0.402 of the command range  pairs 764 (spread 14.65, 0.99 moved a rule)
+seed  8  situations 226  baked 187  with a rule 193  busiest tenth holds 0.25 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 25.54  rule leaves 0.386 of the command range  pairs 702 (spread 15.94, 0.98 moved a rule)
+seed  9  situations 210  baked 182  with a rule 183  busiest tenth holds 0.23 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 21.15  rule leaves 0.399 of the command range  pairs 732 (spread 12.74, 0.98 moved a rule)
+seed 10  situations 206  baked 187  with a rule 190  busiest tenth holds 0.24 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 24.97  rule leaves 0.425 of the command range  pairs 745 (spread 16.25, 0.98 moved a rule)
+seed 11  situations 219  baked 193  with a rule 196  busiest tenth holds 0.24 of visits  memory used on 0.91 of recent ticks  what follows a tick, recent mean 23.43  rule leaves 0.415 of the command range  pairs 754 (spread 15.23, 0.98 moved a rule)
+seed 12  situations 204  baked 180  with a rule 181  busiest tenth holds 0.24 of visits  memory used on 0.92 of recent ticks  what follows a tick, recent mean 25.87  rule leaves 0.408 of the command range  pairs 748 (spread 16.09, 0.98 moved a rule)
+seed 13  situations 208  baked 183  with a rule 186  busiest tenth holds 0.23 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 26.38  rule leaves 0.381 of the command range  pairs 701 (spread 15.78, 0.98 moved a rule)
+seed 14  situations 226  baked 187  with a rule 194  busiest tenth holds 0.24 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 23.22  rule leaves 0.380 of the command range  pairs 732 (spread 15.43, 0.98 moved a rule)
+seed 15  situations 214  baked 183  with a rule 187  busiest tenth holds 0.23 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 22.57  rule leaves 0.389 of the command range  pairs 732 (spread 14.32, 0.98 moved a rule)
+seed 16  situations 207  baked 187  with a rule 189  busiest tenth holds 0.22 of visits  memory used on 0.91 of recent ticks  what follows a tick, recent mean 25.06  rule leaves 0.397 of the command range  pairs 726 (spread 15.09, 0.98 moved a rule)
+seed 17  situations 220  baked 187  with a rule 192  busiest tenth holds 0.24 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 23.12  rule leaves 0.414 of the command range  pairs 757 (spread 15.41, 0.98 moved a rule)
+seed 18  situations 207  baked 186  with a rule 191  busiest tenth holds 0.23 of visits  memory used on 0.91 of recent ticks  what follows a tick, recent mean 23.14  rule leaves 0.402 of the command range  pairs 742 (spread 13.92, 0.98 moved a rule)
+seed 19  situations 204  baked 184  with a rule 187  busiest tenth holds 0.22 of visits  memory used on 0.91 of recent ticks  what follows a tick, recent mean 26.53  rule leaves 0.408 of the command range  pairs 731 (spread 17.62, 0.98 moved a rule)
+CURVE step_0: stretches by when they ended (20 seeds)
+  from_s  to_s  stretches  median_s  mean_s  seed_mean_worst  seed_mean_best  share_of_time_in_5s_plus
+      60    360    5195     1.12     1.15     1.01     1.28  0.000
+     360    660    4959     1.16     1.21     1.14     1.31  0.000
+     660    960    4950     1.16     1.21     1.14     1.27  0.000
+     960   1260    4941     1.16     1.21     1.14     1.29  0.000
+    1260   1560    4941     1.18     1.21     1.17     1.27  0.000
+    1560   1860    4942     1.17     1.21     1.12     1.26  0.000
+step_0	brain	20	1860	60	16	2	400	0	1	0	1	0	0	0	0.98	1	0.9995	0	0	0	0.3	2	60	0	0	29928	1.16	1.20	1.60	3.88	22734	0	0	1.18	1.12	1.22	0.707	54.35	0.117	74.3	650d062dae593b55
+seed  0  situations 213  baked 181  with a rule 184  busiest tenth holds 0.23 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 25.70  rule leaves 0.442 of the command range  pairs 737 (spread 14.31, 0.99 moved a rule)
+seed  1  situations 206  baked 175  with a rule 179  busiest tenth holds 0.24 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 21.96  rule leaves 0.391 of the command range  pairs 730 (spread 14.02, 0.98 moved a rule)
+seed  2  situations 193  baked 176  with a rule 181  busiest tenth holds 0.21 of visits  memory used on 0.91 of recent ticks  what follows a tick, recent mean 23.67  rule leaves 0.400 of the command range  pairs 742 (spread 16.62, 0.98 moved a rule)
+seed  3  situations 203  baked 180  with a rule 184  busiest tenth holds 0.23 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 25.07  rule leaves 0.414 of the command range  pairs 735 (spread 13.68, 0.98 moved a rule)
+seed  4  situations 207  baked 183  with a rule 189  busiest tenth holds 0.24 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 26.71  rule leaves 0.430 of the command range  pairs 750 (spread 15.52, 0.99 moved a rule)
+seed  5  situations 210  baked 186  with a rule 189  busiest tenth holds 0.24 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 23.79  rule leaves 0.418 of the command range  pairs 750 (spread 14.96, 0.99 moved a rule)
+seed  6  situations 213  baked 180  with a rule 185  busiest tenth holds 0.23 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 26.31  rule leaves 0.417 of the command range  pairs 745 (spread 16.87, 0.98 moved a rule)
+seed  7  situations 228  baked 202  with a rule 203  busiest tenth holds 0.25 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 23.02  rule leaves 0.403 of the command range  pairs 755 (spread 13.46, 0.99 moved a rule)
+seed  8  situations 220  baked 188  with a rule 189  busiest tenth holds 0.23 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 22.35  rule leaves 0.389 of the command range  pairs 726 (spread 14.14, 0.98 moved a rule)
+seed  9  situations 227  baked 196  with a rule 199  busiest tenth holds 0.24 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 22.15  rule leaves 0.382 of the command range  pairs 748 (spread 14.31, 0.98 moved a rule)
+seed 10  situations 217  baked 182  with a rule 183  busiest tenth holds 0.24 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 26.08  rule leaves 0.427 of the command range  pairs 765 (spread 15.27, 0.99 moved a rule)
+seed 11  situations 202  baked 179  with a rule 181  busiest tenth holds 0.23 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 23.05  rule leaves 0.417 of the command range  pairs 762 (spread 14.74, 0.99 moved a rule)
+seed 12  situations 215  baked 184  with a rule 190  busiest tenth holds 0.22 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 24.86  rule leaves 0.397 of the command range  pairs 764 (spread 14.06, 0.99 moved a rule)
+seed 13  situations 211  baked 179  with a rule 183  busiest tenth holds 0.23 of visits  memory used on 0.91 of recent ticks  what follows a tick, recent mean 27.86  rule leaves 0.387 of the command range  pairs 698 (spread 19.23, 0.98 moved a rule)
+seed 14  situations 224  baked 191  with a rule 192  busiest tenth holds 0.24 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 23.44  rule leaves 0.400 of the command range  pairs 733 (spread 13.60, 0.99 moved a rule)
+seed 15  situations 208  baked 179  with a rule 179  busiest tenth holds 0.24 of visits  memory used on 0.91 of recent ticks  what follows a tick, recent mean 23.03  rule leaves 0.398 of the command range  pairs 752 (spread 15.37, 0.99 moved a rule)
+seed 16  situations 203  baked 179  with a rule 180  busiest tenth holds 0.23 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 23.01  rule leaves 0.404 of the command range  pairs 724 (spread 14.96, 0.98 moved a rule)
+seed 17  situations 202  baked 178  with a rule 181  busiest tenth holds 0.22 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 25.14  rule leaves 0.408 of the command range  pairs 735 (spread 19.35, 0.98 moved a rule)
+seed 18  situations 210  baked 180  with a rule 185  busiest tenth holds 0.24 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 24.10  rule leaves 0.430 of the command range  pairs 737 (spread 14.52, 0.98 moved a rule)
+seed 19  situations 218  baked 183  with a rule 186  busiest tenth holds 0.24 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 24.89  rule leaves 0.407 of the command range  pairs 736 (spread 14.89, 0.99 moved a rule)
+CURVE step_0.03: stretches by when they ended (20 seeds)
+  from_s  to_s  stretches  median_s  mean_s  seed_mean_worst  seed_mean_best  share_of_time_in_5s_plus
+      60    360    5247     1.10     1.14     1.06     1.24  0.000
+     360    660    5025     1.16     1.19     1.13     1.27  0.000
+     660    960    4997     1.16     1.20     1.15     1.27  0.000
+     960   1260    4970     1.16     1.21     1.17     1.31  0.000
+    1260   1560    4975     1.16     1.21     1.15     1.29  0.000
+    1560   1860    4955     1.18     1.21     1.15     1.26  0.000
+step_0.03	brain	20	1860	60	16	2	400	0	1	0	1	0	0	0	0.98	1	0.9995	0	0	0	0.3	2	60	0	0	30169	1.16	1.19	1.58	3.88	22634	0	0	1.16	1.14	1.22	0.705	54.52	0.117	75.4	c314ebadf5686e3a
+seed  0  situations 270  baked 220  with a rule 228  busiest tenth holds 0.24 of visits  memory used on 0.86 of recent ticks  what follows a tick, recent mean 21.43  rule leaves 0.450 of the command range  pairs 860 (spread 10.90, 0.99 moved a rule)
+seed  1  situations 238  baked 202  with a rule 207  busiest tenth holds 0.25 of visits  memory used on 0.86 of recent ticks  what follows a tick, recent mean 22.44  rule leaves 0.458 of the command range  pairs 863 (spread 13.99, 0.99 moved a rule)
+seed  2  situations 240  baked 206  with a rule 215  busiest tenth holds 0.24 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 24.18  rule leaves 0.464 of the command range  pairs 889 (spread 9.45, 0.99 moved a rule)
+seed  3  situations 246  baked 213  with a rule 218  busiest tenth holds 0.24 of visits  memory used on 0.86 of recent ticks  what follows a tick, recent mean 20.88  rule leaves 0.463 of the command range  pairs 824 (spread 11.95, 0.99 moved a rule)
+seed  4  situations 260  baked 220  with a rule 227  busiest tenth holds 0.26 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 22.69  rule leaves 0.461 of the command range  pairs 914 (spread 8.79, 0.99 moved a rule)
+seed  5  situations 246  baked 215  with a rule 222  busiest tenth holds 0.25 of visits  memory used on 0.86 of recent ticks  what follows a tick, recent mean 24.37  rule leaves 0.454 of the command range  pairs 838 (spread 10.94, 0.99 moved a rule)
+seed  6  situations 248  baked 220  with a rule 228  busiest tenth holds 0.25 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 25.56  rule leaves 0.452 of the command range  pairs 883 (spread 11.91, 0.99 moved a rule)
+seed  7  situations 255  baked 214  with a rule 222  busiest tenth holds 0.24 of visits  memory used on 0.86 of recent ticks  what follows a tick, recent mean 23.26  rule leaves 0.452 of the command range  pairs 920 (spread 12.01, 0.99 moved a rule)
+seed  8  situations 250  baked 217  with a rule 221  busiest tenth holds 0.25 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 22.61  rule leaves 0.429 of the command range  pairs 851 (spread 11.94, 0.99 moved a rule)
+seed  9  situations 267  baked 219  with a rule 226  busiest tenth holds 0.24 of visits  memory used on 0.86 of recent ticks  what follows a tick, recent mean 22.92  rule leaves 0.459 of the command range  pairs 894 (spread 11.44, 0.99 moved a rule)
+seed 10  situations 247  baked 215  with a rule 221  busiest tenth holds 0.23 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 23.23  rule leaves 0.458 of the command range  pairs 843 (spread 10.17, 0.99 moved a rule)
+seed 11  situations 250  baked 210  with a rule 219  busiest tenth holds 0.23 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 23.88  rule leaves 0.439 of the command range  pairs 853 (spread 14.18, 0.99 moved a rule)
+seed 12  situations 268  baked 222  with a rule 229  busiest tenth holds 0.24 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 21.58  rule leaves 0.459 of the command range  pairs 867 (spread 9.44, 0.99 moved a rule)
+seed 13  situations 251  baked 212  with a rule 216  busiest tenth holds 0.23 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 25.19  rule leaves 0.424 of the command range  pairs 804 (spread 13.41, 0.99 moved a rule)
+seed 14  situations 267  baked 224  with a rule 232  busiest tenth holds 0.25 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 22.96  rule leaves 0.419 of the command range  pairs 854 (spread 12.13, 0.99 moved a rule)
+seed 15  situations 241  baked 197  with a rule 203  busiest tenth holds 0.25 of visits  memory used on 0.84 of recent ticks  what follows a tick, recent mean 22.24  rule leaves 0.445 of the command range  pairs 799 (spread 11.38, 0.99 moved a rule)
+seed 16  situations 244  baked 217  with a rule 222  busiest tenth holds 0.24 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 23.31  rule leaves 0.453 of the command range  pairs 852 (spread 11.60, 0.99 moved a rule)
+seed 17  situations 254  baked 218  with a rule 222  busiest tenth holds 0.23 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 22.77  rule leaves 0.460 of the command range  pairs 865 (spread 10.20, 0.99 moved a rule)
+seed 18  situations 249  baked 213  with a rule 219  busiest tenth holds 0.24 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 25.07  rule leaves 0.462 of the command range  pairs 886 (spread 11.57, 0.99 moved a rule)
+seed 19  situations 244  baked 213  with a rule 217  busiest tenth holds 0.25 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 25.92  rule leaves 0.483 of the command range  pairs 872 (spread 13.53, 0.99 moved a rule)
+CURVE step_0.3: stretches by when they ended (20 seeds)
+  from_s  to_s  stretches  median_s  mean_s  seed_mean_worst  seed_mean_best  share_of_time_in_5s_plus
+      60    360    5330     1.08     1.12     0.96     1.21  0.000
+     360    660    5416     1.08     1.11     0.98     1.19  0.000
+     660    960    5663     1.04     1.06     0.96     1.15  0.000
+     960   1260    5988     0.98     1.00     0.92     1.10  0.000
+    1260   1560    6282     0.94     0.96     0.90     1.08  0.000
+    1560   1860    6418     0.92     0.93     0.87     1.04  0.000
+step_0.3	brain	20	1860	60	16	2	400	0	1	0	1	0	0	0	0.98	1	0.9995	0	0	0	0.3	2	60	0	0	35097	1.00	1.03	1.38	3.88	18065	0	0	0.92	0.86	1.02	0.668	84.45	0.122	73.7	baafb97f0e4a442d
+seed  0  situations 263  baked 216  with a rule 223  busiest tenth holds 0.24 of visits  memory used on 0.86 of recent ticks  what follows a tick, recent mean 23.06  rule leaves 0.444 of the command range  pairs 979 (spread 8.44, 0.99 moved a rule)
+seed  1  situations 254  baked 212  with a rule 225  busiest tenth holds 0.24 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 29.39  rule leaves 0.424 of the command range  pairs 960 (spread 12.26, 0.99 moved a rule)
+seed  2  situations 253  baked 229  with a rule 231  busiest tenth holds 0.24 of visits  memory used on 0.90 of recent ticks  what follows a tick, recent mean 24.58  rule leaves 0.440 of the command range  pairs 932 (spread 10.85, 0.99 moved a rule)
+seed  3  situations 259  baked 217  with a rule 220  busiest tenth holds 0.25 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 22.95  rule leaves 0.439 of the command range  pairs 886 (spread 11.90, 0.99 moved a rule)
+seed  4  situations 267  baked 231  with a rule 234  busiest tenth holds 0.25 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 24.50  rule leaves 0.443 of the command range  pairs 966 (spread 10.16, 0.99 moved a rule)
+seed  5  situations 270  baked 231  with a rule 234  busiest tenth holds 0.25 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 26.28  rule leaves 0.433 of the command range  pairs 901 (spread 11.14, 0.99 moved a rule)
+seed  6  situations 258  baked 225  with a rule 228  busiest tenth holds 0.22 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 24.93  rule leaves 0.425 of the command range  pairs 925 (spread 9.79, 0.99 moved a rule)
+seed  7  situations 264  baked 228  with a rule 232  busiest tenth holds 0.24 of visits  memory used on 0.89 of recent ticks  what follows a tick, recent mean 25.03  rule leaves 0.428 of the command range  pairs 1031 (spread 9.84, 0.99 moved a rule)
+seed  8  situations 262  baked 209  with a rule 220  busiest tenth holds 0.27 of visits  memory used on 0.84 of recent ticks  what follows a tick, recent mean 25.41  rule leaves 0.434 of the command range  pairs 913 (spread 12.65, 0.99 moved a rule)
+seed  9  situations 251  baked 224  with a rule 224  busiest tenth holds 0.23 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 22.58  rule leaves 0.439 of the command range  pairs 992 (spread 9.97, 0.99 moved a rule)
+seed 10  situations 239  baked 213  with a rule 216  busiest tenth holds 0.24 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 27.38  rule leaves 0.455 of the command range  pairs 962 (spread 11.27, 0.99 moved a rule)
+seed 11  situations 249  baked 217  with a rule 222  busiest tenth holds 0.24 of visits  memory used on 0.86 of recent ticks  what follows a tick, recent mean 26.22  rule leaves 0.429 of the command range  pairs 973 (spread 10.59, 0.99 moved a rule)
+seed 12  situations 266  baked 227  with a rule 233  busiest tenth holds 0.25 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 24.57  rule leaves 0.439 of the command range  pairs 1020 (spread 8.46, 0.99 moved a rule)
+seed 13  situations 259  baked 214  with a rule 219  busiest tenth holds 0.25 of visits  memory used on 0.85 of recent ticks  what follows a tick, recent mean 25.05  rule leaves 0.420 of the command range  pairs 870 (spread 12.95, 0.99 moved a rule)
+seed 14  situations 262  baked 226  with a rule 233  busiest tenth holds 0.23 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 23.32  rule leaves 0.443 of the command range  pairs 964 (spread 8.43, 0.99 moved a rule)
+seed 15  situations 240  baked 206  with a rule 212  busiest tenth holds 0.26 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 25.55  rule leaves 0.434 of the command range  pairs 875 (spread 12.76, 0.99 moved a rule)
+seed 16  situations 251  baked 221  with a rule 229  busiest tenth holds 0.24 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 23.32  rule leaves 0.434 of the command range  pairs 1008 (spread 9.04, 0.99 moved a rule)
+seed 17  situations 245  baked 215  with a rule 222  busiest tenth holds 0.23 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 23.59  rule leaves 0.427 of the command range  pairs 941 (spread 11.73, 0.99 moved a rule)
+seed 18  situations 259  baked 222  with a rule 225  busiest tenth holds 0.25 of visits  memory used on 0.87 of recent ticks  what follows a tick, recent mean 24.96  rule leaves 0.457 of the command range  pairs 950 (spread 10.86, 0.99 moved a rule)
+seed 19  situations 255  baked 225  with a rule 230  busiest tenth holds 0.24 of visits  memory used on 0.88 of recent ticks  what follows a tick, recent mean 27.73  rule leaves 0.450 of the command range  pairs 913 (spread 10.77, 0.99 moved a rule)
+CURVE step_minus_0.3_wrong_sign: stretches by when they ended (20 seeds)
+  from_s  to_s  stretches  median_s  mean_s  seed_mean_worst  seed_mean_best  share_of_time_in_5s_plus
+      60    360    5721     1.02     1.05     0.91     1.22  0.000
+     360    660    5798     1.00     1.04     0.89     1.09  0.000
+     660    960    6309     0.94     0.95     0.85     1.06  0.000
+     960   1260    6656     0.88     0.90     0.82     1.07  0.000
+    1260   1560    6948     0.84     0.86     0.78     0.96  0.000
+    1560   1860    7314     0.80     0.82     0.75     0.92  0.000
+step_minus_0.3_wrong_sign	brain	20	1860	60	16	2	400	0	1	0	1	0	0	0	0.98	1	0.9995	0	0	0	0.3	2	60	0	0	38746	0.90	0.93	1.28	3.88	14491	0	0	0.82	0.74	0.92	0.640	86.81	0.123	72.7	194ff53c0a075b59

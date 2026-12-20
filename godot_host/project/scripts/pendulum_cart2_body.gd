@@ -19,6 +19,8 @@ extends Node3D
 ##   d3_value_plans        stage D3  the same second rule taught on the brain's own plans
 ##   d4_recall             stage D4  the brain with a memory of what it did in each situation and what followed
 ##   d4_recall_teacher     stage D4  that memory filled with the true model's regulator's commands (an instrument)
+##   d5_stretch_credit     stage D5  the memory adjusted by pairs of whole attempts (launcher only; no key)
+##   d6_imagined_attempts  stage D6  the memory adjusted by attempts rolled through the brain's own prediction rule (launcher only; no key)
 ##
 ## Keys   1-9, 0, minus and equals the modes above, in that order (the life starts again)   P place the links   T tap both links 0.2 rad/s
 ##        G run 1 / 2 / 4 / 8 times faster than the clock
@@ -35,12 +37,12 @@ extends Node3D
 ##        The launcher's "Pendulum cart" entry sets these same keys.  ESC opens the pause overlay (back to the launcher).
 
 const MODES: Array[String] = ["d0_rest", "d0_one_link", "d0_reference", "d0_reference_encoder", "d1_babble", "d2_brain", "d2_no_coupling",
-	"d3_value_handed", "d3_value_followed", "d3_value_plans", "d4_recall", "d4_recall_teacher"]
+	"d3_value_handed", "d3_value_followed", "d3_value_plans", "d4_recall", "d4_recall_teacher", "d5_stretch_credit", "d6_imagined_attempts"]
 const DRIVER: Dictionary = {"d0_rest": "rest", "d0_one_link": "one_link", "d0_reference": "reference",
 	"d0_reference_encoder": "reference_encoder", "d1_babble": "babble", "d2_brain": "brain", "d2_no_coupling": "brain",
-	"d3_value_handed": "brain", "d3_value_followed": "brain", "d3_value_plans": "brain", "d4_recall": "brain", "d4_recall_teacher": "brain"}
+	"d3_value_handed": "brain", "d3_value_followed": "brain", "d3_value_plans": "brain", "d4_recall": "brain", "d4_recall_teacher": "brain", "d5_stretch_credit": "brain", "d6_imagined_attempts": "brain"}
 # Stage D4: which memory of what was done the brain has (PendulumCart2Node.set_brain_recall).
-const RECALL_KIND: Dictionary = {"d4_recall": 1, "d4_recall_teacher": 2}
+const RECALL_KIND: Dictionary = {"d4_recall": 1, "d4_recall_teacher": 2, "d5_stretch_credit": 3, "d6_imagined_attempts": 4}
 # Stage D3: which longer view the brain has (PendulumCart2Node.set_brain_value) and the look-ahead measured with it.
 const VALUE_KIND: Dictionary = {"d3_value_followed": 1, "d3_value_plans": 2, "d3_value_handed": 3}
 const VALUE_HORIZON: Dictionary = {"d3_value_handed": 8}
@@ -57,6 +59,8 @@ const LABELS: Dictionary = {
 	"d3_value_plans": "stage D3: THE BRAIN with that second rule taught on its own plans",
 	"d4_recall": "stage D4: THE BRAIN with a memory of what it did in each situation, weighted by what followed",
 	"d4_recall_teacher": "stage D4, instrument: that memory filled with the commands of the true model's regulator, and always used",
+	"d5_stretch_credit": "stage D5: THE BRAIN's memory adjusted by pairs of whole attempts, keeping the side that was followed by less error",
+	"d6_imagined_attempts": "stage D6: THE BRAIN's memory adjusted on every tick by attempts imagined one second ahead through its own prediction rule",
 }
 # What the bench measured for each mode (plan §12.1 to §12.3; disturbance 0.3, placed within 2 degrees).
 const MEASURED: Dictionary = {
@@ -72,6 +76,8 @@ const MEASURED: Dictionary = {
 	"d3_value_plans": "bench: no better than stage D2 (median 1.34 s)",
 	"d4_recall": "bench: no improvement over 30 minutes (median about 1.4 s); the memory is used on four ticks in ten",
 	"d4_recall_teacher": "bench: improves steadily on every seed, from 1.4 s to about 4.6 s over 30 minutes and still rising",
+	"d5_stretch_credit": "bench: stretches shorten slowly (about 1.1 s to 0.9 s over 30 minutes); the rules wander more than they learn",
+	"d6_imagined_attempts": "bench: stretches lengthen steadily on every seed, from 1.5 s to 2.1 s over 30 minutes and 3.1 s over 90, still rising",
 }
 const SPEEDS: Array = [1, 2, 4, 8]
 const REST_S: float = 0.52       # the median stretch with no command (plan §12.3), drawn on the chart
