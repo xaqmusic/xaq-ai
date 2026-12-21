@@ -1,0 +1,43 @@
+seed  0  situations 243  baked 235  with a rule 235  busiest tenth holds 0.25 of visits  memory used on 0.97 of recent ticks  what follows a tick, recent mean 29.38  rule leaves 0.462 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  0  imagined on 690450 ticks  favoured adjustment 0.0493 of the command range (the rule's own command 1.491)  imagined error saved 0.075 spreads  imagined sum ahead 9.14, what those ticks held 5.18, mean difference 8.79
+seed  1  situations 236  baked 229  with a rule 229  busiest tenth holds 0.23 of visits  memory used on 0.99 of recent ticks  what follows a tick, recent mean 32.88  rule leaves 0.518 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  1  imagined on 690517 ticks  favoured adjustment 0.0418 of the command range (the rule's own command 1.183)  imagined error saved 0.095 spreads  imagined sum ahead 5.63, what those ticks held 6.84, mean difference 5.31
+seed  2  situations 219  baked 215  with a rule 215  busiest tenth holds 0.26 of visits  memory used on 0.97 of recent ticks  what follows a tick, recent mean 27.98  rule leaves 0.794 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  2  imagined on 693436 ticks  favoured adjustment 0.1144 of the command range (the rule's own command 1.953)  imagined error saved 0.095 spreads  imagined sum ahead 43.01, what those ticks held 6.35, mean difference 42.91
+seed  3  situations 221  baked 219  with a rule 219  busiest tenth holds 0.26 of visits  memory used on 0.99 of recent ticks  what follows a tick, recent mean 33.64  rule leaves 0.789 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  3  imagined on 693656 ticks  favoured adjustment 0.0408 of the command range (the rule's own command 1.263)  imagined error saved 0.084 spreads  imagined sum ahead 6.82, what those ticks held 6.30, mean difference 6.38
+seed  4  situations 238  baked 236  with a rule 236  busiest tenth holds 0.24 of visits  memory used on 0.99 of recent ticks  what follows a tick, recent mean 25.93  rule leaves 0.375 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  4  imagined on 692364 ticks  favoured adjustment 0.0343 of the command range (the rule's own command 1.103)  imagined error saved -2.829 spreads  imagined sum ahead 4.82, what those ticks held 6.71, mean difference 4.49
+seed  5  situations 220  baked 220  with a rule 220  busiest tenth holds 0.22 of visits  memory used on 0.99 of recent ticks  what follows a tick, recent mean 30.72  rule leaves 0.544 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  5  imagined on 696886 ticks  favoured adjustment 0.0531 of the command range (the rule's own command 1.441)  imagined error saved 0.089 spreads  imagined sum ahead 12.23, what those ticks held 3.86, mean difference 12.42
+seed  6  situations 227  baked 226  with a rule 227  busiest tenth holds 0.24 of visits  memory used on 1.00 of recent ticks  what follows a tick, recent mean 25.07  rule leaves 0.564 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  6  imagined on 698387 ticks  favoured adjustment 0.0762 of the command range (the rule's own command 1.657)  imagined error saved 0.104 spreads  imagined sum ahead 15.13, what those ticks held 5.08, mean difference 15.70
+seed  7  situations 236  baked 234  with a rule 234  busiest tenth holds 0.23 of visits  memory used on 0.98 of recent ticks  what follows a tick, recent mean 25.59  rule leaves 0.522 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  7  imagined on 691844 ticks  favoured adjustment 0.0510 of the command range (the rule's own command 1.267)  imagined error saved 0.088 spreads  imagined sum ahead 31.88, what those ticks held 8.14, mean difference 30.92
+seed  8  situations 231  baked 227  with a rule 227  busiest tenth holds 0.25 of visits  memory used on 0.98 of recent ticks  what follows a tick, recent mean 28.73  rule leaves 2.581 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  8  imagined on 694739 ticks  favoured adjustment 0.5555 of the command range (the rule's own command 15.089)  imagined error saved 0.091 spreads  imagined sum ahead 10.00, what those ticks held 6.19, mean difference 9.93
+seed  9  situations 231  baked 231  with a rule 231  busiest tenth holds 0.27 of visits  memory used on 1.00 of recent ticks  what follows a tick, recent mean 27.28  rule leaves 0.380 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed  9  imagined on 692505 ticks  favoured adjustment 0.0338 of the command range (the rule's own command 1.123)  imagined error saved 0.089 spreads  imagined sum ahead 5.24, what those ticks held 6.01, mean difference 4.63
+seed 10  situations 224  baked 219  with a rule 220  busiest tenth holds 0.24 of visits  memory used on 0.97 of recent ticks  what follows a tick, recent mean 27.50  rule leaves 16.443 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed 10  imagined on 694952 ticks  favoured adjustment 3.7348 of the command range (the rule's own command 50.307)  imagined error saved 0.068 spreads  imagined sum ahead 10.24, what those ticks held 6.19, mean difference 9.97
+seed 11  situations 235  baked 229  with a rule 230  busiest tenth holds 0.24 of visits  memory used on 0.97 of recent ticks  what follows a tick, recent mean 26.69  rule leaves 73.043 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed 11  imagined on 690227 ticks  favoured adjustment 18.0123 of the command range (the rule's own command 175.147)  imagined error saved 0.097 spreads  imagined sum ahead 61.14, what those ticks held 6.59, mean difference 60.59
+seed 12  situations 236  baked 234  with a rule 235  busiest tenth holds 0.24 of visits  memory used on 0.99 of recent ticks  what follows a tick, recent mean 30.33  rule leaves 254.131 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed 12  imagined on 691945 ticks  favoured adjustment 80.2750 of the command range (the rule's own command 803.851)  imagined error saved 0.097 spreads  imagined sum ahead 28.65, what those ticks held 5.66, mean difference 27.83
+seed 13  situations 228  baked 225  with a rule 225  busiest tenth holds 0.27 of visits  memory used on 0.98 of recent ticks  what follows a tick, recent mean 36.26  rule leaves 46.295 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed 13  imagined on 694354 ticks  favoured adjustment 14.2154 of the command range (the rule's own command 341.466)  imagined error saved 0.095 spreads  imagined sum ahead 8.30, what those ticks held 6.58, mean difference 7.08
+seed 14  situations 223  baked 221  with a rule 221  busiest tenth holds 0.22 of visits  memory used on 0.99 of recent ticks  what follows a tick, recent mean 28.40  rule leaves 0.439 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed 14  imagined on 693609 ticks  favoured adjustment 0.0393 of the command range (the rule's own command 1.125)  imagined error saved 0.086 spreads  imagined sum ahead 7.39, what those ticks held 5.35, mean difference 7.10
+seed 15  situations 226  baked 223  with a rule 224  busiest tenth holds 0.23 of visits  memory used on 0.99 of recent ticks  what follows a tick, recent mean 27.49  rule leaves 0.364 of the command range  pairs 0 (spread 0.00, 0.00 moved a rule)
+seed 15  imagined on 694800 ticks  favoured adjustment 0.0318 of the command range (the rule's own command 1.086)  imagined error saved 0.096 spreads  imagined sum ahead 6.25, what those ticks held 7.27, mean difference 5.69
+CURVE imagine_1s_4_hours: stretches by when they ended (16 seeds)
+  from_s  to_s  stretches  median_s  mean_s  seed_mean_worst  seed_mean_best  share_of_time_in_5s_plus
+      60   1860   13871     1.84     2.07     1.90     2.20  0.045
+    1860   3660    9730     2.52     2.96     2.43     3.60  0.226
+    3660   5460    8221     2.88     3.50     2.77     4.26  0.361
+    5460   7260    7218     3.24     3.99     3.17     4.85  0.460
+    7260   9060    6033     3.76     4.77     3.56     7.89  0.588
+    9060  10860    5424     4.06     5.30     4.11     7.90  0.654
+   10860  12660    5129     4.28     5.62     3.94     9.77  0.694
+   12660  14460    5002     4.34     5.76     4.27     9.54  0.702
+imagine_1s_4_hours	brain	16	14460	60	16	2	400	0	1	0	1	0	0	0	0.98	1	0.9995	0	0	0	0.3	2	60	0	0	60628	2.80	3.80	7.28	60.00	60331	12773	1	4.24	3.38	6.44	0.910	40.47	0.110	78.3	073506b1ec27ec0c

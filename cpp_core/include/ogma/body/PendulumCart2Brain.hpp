@@ -82,6 +82,17 @@ struct PendulumCart2BrainOptions {
     // `recall_imagine_ticks` ticks, `recall_imagine_n` of them.
     double recall_stretch_gamma = 0.999, recall_step = 0.3;
     int    recall_imagine_ticks = 50, recall_imagine_n = 100;
+    // Two corrections to the imagined attempts (§12.8), each off by default.
+    //   recall_imagine_block: how often the imagined memory renews its command, in ticks.  0 = every `block` ticks, as
+    //     the look-ahead's plans are built; 1 = every tick, which is how the memory in fact acts.
+    //   recall_imagine_edge: an imagined attempt ends where the brain's experience ends.  Once an imagined link leans
+    //     further than any lean the brain has ever read, the rule is not rolled further (it was never graded there) and
+    //     the error of that tick is taken to go on for the ticks that remain, as it is when a real stretch ends.
+    int    recall_imagine_block = 0;
+    bool   recall_imagine_edge = false;
+    // An instrument (§12.8), nothing feeds back: every `imagine_probe`-th acting tick, keep what was imagined for the
+    // ticks ahead and grade it, tick by tick, against what then happened.  0 = off.
+    int    imagine_probe = 0;
     double recall_adjust = 1.0;    // the adjustment a used proposal is sent with, in spreads of what the situation's rule leaves unexplained
 };
 
@@ -126,6 +137,7 @@ public:
             c1_ = c1; c2_ = c2; dx_ = dx;
         }
         q1_ = q1; q2_ = q2; x_ = x; if (have_ < 3) ++have_;
+        edge1_ = std::max(edge1_, std::abs(std::remainder(q1, 2.0 * M_PI))); edge2_ = std::max(edge2_, std::abs(std::remainder(q2, 2.0 * M_PI)));
         if (recall_ && !recall_->frozen() && have_ >= 2) { double z[6]; state(z, q1_, q2_, c1_, c2_, x_, dx_); recall_->spread_sample(z); }
         if (o_.value && o_.value_from == 0 && learn && have_ >= 2) {
             Step st; value_features(st.f, q1_, q2_, c1_, c2_, x_, dx_); st.cost = tick_error(q1_, q2_, c1_, c2_, x_);
@@ -148,9 +160,25 @@ public:
     double value_mean() const { return vmean_; }                                    // recent mean of what in fact followed
     int64_t value_learned() const { return static_cast<int64_t>(vn_); }
     // A hand was on the rig: what the brain remembered of the last few ticks no longer describes it.
-    void handled() { pend_.clear(); have_ = 0; c1_ = c2_ = dx_ = acc_ = e1_ = e2_ = 0; std::fill(best_.begin(), best_.end(), 0.0); if (recall_) recall_->handled(); }
+    void handled() { probe_flush(); pend_.clear(); have_ = 0; c1_ = c2_ = dx_ = acc_ = e1_ = e2_ = 0; std::fill(best_.begin(), best_.end(), 0.0); if (recall_) recall_->handled(); }
 
     double choose() {
+        if (o_.imagine_probe <= 0) return choose_inner();
+        probe_before();
+        const double u = choose_inner();
+        probe_after(u);
+        return u;
+    }
+    // The imagined ticks ahead against what happened (§12.8), by how far ahead (row k: k + 1 ticks ahead).
+    //   n: probes whose stretch was still going then.  ie, ie1: the imagined tick error (as built; with the memory's
+    //   command renewed every tick).  re: the tick error that happened.  pe: the brain's rule replayed over the commands
+    //   that were in fact sent.  dq*: mean size of the difference in each link's angle, imagined (i), imagined renewed
+    //   every tick (j) and replayed (p), against what happened.  du: mean size of imagined command less sent command.
+    //   ifell: imagined with a link past 45 degrees.  dn, die, difell: the same for probes whose stretch had ended.
+    struct ProbeRow { double n = 0, ie = 0, ie1 = 0, re = 0, pe = 0, dq1i = 0, dq2i = 0, dq1j = 0, dq2j = 0, dq1p = 0, dq2p = 0, du = 0, ifell = 0, pfell = 0, dn = 0, die = 0, difell = 0; };
+    std::vector<ProbeRow> const& probe_rows() const { return rows_; }
+
+    double choose_inner() {
         if (recall_ && o_.recall_credit == 2) { double u; if (choose_imagined(u)) return u; }
         const int K = std::max(4, o_.candidates);
         double best_cost = 1e300, c_sum = 0; std::vector<double> best_seq = best_, seq(nb_);
@@ -231,7 +259,9 @@ public:
     // ahead, and the summed error those ticks then held.  Recent means, over stretches that lasted that long.
     double imagined_mean() const { return im_pred_; }
     double imagined_real_mean() const { return im_real_; }
-    double imagined_miss_mean() const { return im_miss_; }      // mean size of the difference
+    double imagined_miss_mean() const { return im_miss_; }
+    double edge1() const { return edge1_; }
+    double edge2() const { return edge2_; }      // mean size of the difference
 
 private:
     double clamp(double u) const { return std::max(-umax_, std::min(umax_, u)); }
@@ -261,14 +291,16 @@ private:
     }
     // Attempts in imagination (§12.7).  The memory drives from the present state through the brain's own rules for
     // recall_imagine_ticks ticks, the present situation's rule adjusted by d (nullptr: as it is); the summed error.
-    double imagine(const double* d, std::vector<double>* seq = nullptr) const {
+    struct Trace { std::vector<double> q1, q2, e, u; void clear() { q1.clear(); q2.clear(); e.clear(); u.clear(); } };
+    double imagine(const double* d, std::vector<double>* seq = nullptr, Trace* tr = nullptr, int block = 0) const {
+        if (block <= 0) block = o_.recall_imagine_block > 0 ? o_.recall_imagine_block : o_.block;
         double q1 = q1_, q2 = q2_, c1 = c1_, c2 = c2_, x = x_, dx = dx_, up = acc_, e1 = e1_, e2 = e2_, u = 0.0, cost = 0.0;
         const double sr = scale_rate() * dt_ * dt_;
         for (int k = 0; k < o_.recall_imagine_ticks; ++k) {
-            if (k % o_.block == 0) {
+            if (k % block == 0) {
                 double z[6]; state(z, q1, q2, c1, c2, x, dx);
                 u = recall_->imagine_propose(z, d, u);
-                if (seq && k / o_.block < nb_) (*seq)[k / o_.block] = u;
+                if (seq && k % o_.block == 0 && k / o_.block < nb_) (*seq)[k / o_.block] = u;
             }
             double g[4] = {1.0, dx, u, up}; const double ndx = cart_.n > 0 ? cart_.predict(g) : dx + u * dt_ * dt_;
             const double acc = o_.sent_accel ? u : (ndx - dx) / (dt_ * dt_);
@@ -276,9 +308,67 @@ private:
             c1 = std::max(-1.0, std::min(1.0, predict(0, f))); c2 = std::max(-1.0, std::min(1.0, predict(1, f)));   // a link cannot turn a radian in a tick
             q1 += c1; q2 += c2; x += ndx; dx = ndx; up = acc; e1 = e2 = 0.0;
             const double r = x / travel_;
-            cost += (1.0 - std::cos(q1)) + (1.0 - std::cos(q2)) + (c1 * c1 + c2 * c2) / sr + r * r * r * r / 0.2;
+            const double e = (1.0 - std::cos(q1)) + (1.0 - std::cos(q2)) + (c1 * c1 + c2 * c2) / sr + r * r * r * r / 0.2;
+            cost += e;
+            if (tr) { tr->q1.push_back(q1); tr->q2.push_back(q2); tr->e.push_back(e); tr->u.push_back(u); }
+            if (o_.recall_imagine_edge && (std::abs(std::remainder(q1, 2.0 * M_PI)) > edge1_ || std::abs(std::remainder(q2, 2.0 * M_PI)) > edge2_)) {
+                const int left = o_.recall_imagine_ticks - 1 - k;
+                cost += e * left;
+                if (tr) for (int j = 0; j < left; ++j) { tr->q1.push_back(q1); tr->q2.push_back(q2); tr->e.push_back(e); tr->u.push_back(u); }
+                break;
+            }
         }
         return cost;
+    }
+    // ---- the probe of the imagined ticks (§12.8; an instrument) ---------------------------------------------------------
+    struct Probe { double s[9]; Trace im, im1; std::vector<double> rq1, rq2, re, ru; };
+    static bool past45(double q1, double q2) { return std::abs(std::remainder(q1, 2.0 * M_PI)) > M_PI / 4 || std::abs(std::remainder(q2, 2.0 * M_PI)) > M_PI / 4; }
+    // The brain's rule over commands that were sent, from a remembered state.
+    void replay(const double* s0, const std::vector<double>& us, int L, Trace& tr) const {
+        double q1 = s0[0], q2 = s0[1], c1 = s0[2], c2 = s0[3], x = s0[4], dx = s0[5], up = s0[6], e1 = s0[7], e2 = s0[8];
+        const double sr = scale_rate() * dt_ * dt_;
+        for (int k = 0; k < L; ++k) {
+            const double u = us[k];
+            double g[4] = {1.0, dx, u, up}; const double ndx = cart_.n > 0 ? cart_.predict(g) : dx + u * dt_ * dt_;
+            const double acc = o_.sent_accel ? u : (ndx - dx) / (dt_ * dt_);
+            double f[MAXD]; features(f, q1, q2, c1, c2, acc, up, e1, e2);
+            c1 = std::max(-1.0, std::min(1.0, predict(0, f))); c2 = std::max(-1.0, std::min(1.0, predict(1, f)));
+            q1 += c1; q2 += c2; x += ndx; dx = ndx; up = acc; e1 = e2 = 0.0;
+            const double r = x / travel_;
+            tr.q1.push_back(q1); tr.q2.push_back(q2); tr.u.push_back(u);
+            tr.e.push_back((1.0 - std::cos(q1)) + (1.0 - std::cos(q2)) + (c1 * c1 + c2 * c2) / sr + r * r * r * r / 0.2);
+        }
+    }
+    void probe_close(Probe const& p) {
+        const int H = o_.recall_imagine_ticks, L = static_cast<int>(p.rq1.size());
+        if (static_cast<int>(rows_.size()) < H) rows_.resize(H);
+        Trace rp; replay(p.s, p.ru, std::min<int>(L, static_cast<int>(p.ru.size())), rp);
+        for (int k = 0; k < H; ++k) {
+            ProbeRow& r = rows_[k];
+            if (k < L && k < static_cast<int>(rp.e.size())) {
+                r.n += 1; r.ie += p.im.e[k]; r.ie1 += p.im1.e[k]; r.re += p.re[k]; r.pe += rp.e[k];
+                r.dq1i += std::abs(p.im.q1[k] - p.rq1[k]); r.dq2i += std::abs(p.im.q2[k] - p.rq2[k]);
+                r.dq1j += std::abs(p.im1.q1[k] - p.rq1[k]); r.dq2j += std::abs(p.im1.q2[k] - p.rq2[k]);
+                r.dq1p += std::abs(rp.q1[k] - p.rq1[k]); r.dq2p += std::abs(rp.q2[k] - p.rq2[k]);
+                r.du += std::abs(p.im.u[k] - p.ru[k]); r.ifell += past45(p.im.q1[k], p.im.q2[k]); r.pfell += past45(rp.q1[k], rp.q2[k]);
+            } else { r.dn += 1; r.die += p.im.e[k]; r.difell += past45(p.im.q1[k], p.im.q2[k]); }
+        }
+    }
+    void probe_flush() { for (auto const& p : probes_) probe_close(p); probes_.clear(); }
+    void probe_before() {
+        probe_ok_ = false; probe_due_ = false;
+        if (have_ < 3) return;
+        const double e = tick_error(q1_, q2_, c1_, c2_, x_);
+        for (auto& p : probes_) { p.rq1.push_back(q1_); p.rq2.push_back(q2_); p.re.push_back(e); }
+        while (!probes_.empty() && static_cast<int>(probes_.front().rq1.size()) >= o_.recall_imagine_ticks) { probe_close(probes_.front()); probes_.erase(probes_.begin()); }
+        probe_due_ = (++probe_tick_ % o_.imagine_probe) == 0;
+    }
+    void probe_after(double u) {
+        for (auto& p : probes_) if (static_cast<int>(p.ru.size()) < o_.recall_imagine_ticks) p.ru.push_back(u);
+        if (!probe_ok_) return;
+        Probe p; const double s0[9] = {q1_, q2_, c1_, c2_, x_, dx_, acc_, e1_, e2_}; std::copy(s0, s0 + 9, p.s);
+        p.im = probe_im_; p.im1 = probe_im1_; p.ru.push_back(u);
+        probes_.push_back(std::move(p));
     }
     // One tick of it.  false: the memory has no rule for the present situation, and the look-ahead drives.
     bool choose_imagined(double& out) {
@@ -322,6 +412,7 @@ private:
         }
         std::vector<double> seq(nb_, 0.0);
         const double cf = imagine(fav, &seq);
+        if (probe_due_) { probe_im_.clear(); probe_im1_.clear(); imagine(fav, nullptr, &probe_im_); imagine(fav, nullptr, &probe_im1_, 1); probe_ok_ = true; }
         recall_->imagine_move(fav, sd > 0 ? (c0 - cf) / sd : 0.0);
         best_ = seq; last_cost_ = cf; cand_mean_ = mean;
         recall_->record(zn, best_[0], err_now, tick_error(q1_, q2_, 0.0, 0.0, x_), true);
@@ -446,6 +537,8 @@ private:
     double oracle_[6][6] = {}; bool oracle_on_ = false;
     struct Pend { int left; double cum, pred; };
     std::vector<Pend> pend_; std::vector<double> im_d_, im_c_; double im_cum_ = 0, im_pred_ = 0, im_real_ = 0, im_miss_ = 0; int64_t im_n_ = 0;
+    double edge1_ = 0, edge2_ = 0;                  // the furthest lean of each link the brain has read
+    std::vector<Probe> probes_; std::vector<ProbeRow> rows_; Trace probe_im_, probe_im1_; bool probe_due_ = false, probe_ok_ = false; int64_t probe_tick_ = 0;
     std::shared_ptr<PendulumCart2Recall> recall_; bool teacher_on_ = false; double teacher_u_ = 0;
 };
 

@@ -333,7 +333,8 @@ here.
 | D3 | **two links, the brain's longer view: the idea confirmed with an instrument, the learned form not yet working** (signal, n = 20; §12.4). Handed the value of where its plan ends, the brain's own rule and search hold both links to the 60 s cap on every seed. A second rule learning that value from what followed makes most lives worse and a few hold 30 to 60 s; taught on the brain's own plans it changes nothing. `IN_FLIGHT` | 2026-12-19 |
 | D4 | **two links, a memory of what was done: the form works, the brain's own teaching of it does not yet** (signal, n = 20; §12.5). A situation EPM with a rule for the command per situation, filled with the reference regulator's commands, lengthens stretches steadily on every seed (1.34 to 4.60 s over 30 minutes, still rising); with one situation it does nothing. Filled with the brain's own commands weighted by what followed, it is flat. `IN_FLIGHT` | 2026-12-20 |
 | D5 | **two links, the memory adjusted by whole attempts: no gain; the rules wander more than they learn** (signal, n = 20; §12.6). Right-sign and wrong-sign arms both shorten the stretches (0.92 s and 0.80 s at 30 minutes against 1.17 s with no moves); the gap between them is the signal, and it is small. `NULL` in this context | 2026-12-20 |
-| D6 | **two links, the memory adjusted by imagined attempts: stretches lengthen steadily on every seed** (n = 20; §12.7). The brain imagines the memory driving one second ahead through its own prediction rule, a hundred times per tick with small adjustments to the present situation's rule, and the rule moves toward what held less error. Median stretch 1.46 to 2.14 s over 30 minutes and 3.06 s over 90, rising in every bin; flat with the rules held still (1.42 s) and worse with the sign reversed (0.86 s). No stretch reaches the cap yet. `WORKING`, short of a finding (fixed start conditions, no perturbation test) | 2026-12-20 |
+| D6 | **two links, the memory adjusted by imagined attempts: stretches lengthen steadily on every seed** (n = 20; §12.7). The brain imagines the memory driving one second ahead through its own prediction rule, a hundred times per tick with small adjustments to the present situation's rule, and the rule moves toward what held less error. Median stretch 1.46 to 2.14 s over 30 minutes and 3.06 s over 90, rising in every bin; flat with the rules held still (1.42 s) and worse with the sign reversed (0.86 s). Over four hours (16 seeds) the median reaches 4.34 s, still rising in every half hour but slowing in the last; one stretch reached the cap. `WORKING`, short of a finding (fixed start conditions, no perturbation test) | 2026-12-20 |
+| D7 | **two links, the imagined attempts probed and corrected: renewing the imagined command every tick lifts the learning rate** (n = 20; §12.8). A read-only probe grades the imagined second tick by tick against what happened: the two agree for about 0.3 s, then a minority of imagined attempts run into states the brain has never read and swamp the sum. Renewing the imagined memory's command every tick, as the real memory does: median 4.76 s at 90 minutes against 3.06 s, still accelerating, at twice the cart effort (`WORKING`). Ending an imagined attempt at the edge of experience makes the forecast accurate (imagined 1.4 times the real sum, from 14) and the learning slower, 2.76 s (`REGRESSION`, in this context) | 2026-12-21 |
 | P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -2540,12 +2541,105 @@ far from the instruments: the memory filled by the reference regulator reached 4
 value handed over held 60 s (§12.4).
 
 **Open, in the order they would be taken.**
-1. *How far the curve goes.* A life of several hours; whether it reaches the cap or stalls.
-2. *Why the imagined second overestimates the error,* and whether a rule graded on its own forecast over the second
-   (its own error says how far to imagine) lifts the rate of improvement.
+1. *How far the curve goes.* **Run 2026-12-20: four hours of life, 16 seeds**
+   (`data/pendulum_cart2_d6_imagine_4h.txt`). Median stretch per half hour: 1.84, 2.52, 2.88, 3.24, 3.76, 4.06,
+   4.28, 4.34 s. It rises in every bin and on every seed (worst seed's mean 1.90 → 4.27 s, best 2.20 → 9.54 s), and
+   the share of time spent in stretches of 5 s or more goes from 0.05 to 0.70. One stretch in 60 628 reached the
+   60 s cap; the links are up 0.91 of the time. The rise slows in the last hour (+0.30, +0.22, +0.06 s per half
+   hour), so at this setting the curve is bending toward a level near 4.5 s rather than toward the cap. What sets
+   that level is open: items 2 and 3 are the candidates, and the vocabulary's resolution is a third.
+2. *Why the imagined second overestimates the error.* **Answered at §12.8 (2026-12-21):** runaway attempts beyond
+   the brain's experience, and an imagined memory that acted at half the real one's rate. Correcting the second lifts
+   the learning rate; correcting the first does not.
 3. *The watching phase:* letting the links fall all the way during the random motion, with prediction rules per
    situation (the operator's suggestion at §12.5), so the imagined attempts are accurate further from upright.
 4. *A perturbation test:* a tap mid-stretch, and a change of the rig (a heavier upper link) mid-life.
 
 **In the launcher and the scene.** One more entry (stage D6, `d6_imagined_attempts`), run headless without a script
 error.
+
+### 12.8 Stage D7: what the imagined attempts get wrong, and two corrections (2026-12-21; `WORKING` for one, `REGRESSION` for the other)
+
+**The question** (open item 2 of §12.7). The imagined second held about three times the error the same ticks then
+held, by a diagnostic that only counted stretches lasting the whole second. Is the imagination wrong, where, and does
+correcting it lift the rate of improvement or the level the four-hour curve bends toward (about 4.5 s)?
+
+**The instrument** (`imagine_probe`, `--imagine_probe N`; nothing feeds back, and the trace hash is the same with it
+on: `304a27ff240fc1aa`, 8 seeds × 960 s). On every Nth acting tick the brain keeps the attempt it favoured, tick by
+tick, and grades it against what then happened: the tick error and each link's angle, k ticks ahead, for probes whose
+stretch was still going at k, and separately the imagined error for probes whose stretch had ended by k. Two more
+readings ride along: the same attempt with the memory's command renewed every tick, and the brain's prediction rule
+replayed over the commands that were in fact sent.
+
+**What it showed** (stage D6 unchanged, 8 seeds × 960 s, 46 088 probes):
+
+| ticks ahead | stretch still going | real tick error | imagined tick error | lower link, mean miss | imagined past 45°, still going | imagined past 45°, stretch ended |
+|---|---|---|---|---|---|---|
+| 1 | 45 596 | 0.108 | 0.108 | 0.15° | 0.000 | 0.98 |
+| 10 | 41 198 | 0.124 | 0.128 | 1.5° | 0.002 | 0.97 |
+| 20 | 36 082 | 0.142 | 0.189 | 3.5° | 0.011 | 0.96 |
+| 30 | 30 966 | 0.163 | 0.651 | 6.6° | 0.035 | 0.95 |
+| 50 | 20 838 | 0.208 | 21.3 | 20.7° | 0.135 | 0.87 |
+
+1. **Imagined and real error agree for about 15 ticks (0.3 s).** Beyond that the imagined mean leaves the real one,
+   reaching a hundred times it at 50 ticks, while only one imagined attempt in seven has a link past 45°. The mean is
+   carried by a minority of attempts that run into states the brain has never read, where the prediction rule's
+   output is clamped at a radian a tick and each tick's rate term scores about 60 against a usual 0.1.
+2. **The imagination is a good judge of falls.** Where the stretch ended within the second, nine imagined attempts in
+   ten had a link past 45° by then.
+3. **The imagined memory acted at half the real one's rate.** It renewed its command every second tick (the block the
+   look-ahead's plans are built in); on the rig the memory chooses every tick. Renewed every tick, the imagined sum
+   over the same ticks halves (36.2 against 75.6; real 5.4).
+4. **More than half of the remaining miss is the rig's disturbance.** With no disturbance the lower link's miss at 50
+   ticks is 7.5° (20.7° with it), the real sum 1.8.
+5. The rule replayed over the sent commands diverges sooner than the imagined attempt (lower link 25° at 25 ticks).
+   That is the expected behaviour of an unstable body driven without feedback, and says nothing against the rule.
+
+**Two corrections, each off by default** (lever-off hash `5114e65e27f9e3e7` unchanged; scene `77b5d76c44fc6119`):
+
+- `recall_imagine_block = 1` (`--imagine_block 1`): the imagined memory renews its command every tick.
+- `recall_imagine_edge` (`--imagine_edge 1`): an imagined attempt ends where the brain's experience ends. Once an
+  imagined link leans further than any lean the brain has ever read, the rule is rolled no further and that tick's
+  error is taken to go on for the ticks that remain, as it is when a real stretch ends.
+
+**Results.** 8 seeds × 960 s (median stretch, first → last 5 minutes; sums per probe over the same ticks):
+
+| arm | median first → last (s) | imagined sum | real sum | effort |
+|---|---|---|---|---|
+| as before | 1.46 → 1.94 | 75.6 | 5.4 | 25.7 |
+| every tick | 1.56 → 2.02 | 35.4 | 6.0 | 39.4 |
+| edge | 1.40 → 1.72 | 6.9 | 3.3 | 28.6 |
+| both | 1.44 → 1.84 | 6.3 | 3.6 | 40.3 |
+
+20 seeds × 90 minutes of life (ten-minute bins; the first row is §12.7's run):
+
+| arm | median by bin (s) | last bin: mean, worst and best seed mean (s) | share of time in ≥ 5 s stretches, last bin | effort |
+|---|---|---|---|---|
+| as before | 1.58, 1.96, 2.12, 2.34, 2.52, 2.68, 2.78, 2.84, 3.06 | 3.75, 2.90, 4.53 | 0.42 | 33.8 |
+| every tick | 1.66, 2.04, 2.32, 2.64, 2.98, 3.50, 3.82, 4.32, 4.76 | 6.41, 3.51, 11.70 | 0.75 | 63.2 |
+| edge | 1.44, 1.78, 2.00, 2.14, 2.28, 2.47, 2.46, 2.66, 2.76 | 3.39, 2.76, 4.67 | 0.36 | 31.8 |
+| both | 1.54, 1.94, 2.14, 2.38, 2.56, 2.74, 3.04, 3.32, 3.64 | 4.67, 3.78, 7.39 | 0.59 | 59.5 |
+
+**Verdicts.**
+
+- **Every tick: WORKING** (n = 20, 90 minutes, one run). It reaches at 90 minutes what stage D6 reached at four hours,
+  and its gains per bin hold up (+0.34, +0.52, +0.32, +0.50, +0.44 s over the last five) where D6's were shrinking.
+  Every seed's mean in the last bin is above D6's worst. The cost is cart effort, about twice D6's. Short of a finding
+  for the same reasons as §12.7. Not yet known: where this curve bends (a four-hour life).
+- **Edge: REGRESSION, mild, in this context** (2.76 s against 3.06 s at 90 minutes; with every tick, 3.64 s against
+  4.76 s). It does what it was built for: the imagined sum is 1.4 times the real one at 90 minutes (5.4 against 4.0),
+  from 14 times. And the brain holds the links more quietly while it holds them (real tick error 0.08 against 0.12).
+  But the stretches are shorter. The reading: the unbounded score of a runaway attempt was acting as a very heavy
+  price on any adjustment that leads toward a fall, and that price did more for the length of a stretch than an
+  accurate sum does. *Re-use context:* a task graded on the error held rather than on survival; or with the price of
+  an ending learned from what endings cost (the hand's reset, the time lost) in place of the tick error held.
+- **The premise is corrected.** The overestimate was real, and is now explained, but it was not what held the
+  learning rate down. An accurate forecast and a useful one came apart here.
+
+**Open after this stage.** (1) A four-hour life of the every-tick arm: does it bend, and where. (2) The effort: twice
+D6's; whether an effort term belongs in the tick error. (3) The watching phase and (4) the perturbation test, carried
+from §12.7.
+
+**In the launcher and the scene.** One more entry (stage D7, `d7_imagined_every_tick`; host recall kind 5), run
+headless without a script error. Data: `data/pendulum_cart2_d7_imagination_probe.txt`; script:
+`cpp_core/bench/pendulum_cart2_d7_imagination_probe.sh`.

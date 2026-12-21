@@ -21,6 +21,7 @@ extends Node3D
 ##   d4_recall_teacher     stage D4  that memory filled with the true model's regulator's commands (an instrument)
 ##   d5_stretch_credit     stage D5  the memory adjusted by pairs of whole attempts (launcher only; no key)
 ##   d6_imagined_attempts  stage D6  the memory adjusted by attempts rolled through the brain's own prediction rule (launcher only; no key)
+##   d7_imagined_every_tick  stage D7  the same, the imagined memory renewing its command every tick as the real one does (launcher only; no key)
 ##
 ## Keys   1-9, 0, minus and equals the modes above, in that order (the life starts again)   P place the links   T tap both links 0.2 rad/s
 ##        G run 1 / 2 / 4 / 8 times faster than the clock
@@ -37,12 +38,12 @@ extends Node3D
 ##        The launcher's "Pendulum cart" entry sets these same keys.  ESC opens the pause overlay (back to the launcher).
 
 const MODES: Array[String] = ["d0_rest", "d0_one_link", "d0_reference", "d0_reference_encoder", "d1_babble", "d2_brain", "d2_no_coupling",
-	"d3_value_handed", "d3_value_followed", "d3_value_plans", "d4_recall", "d4_recall_teacher", "d5_stretch_credit", "d6_imagined_attempts"]
+	"d3_value_handed", "d3_value_followed", "d3_value_plans", "d4_recall", "d4_recall_teacher", "d5_stretch_credit", "d6_imagined_attempts", "d7_imagined_every_tick"]
 const DRIVER: Dictionary = {"d0_rest": "rest", "d0_one_link": "one_link", "d0_reference": "reference",
 	"d0_reference_encoder": "reference_encoder", "d1_babble": "babble", "d2_brain": "brain", "d2_no_coupling": "brain",
-	"d3_value_handed": "brain", "d3_value_followed": "brain", "d3_value_plans": "brain", "d4_recall": "brain", "d4_recall_teacher": "brain", "d5_stretch_credit": "brain", "d6_imagined_attempts": "brain"}
+	"d3_value_handed": "brain", "d3_value_followed": "brain", "d3_value_plans": "brain", "d4_recall": "brain", "d4_recall_teacher": "brain", "d5_stretch_credit": "brain", "d6_imagined_attempts": "brain", "d7_imagined_every_tick": "brain"}
 # Stage D4: which memory of what was done the brain has (PendulumCart2Node.set_brain_recall).
-const RECALL_KIND: Dictionary = {"d4_recall": 1, "d4_recall_teacher": 2, "d5_stretch_credit": 3, "d6_imagined_attempts": 4}
+const RECALL_KIND: Dictionary = {"d4_recall": 1, "d4_recall_teacher": 2, "d5_stretch_credit": 3, "d6_imagined_attempts": 4, "d7_imagined_every_tick": 5}
 # Stage D3: which longer view the brain has (PendulumCart2Node.set_brain_value) and the look-ahead measured with it.
 const VALUE_KIND: Dictionary = {"d3_value_followed": 1, "d3_value_plans": 2, "d3_value_handed": 3}
 const VALUE_HORIZON: Dictionary = {"d3_value_handed": 8}
@@ -61,6 +62,7 @@ const LABELS: Dictionary = {
 	"d4_recall_teacher": "stage D4, instrument: that memory filled with the commands of the true model's regulator, and always used",
 	"d5_stretch_credit": "stage D5: THE BRAIN's memory adjusted by pairs of whole attempts, keeping the side that was followed by less error",
 	"d6_imagined_attempts": "stage D6: THE BRAIN's memory adjusted on every tick by attempts imagined one second ahead through its own prediction rule",
+	"d7_imagined_every_tick": "stage D7: THE SAME, and in the imagined attempts the memory renews its command every tick, as it does on the rig",
 }
 # What the bench measured for each mode (plan §12.1 to §12.3; disturbance 0.3, placed within 2 degrees).
 const MEASURED: Dictionary = {
@@ -78,6 +80,7 @@ const MEASURED: Dictionary = {
 	"d4_recall_teacher": "bench: improves steadily on every seed, from 1.4 s to about 4.6 s over 30 minutes and still rising",
 	"d5_stretch_credit": "bench: stretches shorten slowly (about 1.1 s to 0.9 s over 30 minutes); the rules wander more than they learn",
 	"d6_imagined_attempts": "bench: stretches lengthen steadily on every seed, from 1.5 s to 2.1 s over 30 minutes and 3.1 s over 90, still rising",
+	"d7_imagined_every_tick": "bench: stretches lengthen faster, from 1.7 s to 4.8 s over 90 minutes (stage D6: 3.1 s), at about twice the cart effort",
 }
 const SPEEDS: Array = [1, 2, 4, 8]
 const REST_S: float = 0.52       # the median stretch with no command (plan §12.3), drawn on the chart
@@ -301,6 +304,8 @@ func _draw() -> void:
 		"",
 		"the brain's rule: learned from %d readings   one tick ahead it is off by %.3f deg   by it a small lean grows e-fold in %s" % [
 			rig.brain_learned(), rig.brain_error_deg(), ("%.1f ticks" % efold) if efold > 0.0 else "(not yet)"],
+		("its plan:         where the memory has a rule it imagines 50 ticks ahead   summed error of the attempt it favoured %.3f   mean over its attempts %.3f   (green: the first %d ticks)" % [
+			rig.brain_cost(), rig.brain_candidate_mean(), rig.brain_horizon()]) if show_plan and mode in ["d6_imagined_attempts", "d7_imagined_every_tick"] else
 		("its plan:         looks %d ticks ahead   summed error of the plan it chose %.3f   of a candidate at random %.3f   (green: where it expects the links)" % [
 			rig.brain_horizon(), rig.brain_cost(), rig.brain_candidate_mean()]) if show_plan else "its plan:         (the brain is not driving)",
 		("longer view:      of the plan's summed error, %.3f is the prediction of what follows where the plan ends%s" % [rig.brain_plan_tail(),

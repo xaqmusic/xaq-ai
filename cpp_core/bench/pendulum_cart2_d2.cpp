@@ -35,7 +35,7 @@ struct Cfg {
 };
 struct Out { std::vector<double> all, late; int capped = 0; double up = 0, effort = 0, err = 0, rate_scale = 0, verr = 0, vmean = 0; uint64_t hash = 0;
              std::vector<std::pair<double, double>> ends; int nodes = 0, baked = 0, ruled = 0; double used = 0, top = 0, follows = 0, resid = 0, pspread = 0, moved = 0; long pairs = 0;
-             long imagined = 0; double im_move = 0, im_rule = 0, im_gain = 0, im_pred = 0, im_real = 0, im_miss = 0; };
+             long imagined = 0; double im_move = 0, im_rule = 0, im_gain = 0, im_pred = 0, im_real = 0, im_miss = 0; std::vector<PendulumCart2Brain::ProbeRow> rows; };
 
 Out run(Cfg const& c, int seed) {
     PendulumCart2Params p; p.disturbance = c.disturbance;
@@ -54,7 +54,7 @@ Out run(Cfg const& c, int seed) {
     o.up = s.up_share(); o.effort = s.effort(); o.err = s.brain().error_rms() * 180.0 / M_PI; o.rate_scale = s.brain().rate_scale(); o.hash = s.trace_hash(); o.verr = s.brain().value_error_rms(); o.vmean = s.brain().value_mean();
     if (auto* r = s.brain().recall()) { o.nodes = r->nodes(); o.baked = r->baked(); o.ruled = r->with_rule(); o.used = r->used_share(); o.top = r->visit_top_share(); o.follows = r->follows_mean(); o.resid = r->resid_mean(); o.pairs = r->pairs(); o.pspread = r->pair_spread(); o.moved = r->moved_share();
         o.imagined = r->imagined(); o.im_move = r->imagine_move_size(); o.im_rule = r->imagine_rule_size(); o.im_gain = r->imagine_gain();
-        o.im_pred = s.brain().imagined_mean(); o.im_real = s.brain().imagined_real_mean(); o.im_miss = s.brain().imagined_miss_mean(); }
+        o.im_pred = s.brain().imagined_mean(); o.im_real = s.brain().imagined_real_mean(); o.im_miss = s.brain().imagined_miss_mean(); o.rows = s.brain().probe_rows(); }
     return o;
 }
 
@@ -86,6 +86,9 @@ int main(int argc, char** argv) {
         else if (a == "--recall_credit") c.o.recall_credit = static_cast<int>(val());
         else if (a == "--recall_step") c.o.recall_step = val();
         else if (a == "--imagine_ticks") c.o.recall_imagine_ticks = static_cast<int>(val());
+        else if (a == "--imagine_probe") c.o.imagine_probe = static_cast<int>(val());
+        else if (a == "--imagine_block") c.o.recall_imagine_block = static_cast<int>(val());
+        else if (a == "--imagine_edge") c.o.recall_imagine_edge = val() > 0;
         else if (a == "--imagine_n") c.o.recall_imagine_n = static_cast<int>(val());
         else if (a == "--recall_stretch_gamma") c.o.recall_stretch_gamma = val();
         else if (a == "--recall_adjust") c.o.recall_adjust = val();
@@ -142,6 +145,25 @@ int main(int argc, char** argv) {
                      s, o.nodes, o.baked, o.ruled, o.top, o.used, o.follows, o.resid, o.pairs, o.pspread, o.moved);
         if (c.o.recall_credit == 2) std::fprintf(stderr, "seed %2d  imagined on %ld ticks  favoured adjustment %.4f of the command range (the rule's own command %.3f)  imagined error saved %.3f spreads  imagined sum ahead %.2f, what those ticks held %.2f, mean difference %.2f\n",
                      s, o.imagined, o.im_move, o.im_rule, o.im_gain, o.im_pred, o.im_real, o.im_miss);
+    }
+    if (c.o.imagine_probe > 0) {
+        std::vector<PendulumCart2Brain::ProbeRow> R;
+        for (auto const& o : outs) { if (R.size() < o.rows.size()) R.resize(o.rows.size());
+            for (size_t k = 0; k < o.rows.size(); ++k) { auto const& a = o.rows[k]; auto& r = R[k];
+                r.n += a.n; r.ie += a.ie; r.ie1 += a.ie1; r.re += a.re; r.pe += a.pe; r.dq1i += a.dq1i; r.dq2i += a.dq2i; r.dq1j += a.dq1j; r.dq2j += a.dq2j; r.dq1p += a.dq1p; r.dq2p += a.dq2p;
+                r.du += a.du; r.ifell += a.ifell; r.pfell += a.pfell; r.dn += a.dn; r.die += a.die; r.difell += a.difell; } }
+        const double D = 180.0 / M_PI;
+        std::fprintf(stderr, "PROBE %s: the imagined ticks ahead against what happened\n"
+                     "  ahead  going  err_real  err_imag  err_imag_every_tick  err_replay  lean1_miss_imag_deg  lean2_miss_imag_deg  lean1_miss_every_tick_deg  lean2_miss_every_tick_deg  lean1_miss_replay_deg  lean2_miss_replay_deg  command_miss  imag_past45  replay_past45  ended  err_imag_after_end  imag_past45_after_end\n", c.label.c_str());
+        double s_re = 0, s_ie = 0, s_ie1 = 0, s_pe = 0, s_die = 0, tot = 0;
+        for (size_t k = 0; k < R.size(); ++k) { auto const& r = R[k]; const double n = std::max(1.0, r.n), dn = std::max(1.0, r.dn);
+            if (k == 0) tot = r.n + r.dn;
+            s_re += r.re; s_ie += r.ie; s_ie1 += r.ie1; s_pe += r.pe; s_die += r.die;
+            if (k < 5 || (k + 1) % 5 == 0) std::fprintf(stderr, "  %5zu  %6.0f  %.4f  %.4f  %.4f  %.4f  %.2f  %.2f  %.2f  %.2f  %.2f  %.2f  %.3f  %.3f  %.3f  %6.0f  %.4f  %.3f\n", k + 1, r.n, r.re / n, r.ie / n, r.ie1 / n, r.pe / n,
+                D * r.dq1i / n, D * r.dq2i / n, D * r.dq1j / n, D * r.dq2j / n, D * r.dq1p / n, D * r.dq2p / n, r.du / n / 15.0, r.ifell / n, r.pfell / n, r.dn, r.die / dn, r.difell / dn); }
+        tot = std::max(1.0, tot);
+        std::fprintf(stderr, "PROBE %s sums per probe (%.0f probes): real, while the stretch went on %.3f   imagined over the same ticks %.3f   imagined with the command renewed every tick %.3f   the rule replayed over the sent commands %.3f   imagined over ticks after the stretch had ended %.3f\n",
+                     c.label.c_str(), tot, s_re / tot, s_ie / tot, s_ie1 / tot, s_pe / tot, s_die / tot);
     }
     if (curve > 0) {
         const double t0 = c.driver == "brain" ? c.babble : 0.0, w = (c.seconds - t0) / curve;
