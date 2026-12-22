@@ -334,7 +334,7 @@ here.
 | D4 | **two links, a memory of what was done: the form works, the brain's own teaching of it does not yet** (signal, n = 20; §12.5). A situation EPM with a rule for the command per situation, filled with the reference regulator's commands, lengthens stretches steadily on every seed (1.34 to 4.60 s over 30 minutes, still rising); with one situation it does nothing. Filled with the brain's own commands weighted by what followed, it is flat. `IN_FLIGHT` | 2026-12-20 |
 | D5 | **two links, the memory adjusted by whole attempts: no gain; the rules wander more than they learn** (signal, n = 20; §12.6). Right-sign and wrong-sign arms both shorten the stretches (0.92 s and 0.80 s at 30 minutes against 1.17 s with no moves); the gap between them is the signal, and it is small. `NULL` in this context | 2026-12-20 |
 | D6 | **two links, the memory adjusted by imagined attempts: stretches lengthen steadily on every seed** (n = 20; §12.7). The brain imagines the memory driving one second ahead through its own prediction rule, a hundred times per tick with small adjustments to the present situation's rule, and the rule moves toward what held less error. Median stretch 1.46 to 2.14 s over 30 minutes and 3.06 s over 90, rising in every bin; flat with the rules held still (1.42 s) and worse with the sign reversed (0.86 s). Over four hours (16 seeds) the median reaches 4.34 s, still rising in every half hour but slowing in the last; one stretch reached the cap. `WORKING`, short of a finding (fixed start conditions, no perturbation test) | 2026-12-20 |
-| D7 | **two links, the imagined attempts probed and corrected: renewing the imagined command every tick lifts the learning rate** (n = 20; §12.8). A read-only probe grades the imagined second tick by tick against what happened: the two agree for about 0.3 s, then a minority of imagined attempts run into states the brain has never read and swamp the sum. Renewing the imagined memory's command every tick, as the real memory does: median 4.76 s at 90 minutes against 3.06 s, still accelerating, at twice the cart effort (`WORKING`). Ending an imagined attempt at the edge of experience makes the forecast accurate (imagined 1.4 times the real sum, from 14) and the learning slower, 2.76 s (`REGRESSION`, in this context) | 2026-12-21 |
+| D7 | **two links, the imagined attempts probed and corrected: renewing the imagined command every tick lifts the learning rate** (n = 20; §12.8). A read-only probe grades the imagined second tick by tick against what happened: the two agree for about 0.3 s, then a minority of imagined attempts run into states the brain has never read and swamp the sum. Renewing the imagined memory's command every tick, as the real memory does: median 4.76 s at 90 minutes against 3.06 s, at twice the cart effort; over four hours (16 seeds) 9.54 s against 4.34 s, with 111 stretches at the 60 s cap (`WORKING`). Ending an imagined attempt at the edge of experience makes the forecast accurate (imagined 1.4 times the real sum, from 14) and the learning slower, 2.76 s (`REGRESSION`, in this context) | 2026-12-21 |
 | P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -2636,7 +2636,17 @@ replayed over the commands that were in fact sent.
 - **The premise is corrected.** The overestimate was real, and is now explained, but it was not what held the
   learning rate down. An accurate forecast and a useful one came apart here.
 
-**Open after this stage.** (1) A four-hour life of the every-tick arm: does it bend, and where. (2) The effort: twice
+**Four hours of the every-tick arm** (2026-12-21; 16 seeds; `data/pendulum_cart2_d7_every_tick_4h.txt`). Median
+stretch per half hour: 1.92, 2.88, 4.14, 5.38, 6.82, 7.88, 9.04, 9.54 s (stage D6: 1.84 … 4.34 s). Mean 2.22 → 14.14 s;
+worst seed's mean 1.97 → 5.71 s, best 2.42 → 21.90 s; the share of time in stretches of 5 s or more reaches 0.94; 111
+stretches of 39 813 reached the 60 s cap (D6: one); the links are up 0.94 of the time. It rises in every bin; the
+gain in the last half hour is the smallest (+0.50 s after +1.06 and +1.16), and the worst seed's mean has been level
+for three bins, so a bend may be starting. Effort 83.6, two and a half times D6's. The memory holds about 262
+situations (D6: about 178), and the cost of a tick grows with that count (about 0.7 s of wall time per second of life
+at 122 situations on a busy machine), which is what slows a long run in the scene.
+
+**Open after this stage.** (1) Whether the four-hour curve bends: a longer life, after the cost of a tick is brought
+down (an exact early stop in the nearest-situation search; the imagined attempts spread over the cores). (2) The effort: twice
 D6's; whether an effort term belongs in the tick error. (3) The watching phase and (4) the perturbation test, carried
 from §12.7.
 
