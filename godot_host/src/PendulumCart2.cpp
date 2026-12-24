@@ -1,3 +1,5 @@
+#include <thread>
+#include <algorithm>
 #include "PendulumCart2.hpp"
 
 #include <algorithm>
@@ -28,6 +30,9 @@ void PendulumCart2Node::_bind_methods() {
     PC_GET(median_stretch_s); PC_GET(recent_stretches); PC_GET(falls); PC_GET(up_share); PC_GET(effort);
     PC_GET(brain_learned); PC_GET(brain_error_deg); PC_GET(brain_rate_scale); PC_GET(brain_cost); PC_GET(brain_candidate_mean);
     ClassDB::bind_method(D_METHOD("set_brain_recall", "kind"), &PendulumCart2Node::set_brain_recall);
+    ClassDB::bind_method(D_METHOD("set_rig", "mass_share", "length2"), &PendulumCart2Node::set_rig);
+    ClassDB::bind_method(D_METHOD("load_brain", "path"), &PendulumCart2Node::load_brain);
+    ClassDB::bind_method(D_METHOD("save_brain", "path"), &PendulumCart2Node::save_brain);
     PC_GET(recall_situations); PC_GET(recall_baked); PC_GET(recall_with_rule); PC_GET(recall_used_share);
     PC_GET(brain_value_now); PC_GET(brain_value_error); PC_GET(brain_plan_tail);
     PC_GET(brain_efold_ticks); PC_GET(brain_horizon); PC_GET(plan_theta1); PC_GET(plan_theta2);
@@ -47,7 +52,8 @@ void PendulumCart2Node::set_brain_value(int kind) {
 }
 void PendulumCart2Node::set_brain_recall(int kind) {
     o_.recall = kind >= 1 && kind <= 5; o_.recall_use = kind == 2 ? 1 : 0; teacher_ = kind == 2;
-    o_.recall_credit = kind == 3 ? 1 : kind >= 4 ? 2 : 0; o_.recall_step = 0.3; o_.recall_imagine_block = kind == 5 ? 1 : 0;   // 5: the imagined memory renews its command every tick (§12.8)
+    o_.recall_credit = kind == 3 ? 1 : kind >= 4 ? 2 : 0; o_.recall_step = 0.3; o_.recall_imagine_block = kind == 5 ? 1 : 0;
+    o_.imagine_threads = kind >= 4 ? static_cast<int>(std::min(8u, std::max(1u, std::thread::hardware_concurrency()))) : 0;   // the same numbers, sooner (§12.8)   // 5: the imagined memory renews its command every tick (§12.8)
          // 3: credit by the stretch (plan §12.6); 4: attempts in imagination (§12.7)
 }
 int PendulumCart2Node::recall_situations() const { auto* r = s_.brain().recall(); return r ? r->nodes() : 0; }
@@ -61,10 +67,16 @@ double PendulumCart2Node::brain_plan_tail() const { return s_.brain().plan_tail(
 void PendulumCart2Node::configure(const String& driver, int64_t seed, double disturbance, double babble_s, double start_deg, double cap_s) {
     p_ = PendulumCart2Params{};
     p_.disturbance = disturbance > 0.0 ? disturbance : 0.0;
+    if (mass_share_ > 0.0) p_.mass_share = mass_share_;
+    if (length2_ > 0.0) p_.length2 = length2_;
     s_.set_value_oracle(oracle_); s_.set_recall_teacher(teacher_);
     s_.configure(p_, driver2_from_name(driver.utf8().get_data()), static_cast<uint64_t>(seed), o_,
                  static_cast<int>(std::max(0.0, babble_s) / p_.tick_dt), start_deg, cap_s);
 }
+
+void PendulumCart2Node::set_rig(double mass_share, double length2) { mass_share_ = mass_share; length2_ = length2; }
+bool PendulumCart2Node::load_brain(const String& path) { return s_.load_brain(path.utf8().get_data()); }
+bool PendulumCart2Node::save_brain(const String& path) const { return s_.brain().save(path.utf8().get_data()); }
 
 double PendulumCart2Node::tick() { return s_.tick(); }
 void   PendulumCart2Node::place() { s_.place(); }

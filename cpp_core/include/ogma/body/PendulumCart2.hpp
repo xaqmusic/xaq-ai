@@ -48,6 +48,9 @@ struct PendulumCart2Params {
     double tick_dt          = 0.02;      // s
     int    substeps         = 20;        // physics steps per tick
     double disturbance      = 0.0;       // rad/s per sqrt(s): a random walk of each link's rate; 0 = none
+    double joint_max        = 0.0;       // m/s^2: a second motor, at the joint (plan §13.4).  Its command c is the torque
+                                         // over (m2 L2): it enters the upper link's line as +c and the lower link's as
+                                         // -mu (L2 / L1) c, as the joint's friction does.  0 = no second motor.
 };
 
 struct PendulumCart2Observation {
@@ -76,10 +79,11 @@ public:
         ticks_ = 0; stop_hits_ = 0; clipped_ticks_ = 0;
     }
 
-    void step(double u) {
+    void step(double u, double c = 0.0) {
         const double h = p_.tick_dt / static_cast<double>(p_.substeps);
         const double u_clip = std::clamp(u, -p_.accel_max, p_.accel_max);
         if (u_clip != u) ++clipped_ticks_;
+        joint_ = std::clamp(c, -p_.joint_max, p_.joint_max);
         for (int i = 0; i < p_.substeps; ++i) substep(u_clip, h);
         ++ticks_;
     }
@@ -114,13 +118,14 @@ public:
     }
 
     // The two angular accelerations at a state under a cart acceleration (public: the reference linearises through it).
-    void accel(double th1, double th2, double w1, double w2, double a, double& al1, double& al2) const {
+    void accel(double th1, double th2, double w1, double w2, double a, double& al1, double& al2, double c = 0.0) const {
         const double L1 = p_.length1, L2 = p_.length2, mu = p_.mass_share, g = p_.gravity, b = p_.viscous;
-        const double d = th1 - th2, c = std::cos(d), s = std::sin(d);
+        const double d = th1 - th2, cd = std::cos(d), s = std::sin(d);
         const double r1 = -mu * L2 * s * w2 * w2 + g * std::sin(th1) - a * std::cos(th1)
                           - L1 * b * w1 + mu * (L2 * L2 / L1) * b * (w2 - w1);
         const double r2 =  L1 * s * w1 * w1 + g * std::sin(th2) - a * std::cos(th2) - L2 * b * (w2 - w1);
-        solve(c, r1, r2, al1, al2);
+        if (c != 0.0) { solve(cd, r1 - mu * (L2 / L1) * c, r2 + c, al1, al2); return; }
+        solve(cd, r1, r2, al1, al2);
     }
 
 private:
@@ -153,7 +158,7 @@ private:
             double y[4];
             for (int j = 0; j < 4; ++j) y[j] = s[j] + (i == 0 ? 0.0 : f * k[i - 1][j]);
             k[i][0] = y[2]; k[i][1] = y[3];
-            accel(y[0], y[1], y[2], y[3], a, k[i][2], k[i][3]);
+            accel(y[0], y[1], y[2], y[3], a, k[i][2], k[i][3], joint_);
         }
         for (int j = 0; j < 4; ++j) s[j] += h / 6.0 * (k[0][j] + 2.0 * k[1][j] + 2.0 * k[2][j] + k[3][j]);
         t_.theta1 = s[0]; t_.theta2 = s[1]; t_.omega1 = s[2]; t_.omega2 = s[3];
@@ -180,6 +185,7 @@ private:
     PendulumCart2Truth  t_;
     PendulumCartRng     noise_{0};
     uint64_t ticks_ = 0, stop_hits_ = 0, clipped_ticks_ = 0;
+    double joint_ = 0.0;
 };
 
 // ----------------------------------------------------------------------------------------------------------------------
@@ -287,6 +293,106 @@ private:
     PendulumCart2Params p_;
     PendulumCart2ReferenceParams r_;
     double K_[N] = {}, Pm_[N][N] = {};
+};
+
+// ----------------------------------------------------------------------------------------------------------------------
+// The same ceiling with the second motor (plan §13.4): two commands, the cart's acceleration and the joint's.  An
+// instrument, as the one above.
+// ----------------------------------------------------------------------------------------------------------------------
+class PendulumCart2Reference2 {
+public:
+    static constexpr int N = 6, M = 2;
+
+    explicit PendulumCart2Reference2(PendulumCart2Params const& p = {}, PendulumCart2ReferenceParams const& r = {}, double r_c = 0.02)
+        : p_(p), r_(r), r_c_(r_c) { solve_lqr(); }
+
+    void command(double th1, double th2, double w1, double w2, double x, double v, double& u, double& c) const {
+        const double z[N] = {th1, th2, w1, w2, x, v};
+        double o[M] = {0.0, 0.0};
+        for (int m = 0; m < M; ++m) for (int i = 0; i < N; ++i) o[m] -= K_[m][i] * z[i];
+        u = std::clamp(o[0], -p_.accel_max, p_.accel_max);
+        c = std::clamp(o[1], -p_.joint_max, p_.joint_max);
+    }
+    double gain(int m, int i) const { return K_[m][i]; }
+
+private:
+    void solve_lqr() {
+        PendulumCart2 body(p_);
+        double Ac[N][N] = {}, Bc[N][M] = {};
+        Ac[0][2] = 1.0; Ac[1][3] = 1.0; Ac[4][5] = 1.0; Bc[5][0] = 1.0;
+        const double e = 1e-6;
+        for (int j = 0; j < 4; ++j) {
+            double zp[4] = {0, 0, 0, 0}, zm[4] = {0, 0, 0, 0}, ap1, ap2, am1, am2;
+            zp[j] = e; zm[j] = -e;
+            body.accel(zp[0], zp[1], zp[2], zp[3], 0.0, ap1, ap2);
+            body.accel(zm[0], zm[1], zm[2], zm[3], 0.0, am1, am2);
+            Ac[2][j] = (ap1 - am1) / (2.0 * e); Ac[3][j] = (ap2 - am2) / (2.0 * e);
+        }
+        {
+            double ap1, ap2, am1, am2;
+            body.accel(0, 0, 0, 0,  1.0, ap1, ap2); body.accel(0, 0, 0, 0, -1.0, am1, am2);
+            Bc[2][0] = 0.5 * (ap1 - am1); Bc[3][0] = 0.5 * (ap2 - am2);
+            body.accel(0, 0, 0, 0, 0.0, ap1, ap2,  1.0); body.accel(0, 0, 0, 0, 0.0, am1, am2, -1.0);
+            Bc[2][1] = 0.5 * (ap1 - am1); Bc[3][1] = 0.5 * (ap2 - am2);
+        }
+        constexpr int W = N + M;
+        double X[W][W] = {}, E[W][W] = {}, term[W][W] = {};
+        const int squarings = 6;
+        const double T = p_.tick_dt / static_cast<double>(1 << squarings);
+        for (int i = 0; i < N; ++i) { for (int j = 0; j < N; ++j) X[i][j] = Ac[i][j] * T; for (int m = 0; m < M; ++m) X[i][N + m] = Bc[i][m] * T; }
+        for (int i = 0; i < W; ++i) { E[i][i] = 1.0; term[i][i] = 1.0; }
+        for (int n = 1; n <= 18; ++n) {
+            double nt[W][W] = {};
+            for (int i = 0; i < W; ++i) for (int j = 0; j < W; ++j) for (int k = 0; k < W; ++k) nt[i][j] += term[i][k] * X[k][j];
+            for (int i = 0; i < W; ++i) for (int j = 0; j < W; ++j) { term[i][j] = nt[i][j] / n; E[i][j] += term[i][j]; }
+        }
+        for (int q = 0; q < squarings; ++q) {
+            double sq[W][W] = {};
+            for (int i = 0; i < W; ++i) for (int j = 0; j < W; ++j) for (int k = 0; k < W; ++k) sq[i][j] += E[i][k] * E[k][j];
+            for (int i = 0; i < W; ++i) for (int j = 0; j < W; ++j) E[i][j] = sq[i][j];
+        }
+        double A[N][N], B[N][M];
+        for (int i = 0; i < N; ++i) { for (int j = 0; j < N; ++j) A[i][j] = E[i][j]; for (int m = 0; m < M; ++m) B[i][m] = E[i][N + m]; }
+
+        const double Q[N] = {r_.q_theta, r_.q_theta, r_.q_omega, r_.q_omega, r_.q_x, r_.q_v}, R[M] = {r_.r_u, r_c_};
+        double P[N][N] = {};
+        for (int i = 0; i < N; ++i) P[i][i] = Q[i];
+        for (int it = 0; it < 200000; ++it) {
+            double PA[N][N] = {}, PB[N][M] = {};
+            for (int i = 0; i < N; ++i) for (int k = 0; k < N; ++k) {
+                for (int j = 0; j < N; ++j) PA[i][j] += P[i][k] * A[k][j];
+                for (int m = 0; m < M; ++m) PB[i][m] += P[i][k] * B[k][m];
+            }
+            double G[M][M] = {{R[0], 0.0}, {0.0, R[1]}}, BPA[M][N] = {};
+            for (int m = 0; m < M; ++m) for (int i = 0; i < N; ++i) {
+                for (int n = 0; n < M; ++n) G[m][n] += B[i][m] * PB[i][n];
+                for (int j = 0; j < N; ++j) BPA[m][j] += B[i][m] * PA[i][j];
+            }
+            const double det = G[0][0] * G[1][1] - G[0][1] * G[1][0];
+            const double Gi[M][M] = {{G[1][1] / det, -G[0][1] / det}, {-G[1][0] / det, G[0][0] / det}};
+            double Kn[M][N] = {};
+            for (int m = 0; m < M; ++m) for (int j = 0; j < N; ++j) for (int n = 0; n < M; ++n) Kn[m][j] += Gi[m][n] * BPA[n][j];
+            double Pn[N][N], diff = 0.0;
+            for (int i = 0; i < N; ++i) for (int j = 0; j < N; ++j) {
+                double s = 0.0;
+                for (int k = 0; k < N; ++k) s += A[k][i] * PA[k][j];
+                for (int m = 0; m < M; ++m) s -= BPA[m][i] * Kn[m][j];
+                Pn[i][j] = s + (i == j ? Q[i] : 0.0);
+            }
+            for (int i = 0; i < N; ++i) for (int j = i; j < N; ++j) {
+                const double sym = 0.5 * (Pn[i][j] + Pn[j][i]);
+                diff = std::max(diff, std::abs(sym - P[i][j]) / (1.0 + std::abs(sym)));
+                Pn[i][j] = Pn[j][i] = sym;
+            }
+            for (int i = 0; i < N; ++i) for (int j = 0; j < N; ++j) P[i][j] = Pn[i][j];
+            for (int m = 0; m < M; ++m) for (int j = 0; j < N; ++j) K_[m][j] = Kn[m][j];
+            if (diff < 1e-12) break;
+        }
+    }
+
+    PendulumCart2Params p_;
+    PendulumCart2ReferenceParams r_;
+    double r_c_ = 0.02, K_[M][N] = {};
 };
 
 }  // namespace ogma::body

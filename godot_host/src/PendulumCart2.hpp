@@ -29,6 +29,13 @@ public:
     // what followed, the proposal one more candidate; 2 = an instrument: the true model's regulator's commands are what
     // is remembered, and the proposal is always sent.
     void set_brain_recall(int kind);
+    // Before configure(): a changed rig (plan §12.9).  The upper weight's share of the two weights and the upper link's
+    // length; 0 = the rig as it is (0.5 and 0.30 m).
+    void set_rig(double mass_share, double length2);
+    // After configure(): a brain from a file takes over (plan §12.9), told only that a hand was on the rig.  The file
+    // must have been made with the same options.  False: no such file, or one made with other options.
+    bool load_brain(const String& path);
+    bool save_brain(const String& path) const;
     int    recall_situations() const;
     int    recall_baked() const;
     int    recall_with_rule() const;
@@ -98,6 +105,7 @@ private:
     ogma::body::PendulumCart2Params p_;
     ogma::body::PendulumCart2BrainOptions o_;
     double oracle_ = 0.0;
+    double mass_share_ = 0.0, length2_ = 0.0;
     bool teacher_ = false;
 };
 

@@ -178,17 +178,18 @@ int run_gates() {
 // ----------------------------------------------------------------------------------------------------------------------
 struct Opts {
     int seeds = 20; double seconds = 60.0, start_deg = 1.0, hz = 50.0, disturbance = 0.0;
-    double l1 = 0.30, l2 = 0.30, mu = 0.5, tap = 0.0, tap_every = 0.0;
+    double l1 = 0.30, l2 = 0.30, mu = 0.5, tap = 0.0, tap_every = 0.0, joint_max = 0.0, r_c = 0.02;
     std::string controller = "lqr_truth";
 };
 
-struct Row { double fall_median = 0, fall_mean = 0, survived = 0, up = 0, rms_x = 0, rms_u = 0, clipped = 0, stops = 0; };
+struct Row { double rms_c = 0; double fall_median = 0, fall_mean = 0, survived = 0, up = 0, rms_x = 0, rms_u = 0, clipped = 0, stops = 0; };
 
 Row run_row(Opts const& o) {
     PendulumCart2Params p;
-    p.length1 = o.l1; p.length2 = o.l2; p.mass_share = o.mu; p.disturbance = o.disturbance;
+    p.length1 = o.l1; p.length2 = o.l2; p.mass_share = o.mu; p.disturbance = o.disturbance; p.joint_max = o.joint_max;
     p.tick_dt = 1.0 / o.hz; p.substeps = std::max(1, static_cast<int>(std::lround(p.tick_dt / 0.001)));
     const PendulumCart2Reference ref(p);
+    const PendulumCart2Reference2 ref2(p, {}, o.r_c);        // with the second motor (plan §13.4)
     PendulumCartParams p1; p1.pole_length = o.l1; p1.tick_dt = p.tick_dt; p1.substeps = p.substeps;
     const double per = 2.0 * M_PI / p.encoder_counts, fallen = 45.0 * M_PI / 180.0, band = 10.0 * M_PI / 180.0;
     const int ticks = static_cast<int>(o.seconds / p.tick_dt);
@@ -202,11 +203,20 @@ Row run_row(Opts const& o) {
         rig.reset((2.0 * rng.uniform() - 1.0) * a, (2.0 * rng.uniform() - 1.0) * a);
         PendulumCartReference one(p1);
         auto prev = rig.observe();
-        int fell_at = ticks; double up = 0, sx = 0, su = 0, sat = 0;
+        int fell_at = ticks; double up = 0, sx = 0, su = 0, sat = 0, sc = 0;
         for (int t = 0; t < ticks; ++t) {
             auto const& s = rig.truth();
-            double u = 0.0;
-            if (o.controller == "lqr_truth") u = ref.command(s.theta1, s.theta2, s.omega1, s.omega2, s.x, s.v);
+            double u = 0.0, c = 0.0;
+            if (o.controller == "lqr2_truth") ref2.command(s.theta1, s.theta2, s.omega1, s.omega2, s.x, s.v, u, c);
+            else if (o.controller == "lqr2_enc") {
+                const auto ob = rig.observe();
+                const double th1 = wrap_pi(M_PI + ob.encoder1 * per), th2 = wrap_pi(M_PI + (ob.encoder1 + ob.encoder2) * per);
+                const double w1 = (ob.encoder1 - prev.encoder1) * per / p.tick_dt;
+                const double w2 = w1 + (ob.encoder2 - prev.encoder2) * per / p.tick_dt;
+                ref2.command(th1, th2, w1, w2, ob.steps * p.step_length, (ob.steps - prev.steps) * p.step_length / p.tick_dt, u, c);
+                prev = ob;
+            }
+            else if (o.controller == "lqr_truth") u = ref.command(s.theta1, s.theta2, s.omega1, s.omega2, s.x, s.v);
             else if (o.controller == "one_link") u = one.command(s.theta1, s.omega1, s.x, s.v);
             else if (o.controller == "lqr_gyro") {            // angles from the encoders, rates as a gyro on each link would give them
                 const auto ob = rig.observe();
@@ -226,33 +236,33 @@ Row run_row(Opts const& o) {
                 const double sgn = rng.uniform() < 0.5 ? -1.0 : 1.0;
                 rig.disturb(sgn * o.tap, sgn * o.tap);
             }
-            rig.step(u);
+            rig.step(u, c);
             const double t1 = std::abs(wrap_pi(rig.truth().theta1)), t2 = std::abs(wrap_pi(rig.truth().theta2));
             if (t1 > fallen || t2 > fallen) { fell_at = t + 1; break; }
             if (t1 < band && t2 < band) up += 1;
-            sx += rig.truth().x * rig.truth().x; su += u * u; sat += std::abs(u) >= p.accel_max;
+            sx += rig.truth().x * rig.truth().x; su += u * u; sc += c * c; sat += std::abs(u) >= p.accel_max;
         }
         const double n = std::max(1, fell_at);
         falls.push_back(fell_at * p.tick_dt);
         r.fall_mean += fell_at * p.tick_dt; r.survived += fell_at >= ticks; r.up += up / ticks;
-        r.rms_x += std::sqrt(sx / n); r.rms_u += std::sqrt(su / n);
+        r.rms_x += std::sqrt(sx / n); r.rms_u += std::sqrt(su / n); r.rms_c += std::sqrt(sc / n);
         r.clipped += sat / n; r.stops += static_cast<double>(rig.stop_hits());
     }
     std::sort(falls.begin(), falls.end());
     const double n = o.seeds;
     r.fall_median = 0.5 * (falls[(falls.size() - 1) / 2] + falls[falls.size() / 2]);
-    r.fall_mean /= n; r.up /= n; r.rms_x /= n; r.rms_u /= n; r.clipped /= n; r.stops /= n;
+    r.fall_mean /= n; r.up /= n; r.rms_x /= n; r.rms_u /= n; r.rms_c /= n; r.clipped /= n; r.stops /= n;
     return r;
 }
 
 void header() {
     std::printf("controller\thz\tdisturbance\ttap\ttap_every\tl1\tl2\tmu\tstart_deg\tseeds\tseconds\t"
-                "fall_median_s\tfall_mean_s\tsurvived\tup_share\trms_x\trms_u\tclipped_share\tstop_hits\n");
+                "fall_median_s\tfall_mean_s\tsurvived\tup_share\trms_x\trms_u\tclipped_share\tstop_hits\tjoint_max\trms_c\n");
 }
 void print_row(Opts const& o, Row const& r) {
-    std::printf("%s\t%g\t%g\t%g\t%g\t%g\t%g\t%g\t%g\t%d\t%g\t%.2f\t%.2f\t%d\t%.3f\t%.4f\t%.3f\t%.4f\t%.2f\n",
+    std::printf("%s\t%g\t%g\t%g\t%g\t%g\t%g\t%g\t%g\t%d\t%g\t%.2f\t%.2f\t%d\t%.3f\t%.4f\t%.3f\t%.4f\t%.2f\t%g\t%.3f\n",
                 o.controller.c_str(), o.hz, o.disturbance, o.tap, o.tap_every, o.l1, o.l2, o.mu, o.start_deg, o.seeds, o.seconds,
-                r.fall_median, r.fall_mean, static_cast<int>(r.survived), r.up, r.rms_x, r.rms_u, r.clipped, r.stops);
+                r.fall_median, r.fall_mean, static_cast<int>(r.survived), r.up, r.rms_x, r.rms_u, r.clipped, r.stops, o.joint_max, r.rms_c);
     std::fflush(stdout);
 }
 
@@ -276,6 +286,8 @@ int main(int argc, char** argv) {
         else if (a == "--mu") o.mu = val();
         else if (a == "--tap") o.tap = val();
         else if (a == "--tap_every") o.tap_every = val();
+        else if (a == "--joint_max") o.joint_max = val();
+        else if (a == "--r_c") o.r_c = val();
         else if (a == "--controller" && i + 1 < argc) o.controller = argv[++i];
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }

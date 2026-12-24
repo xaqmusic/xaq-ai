@@ -53,8 +53,11 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <istream>
 #include <memory>
+#include <ostream>
 #include <string>
+#include <type_traits>
 #include <unordered_map>
 #include <vector>
 
@@ -63,8 +66,18 @@
 #include "ogma/modules/EPM.hpp"
 
 #include "ogma/body/PendulumCart.hpp"
+#include "v3/ordered_replay.hpp"
 
 namespace ogma::body {
+
+// Plain values to and from a brain file (PendulumCart2Brain::save): the bytes as they are in memory, so a number comes
+// back exactly.  A file is read on the kind of machine that wrote it.
+namespace pc2io {
+template <class T> void put(std::ostream& o, T const& v) { static_assert(std::is_trivially_copyable<T>::value, "plain values only"); o.write(reinterpret_cast<const char*>(&v), sizeof v); }
+template <class T> void get(std::istream& i, T& v) { static_assert(std::is_trivially_copyable<T>::value, "plain values only"); i.read(reinterpret_cast<char*>(&v), sizeof v); }
+template <class T> void put_vec(std::ostream& o, std::vector<T> const& v) { const uint64_t n = v.size(); put(o, n); if (n) o.write(reinterpret_cast<const char*>(v.data()), static_cast<std::streamsize>(n * sizeof(T))); }
+template <class T> bool get_vec(std::istream& i, std::vector<T>& v) { uint64_t n = 0; get(i, n); if (!i || n > (uint64_t{1} << 26)) return false; v.resize(n); if (n) i.read(reinterpret_cast<char*>(v.data()), static_cast<std::streamsize>(n * sizeof(T))); return static_cast<bool>(i); }
+}  // namespace pc2io
 
 class PendulumCart2Recall {
 public:
@@ -202,13 +215,25 @@ public:
     }
     // The memory's command for an imagined state, the present situation's rule adjusted by d (nullptr: as it is).
     // A state whose nearest situation has no rule keeps the command before it.
-    double imagine_propose(const double* z, const double* d, double prev) const {
+    // `hint` (optional, in and out): the situation the caller's last imagined state was nearest to.  The search starts
+    // from it and drops a candidate as soon as its distance so far exceeds the best; the answer is the same as a full
+    // search's (the nearest, the earliest of equals), only reached in less work.
+    double imagine_propose(const double* z, const double* d, double prev, int* hint = nullptr) const {
         double zs[Z]; for (int i = 0; i < Z; ++i) zs[i] = z[i] * scale_[i];
-        const Flat* best = nullptr; double bd = 1e300;
-        for (auto const& f : flat_) {
-            double dd = 0; for (int i = 0; i < Z; ++i) { const double e = zs[i] - f.p[i]; dd += e * e; }
-            if (dd < bd) { bd = dd; best = &f; }
+        const int N = static_cast<int>(flat_.size()); int bi = -1; double bd = 1e300;
+        if (hint && *hint >= 0 && *hint < N) {
+            double dd = 0; for (int i = 0; i < Z; ++i) { const double e = zs[i] - flat_[*hint].p[i]; dd += e * e; }
+            if (dd < bd) { bd = dd; bi = *hint; }
         }
+        for (int j = 0; j < N; ++j) {
+            if (j == bi) continue;
+            const double* p = flat_[j].p; double dd = 0; int i = 0;
+            for (; i < Z; ++i) { const double e = zs[i] - p[i]; dd += e * e; if (dd > bd) break; }
+            if (i < Z) continue;
+            if (dd < bd || (dd == bd && j < bi)) { bd = dd; bi = j; }
+        }
+        const Flat* best = bi >= 0 ? &flat_[bi] : nullptr;
+        if (hint) *hint = bi;
         if (!best || best->n->n < 30.0) return prev;
         const Node& n = *best->n; const bool adj = d && best->n == here_;
         double y = n.w[0] + (adj ? d[0] : 0.0);
@@ -229,6 +254,46 @@ public:
     double imagine_rule_size() const { return im_rule_; }      // recent size of the rule's own command, same units
     double imagine_gain() const { return im_gain_; }           // recent imagined error saved by the favoured adjustment, in spreads of the imagined sums
     double resid_mean() const { double r = 0; int k = 0; for (auto const& kv : nodes_) if (kv.second.n >= 30.0) { r += std::sqrt(kv.second.resid); ++k; } return k ? r / k : 0.0; }
+
+    // ---- the memory to and from a brain file (§12.9) ----------------------------------------------------------------------
+    // Everything the memory has learned and every running number: the situation EPM (its own snapshot), each situation's
+    // rule in the order the run holds them (the order is behaviour, see v3/ordered_replay.hpp), the spreads, the random
+    // generator.  What the options set (which credit, the step, the forgetting) is not in the file: it comes from the
+    // brain the file is loaded into.
+    void save(std::ostream& o) const {
+        using namespace pc2io;
+        const std::string e = epm_.snapshot_state().dump();
+        put(o, static_cast<uint64_t>(e.size())); o.write(e.data(), static_cast<std::streamsize>(e.size()));
+        put(o, tick_); put(o, rng_.s); put(o, ss_); put(o, scale_); put(o, sn_); put(o, frozen_);
+        put(o, static_cast<uint64_t>(nodes_.bucket_count())); put(o, static_cast<uint64_t>(nodes_.size()));
+        for (auto const& kv : nodes_) { put(o, kv.first); put(o, kv.second); }
+        put(o, node_); put(o, nodes_n_); put(o, baked_n_); put(o, tle_);
+        put_vec(o, trail_);
+        put(o, used_share_); put(o, g_all_); put(o, acted_); put(o, settled_);
+        put(o, imagined_); put(o, im_move_); put(o, im_rule_); put(o, im_gain_);
+        put(o, sign_); put(o, fall_pose_); put(o, falls_); put(o, worth_); put(o, disc_); put(o, last_cost_); put(o, worth_plus_); put(o, pair_var_);
+        put(o, stretch_ticks_); put(o, stretch_used_); put(o, pairs_); put(o, pairs_moved_);
+    }
+    bool load(std::istream& in) {
+        using namespace pc2io;
+        uint64_t en = 0; get(in, en); if (!in || en > (uint64_t{1} << 30)) return false;
+        std::string e(en, '\0'); in.read(e.data(), static_cast<std::streamsize>(en)); if (!in) return false;
+        epm_.restore_state(nlohmann::json::parse(e));
+        get(in, tick_); get(in, rng_.s); get(in, ss_); get(in, scale_); get(in, sn_); get(in, frozen_);
+        uint64_t bk = 0, nn = 0; get(in, bk); get(in, nn); if (!in || nn > (uint64_t{1} << 24)) return false;
+        std::vector<std::pair<int, Node>> ord(nn);
+        for (auto& kv : ord) { get(in, kv.first); get(in, kv.second); }
+        if (!in) return false;
+        ami_ogma::detail::replay_ordered(nodes_, static_cast<size_t>(bk), ord, [](auto& m, std::pair<int, Node> const& kv) { m.emplace(kv.first, kv.second); });
+        flat_.clear(); here_ = nullptr;
+        get(in, node_); get(in, nodes_n_); get(in, baked_n_); get(in, tle_);
+        if (!get_vec(in, trail_)) return false;
+        get(in, used_share_); get(in, g_all_); get(in, acted_); get(in, settled_);
+        get(in, imagined_); get(in, im_move_); get(in, im_rule_); get(in, im_gain_);
+        get(in, sign_); get(in, fall_pose_); get(in, falls_); get(in, worth_); get(in, disc_); get(in, last_cost_); get(in, worth_plus_); get(in, pair_var_);
+        get(in, stretch_ticks_); get(in, stretch_used_); get(in, pairs_); get(in, pairs_moved_);
+        return static_cast<bool>(in);
+    }
 
     // ---- read by the run and the scene; nothing here feeds back ---------------------------------------------------------
     int    node() const { return node_; }

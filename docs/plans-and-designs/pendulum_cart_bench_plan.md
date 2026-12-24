@@ -2645,11 +2645,508 @@ for three bins, so a bend may be starting. Effort 83.6, two and a half times D6'
 situations (D6: about 178), and the cost of a tick grows with that count (about 0.7 s of wall time per second of life
 at 122 situations on a busy machine), which is what slows a long run in the scene.
 
-**Open after this stage.** (1) Whether the four-hour curve bends: a longer life, after the cost of a tick is brought
-down (an exact early stop in the nearest-situation search; the imagined attempts spread over the cores). (2) The effort: twice
+**The cost of a tick brought down, every number unchanged** (2026-12-22). Two changes: the nearest-situation search
+in the imagined attempts starts from the situation the last imagined state was nearest to and drops a candidate as
+soon as its distance so far exceeds the best (the same answer as a full search, the earliest of equals included);
+and the imagined attempts of a tick can be spread over threads (`imagine_threads`, `--imagine_threads N`; the draws
+are made beforehand in the same order). The scene's host uses up to 8 threads; the bench leaves it off, since it runs
+one seed per core. Trace hashes unchanged: lever off `5114e65e27f9e3e7`, stage D6 `304a27ff240fc1aa`, every tick
+`4c5cb377da488e86`, both corrections `6825951d63c25180`, and the scene's three. One seed, 600 s of life, every tick,
+on an idle machine: 113 s of wall time on one thread, 29 s on eight (hash `297b9d12728bc83b` both ways).
+
+**Open after this stage.** (1) Whether the four-hour curve bends: a longer life. (2) The effort: twice
 D6's; whether an effort term belongs in the tick error. (3) The watching phase and (4) the perturbation test, carried
 from §12.7.
 
 **In the launcher and the scene.** One more entry (stage D7, `d7_imagined_every_tick`; host recall kind 5), run
 headless without a script error. Data: `data/pendulum_cart2_d7_imagination_probe.txt`; script:
 `cpp_core/bench/pendulum_cart2_d7_imagination_probe.sh`.
+
+### 12.9 Stage D8: the perturbation test, and old brains against new ones (2026-12-22; `IN_FLIGHT`)
+
+**The questions.** (1) The (d) test that §12.7 and §12.8 left open: change the world under a brain that has learned
+to hold the links, and read whether it re-learns. (2) The operator's second endpoint: take the brains that did best
+over four hours, save them, and resume them on a changed rig. Does a stable, performant brain adapt to something
+new, compared with a newborn brain that has known the change from its first tick?
+
+**The instrument: a brain in a file.** `PendulumCart2Brain::save` / `load` write and read everything the brain has
+learned and every running number: the prediction rule and its certainty, the cart rule, the furthest leans read,
+the random generator, the situation EPM (its own snapshot), and every situation's rule in the order the run holds
+them. Options are not in the file; they are the loading brain's. Bench: `--save DIR` writes `brain_<seed>.bin` at the
+end of each life, `--resume DIR` starts each seed from its file with no random commands first and in a world drawn
+anew (the disturbance, the hand and the taps use seed + 5000), `--seed_list a,b,c` picks seeds, and
+`--mass_share`, `--length2`, `--viscous` change the rig. Check that the file holds everything
+(`--through_file_at S`: mid-life the brain is written out and a brain built anew is read back in): the trace hash is
+that of the uninterrupted life in all four kinds tried.
+
+| brain | life | hash, uninterrupted | hash, through a file |
+|---|---|---|---|
+| stage D2 (no memory) | 8 seeds × 240 s | `5114e65e27f9e3e7` | `5114e65e27f9e3e7` |
+| with the second rule (§12.4) | 8 × 300 s | `b0ac479f9e89fef1` | `b0ac479f9e89fef1` |
+| stage D5 (credit by the stretch) | 8 × 400 s | `c6c6283126326c11` | `c6c6283126326c11` |
+| stage D7 (every tick) | 8 × 960 s | `4c5cb377da488e86` | `4c5cb377da488e86` |
+
+A file is read on the kind of machine that wrote it (the bytes are the memory's own).
+
+**Sizing the changes** (a signal, used only to choose sizes: 16 stage D7 brains of 30 minutes, resumed for 300 s;
+the ceiling is the regulator built from the true changed model, on the encoders, 8 seeds × 600 s). A change is
+usable if the ceiling still holds the links and the brain feels it.
+
+| change | ceiling: mean stretch (s), reaching the 60 s cap | resumed brains: median stretch, last 100 s (s) | one-tick rule error (deg) |
+|---|---|---|---|
+| none | 59.4, 79 of 80 | 2.69 | 0.110 |
+| upper weight 65% of the two (from 50%) | 60.0, 80 of 80 | 2.98 | |
+| upper weight 75% | 60.0, 80 of 80 | 2.30 | |
+| **upper weight 85%** | 49.7, 71 of 93 | **0.66** | 0.179 |
+| upper weight 30% | 58.9, 78 of 80 | 2.25 | 0.112 |
+| upper link 20 cm (from 30) | 60.0, 80 of 80 | 4.56 | 0.114 |
+| upper link 45 cm | 48.8, 59 of 94 | 2.10 | |
+| upper link 60 cm | 18.4, 11 of 255 | 1.92 | 0.114 |
+| **disturbance 0.45** (from 0.3) | 34.5, 37 of 134 | **1.86** | 0.127 |
+| disturbance 0.6 | 6.0, none | 1.44 | |
+| tap of 0.2 rad/s on both links every 2 s | 59.2, 78 of 80 | 2.62 | 0.112 |
+| **tap of 0.3 rad/s every 5 s** | 53.1, 71 of 86 | 2.62 | 0.109 |
+| tap of 0.5 rad/s every 10 s | 20.0, 6 of 233 | 2.66 | 0.109 |
+| tap of 0.5 or 1.0 rad/s every 2 s | 4.6 and 2.3, none | 2.46, 2.34 | |
+
+Two things to note. A shorter upper link and a slightly heavier upper weight make the task easier, and the brains
+do better at once. And the taps cannot bite on brains whose stretches last 2.6 s; they are sized for the four-hour
+brains, whose stretches last 10 to 20 s. Chosen: **upper weight 85%** (the rig's own motion changes),
+**disturbance 0.45** (the same rig, rougher), **a tap of 0.3 rad/s every 5 s** (the same rig, sudden events).
+
+**The design.** One stage D7 life of four hours on the rig as it was, 16 seeds, the life of §12.8 (same seeds, same
+length, so the same trace), every brain saved at the end. Then, per change: the 16 saved brains resumed on the
+changed rig for two hours (*old brains*), and 16 newborn brains living four hours on the changed rig from their first
+tick (*new brains*). The control is the 16 saved brains resumed on the unchanged rig. All 16 are resumed, so the
+three best are read against the rest and not only against the newborns; "best" is the mean stretch over the last
+half hour of the four.
+
+**A prediction, written before the runs.** The prediction rule is plain least squares with no forgetting: after
+720 000 ticks a new reading moves it by about one part in 720 000. On the heavier upper weight an old brain's rule
+should therefore stay wrong for hours while a newborn's is right within a minute, and the old brains should recover
+slowly or not at all, possibly ending below the newborns. On the two changes that leave the rig's motion alone the
+old brains' rule stays right, and they should keep most of their lead. The memory's rules have no such stiffness
+(imagined attempts move them every tick by the same step whatever their age).
+
+**Old brains, first results (2026-12-23; 16 saved four-hour brains resumed for two hours; all
+newborn brains are still to run).** The four-hour life reproduced §12.8's exactly (hash `8f8c6d778c387f16`,
+111 capped). The three best seeds by mean stretch over its last half hour are 6, 10 and 14 (21.9, 21.7, 21.1 s; the
+16 together 14.1 s, the worst 5.7 s).
+
+| resumed on | median stretch, first quarter hour (s) | last quarter hour (s) | mean, last quarter hour (s) | best three, mean, last quarter hour (s) | rule error (deg) |
+|---|---|---|---|---|---|
+| the unchanged rig | 9.08 | 8.74 | 14.59 | 20.1, 28.7, 28.9 | 0.108 |
+| upper weight 85% | 0.56 | 0.70 | 0.76 | 0.75, 0.76, 0.80 | 0.154 |
+| a tap of 0.3 rad/s every 5 s | 6.32 | 6.42 | 9.19 | 9.7, 7.3, 15.6 | 0.113 |
+| disturbance 0.45 | 2.72 | 3.08 | 3.95 | 4.3, 3.7, 5.5 | 0.128 |
+
+- **The unchanged rig.** The brains carry on at the level they left, in a world drawn anew, so the file and the
+  resume are sound. They also do not improve over the two hours; §13.2 takes that up.
+- **The heavier upper weight.** Every brain collapses to about half a second, the best three with the rest, and
+  gains a tenth of a second in two hours (with no command this rig falls in 0.34 s, the old one in 0.50 s;
+  8 seeds × 120 s). The prediction rule's error stays half as large again as on the old rig.
+  This is the direction predicted; whether it is *worse than a newborn* waits for the newborn brains.
+- **Taps.** Stretches shorten by about a third at once and do not move after that, up or down, over two hours.
+  The brains keep most of their level and learn nothing about the taps. Seed 10, one of the best three, declines
+  (16.6 s to 7.3 s); the other fifteen are level.
+- **The rougher disturbance.** Stretches fall to about a third of the unchanged rig's at once (median 2.72 s), and
+  this is the one change the old brains then learn on: the median rises to 3.08 s and the mean from 3.42 to 3.95 s
+  over the two hours, in 13 of the 16 seeds, with no stretch reaching the 60 s cap. The best three are in the upper
+  half and no more (seed 14 is the best of the 16 at 5.5 s; seed 10 declines again, 4.6 to 3.7 s). Thirty-minute
+  brains resumed on this rig in the sizing table gave a median of 1.86 s, so four hours on the old rig is worth
+  about a second here; the comparison with brains born on this rig waits for the four-hour newborns.
+- **Read together.** A change to how hard the rig is shaken is learned on; a sudden event every 5 s is survived and
+  not learned; a change to the rig's own motion is neither. What a brain was best at on the old rig says little
+  about how it does on a changed one: the best three lead only on the unchanged rig.
+
+**The newborn brains on the heavier upper weight (2026-12-24; 16 newborn brains, four hours on the changed rig from
+their first tick; hash `7477a6d3c29a8752`; the taps and the rougher disturbance are still running).**
+
+| half hour of life on the heavier weight | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| newborn brains, median stretch (s) | 1.14 | 1.66 | 1.96 | 2.02 | 2.00 | 1.94 | 1.88 | 1.80 |
+| newborn brains, mean stretch, worst to best seed (s) | 1.00 to 1.46 | 1.64 to 2.11 | 1.95 to 2.73 | 1.97 to 2.78 | 1.88 to 2.86 | 2.09 to 2.97 | 1.88 to 2.92 | 1.80 to 2.51 |
+| old brains, median stretch (s; two hours only; the mean of each pair of quarter-hour medians) | 0.58 | 0.63 | 0.67 | 0.70 | | | | |
+
+- **An old brain is far worse than a newborn on the changed rig, on every seed.** After two hours on the heavier
+  weight the old brains' median stretch is 0.70 s and the newborns' is 2.0 s; the best old seed (mean 0.85 s) is
+  below the worst newborn seed in its first half hour (1.00 s). Four hours of skill on the old rig is a cost of
+  1.3 s here and not a help. The prediction of this section is confirmed, and it is loud.
+- **The three best old brains are not special:** 0.75, 0.76 and 0.80 s, inside the range of the other thirteen.
+- **The newborns stop improving after two hours and then lose a little** (median 2.02 s in the fourth half hour,
+  1.80 s in the eighth; the mean is lower in the eighth than in the fourth in 14 of 16 seeds). No stretch reaches the cap. On the rig with
+  equal weights the same brain was at 5.4 s after two hours and still rising. So this rig is harder for the brain at
+  any age, and the brain's learning stops early on it; that is E3's question on a second rig.
+- The rule's one-tick error ends at 0.128° for the newborns and 0.154° for the old brains: the old rule is the
+  worse of the two after two hours of new readings, as predicted, but the gap in the rule is small beside the gap
+  in the stretches. What carries the rest is the second renew probe's question (§13.1).
+- Verdict for the heavier weight: **an old brain does not adapt to a change in the rig's own motion, and is
+  worse than starting again** (signal: n = 16 fixed seeds, one size of change, loud). Re-use context: this is the
+  brain with no forgetting anywhere; the verdict is about that brain.
+
+## 13. What the cart should still tell us before the microduck (operator's direction, 2026-12-23)
+
+The microduck is the next platform, and it is where this brain will be compared with reinforcement learning (RL)
+trained in simulation, the method behind today's best low-level robot control. A run on the duck costs far more
+than a run on the cart and has many more ways to mislead. This section lists what is cheap to learn on the cart and
+expensive to learn on the duck, in the order it will be done. Each item names the question, why the duck needs the
+answer, the experiment, and what the answer decides. Items are levers or instruments under the rules of this plan:
+one at a time, off by default, 16 or more seeds, a truth reading before a lever.
+
+**Where the cart brain stands** (two links, stage D7, 16 seeds): a median stretch of 9.5 s after four hours of life,
+rising in every half hour; a regulator given the true model holds 60 s. The brain has one motor, starts each
+attempt within 2° of upright, and has only ever lived on one rig.
+
+| # | Question | Why the duck needs it | State |
+|---|---|---|---|
+| E1 | Does a brain that has learned one rig adapt when the rig changes? | The claim against a frozen RL policy is learning on the body | running (§12.9) |
+| E2 | Which part of an old brain holds it back on a changed rig? | Decides what must be able to forget | read (§13.1): the rule's stiffness, a little; the old memory helps |
+| E3 | Where does learning stop on an unchanged rig, and what stops it? | "Steady improvement" has to hold for days on a robot | next |
+| E4 | Do varied starts teach recovery? | The duck is never placed within 2° of anything | planned |
+| E5 | How does choosing a command scale from one motor to several? | The duck has 14 joints | planned; the largest unknown |
+| E6 | What does standard RL reach on this same rig? | The comparison the duck is for, at a hundredth of the cost | needs an operator decision |
+| E7 | Can the brain see a fall coming, and how early? | A robot that steps off in time can run without a tether | planned, instrument |
+| E8 | What in the brain's code is specific to this rig? | A port, not a rewrite | planned, a reading of the code |
+| E9 | Can many lives feed one brain? | RL's lead is the amount of experience | design only |
+| E10 | Can the brain raise the links from hanging and hold them? | A plan of seconds with a move away first; life with no hand | proposed (§13.9), after E4 and E8 |
+
+### 13.1 E1 and E2: adapting, and what holds an old brain back
+
+E1 is stage D8. Its early reading (old brains only; the newborn brains have not run) is in §12.9: on the heavier
+upper weight the old brains drop to 0.6 s and gain a tenth of a second in two hours; under taps they drop by a third
+and stay there; on their own rig they hold their level.
+
+E2 follows whatever E1 shows on the heavier weight. An old brain has three learned parts: the prediction rule (no
+forgetting), the memory's rules for the command (moved every tick by imagined attempts), and the situation
+vocabulary with its frozen scaling. The experiment resumes the same saved brains on the heavier weight with one part
+at a time replaced by a newborn's: the prediction rule alone, the memory alone, both. Each arm is a thirty-minute
+run, since the collapse and any recovery show within minutes. The arm that recovers names the part. Only then one
+lever on that part, off by default (for the prediction rule: forgetting at a rate set from the rule's own recent
+error, not a constant). The single-pole brain already has such a lever (`relearn`, §11.12), and its cost there was
+some balance on the rig it knew; the same cost is to be read here on the unchanged rig.
+
+**E2, the reading (2026-12-23; the 16 saved four-hour brains resumed on the heavier upper weight for 30 minutes,
+`--renew`).** Bit 1 returns the prediction rule's certainty to a newborn's and keeps its weights, so new readings move
+it as they would a newborn's; bit 2 replaces the memory (situations and command rules) with an empty one.
+
+| renewed | median stretch, first 5 min (s) | last 5 min (s) | best seed's mean, last 5 min (s) | rule error (deg) | cart effort |
+|---|---|---|---|---|---|
+| nothing (§12.9; first and second quarter hour) | 0.56 | 0.60 | 0.68 | 0.154 | |
+| the rule's certainty | 0.60 | **0.72** | 1.04 | 0.140 | 90 |
+| the memory | 0.48 | 0.46 | 0.60 | 0.184 | 100 |
+| both | 0.52 | 0.62 | 1.14 | 0.139 | 105 |
+
+- **The rule's stiffness is a brake, and a small one.** With its certainty renewed the brain gains in 30 minutes
+  what it otherwise gained in two hours, rises in every five minutes, and its rule error falls from 0.154° to 0.140°.
+  It is still at 0.72 s.
+- **The old memory helps.** A brain with its memory emptied does worse than one that keeps it (0.46 s against 0.60
+  s) and does not improve in the half hour; with both renewed the brain sits between. What was learned about
+  commands on the old rig is worth keeping on the new one.
+- **No arm recovers,** so no single part is "the" one holding the brain back. Whether anything recovers on this rig
+  is the newborn brains' question (stage 3 of §12.9, running): if newborns also sit near 0.7 s after 30 minutes, this
+  rig is hard for the brain at any age and the lever is elsewhere.
+- Verdict: the forgetting lever on the prediction rule is justified as a small gain (PARTIAL, a signal at n = 16);
+  it is built after the newborn reading, which sets how much there is to recover.
+
+**E2 after the newborn reading (2026-12-24).** Newborns on the heavier weight have a median stretch of 1.14 s over
+their first half hour and 2.0 s after two hours (§12.9). An old brain with its rule's certainty and its memory both
+renewed is at 0.62 s after its half hour. So there is 0.5 s to 1.3 s to recover, and renewing the two parts the
+first probe named does not recover it: something else an old brain carries is holding it down. Three candidates
+remain in what a brain file keeps, and the second probe takes them one at a time (`--renew 7`, `--resume_babble`,
+both instruments, off by default, stage D2 hash `5114e65e27f9e3e7` unchanged):
+
+1. the rule's weights themselves (certainty renewed, but starting from the old rig's answer) and the brain's
+   reading of its own fall rate, which sets how much stillness is asked for (`--renew 7` renews these too);
+2. the minute of random commands a newborn has on the new rig and a resumed brain never gets
+   (`--resume_babble 60`), which shows the rule the rig's motion far from upright;
+3. both.
+
+Arms (16 seeds, 30 minutes, heavier weight): a newborn at the same bins; renew 7; renew 7 with random commands
+first; renew 3 with random commands first; random commands first and nothing renewed.
+
+First two arms read (2026-12-24; median stretch by five minutes of acting life):
+
+| arm | 1 | 2 | 3 | 4 | 5 | 6 | cart effort | rule error (deg) |
+|---|---|---|---|---|---|---|---|---|
+| newborn | 0.78 | 1.06 | 1.18 | 1.30 | 1.40 | 1.48 | 74 | 0.126 |
+| old brain, renew 3, random commands first | 0.86 | 1.10 | 1.24 | 1.34 | 1.38 | 1.46 | 76 | 0.126 |
+| old brain, renew 3, no random commands (first probe) | 0.52 | | | | | 0.62 | 105 | 0.139 |
+
+- **With a minute of random commands on the new rig, a renewed old brain is a newborn,** bin for bin. Without it
+  the same brain is at 0.62 s. What the old brain lacked is what the random minute gives: readings of the rig far
+  from upright and under large commands, which the brain's own careful driving never produces.
+- Not yet separated: whether the random minute is enough with nothing renewed (running), and whether the rule's
+  old weights matter at all (`--renew 7`; its first run crashed on a fault in the new option, fixed, rerunning).
+
+### 13.2 E3: where learning stops
+
+The control arm of D8 gave a result of its own: resumed on the unchanged rig for two more hours, the 16 brains did
+not improve (median 9.1 s in the first quarter hour, 8.7 s in the last). The four-hour curve of §12.8 was still
+rising at its end; from hour four to hour six it is flat, at about a seventh of what the true-model regulator
+holds. Two readings come before any lever:
+
+1. Is the stop real or a feature of the resume? The resumed world is drawn from another seed. One arm continues the
+   same sixteen lives to six hours without a file in between.
+2. What limits a six-hour brain? The probes of §12.4 and §12.8 on the saved brains: the memory's commands replaced
+   by the reference regulator's (is the memory the limit?), the search run on the true model (is the prediction
+   rule?), the imagined second graded against what happened (is the imagination?), and the vocabulary's size over
+   the last two hours (has it stopped growing?).
+
+### 13.3 E4: varied starts
+
+Each attempt begins with the hand placing both links within 2° of upright (a scaffold). The brain therefore
+practises staying up and rarely practises getting back from far away. The team behind the skateboarding humanoid
+(Bhatt et al., 2026) found the same in RL: a policy always started in the ideal stance learned the trick and never
+learned to get ready, and varying the start was what taught it. The arm: the hand places the links anywhere within
+a wider cone (10°, then 20°), sized first on the true-model regulator as in §12.9. Read on both rigs: stretches from
+near starts, the share of far starts recovered, and the tap test of D8. A brain raised on varied starts that
+shrugs off taps would be the loud result.
+
+**First reading (2026-12-24; 8 seeds; stage D7 brain; a 30-minute life with the hand placing the links within 2°,
+5° or 10°, each brain then saved and resumed for 10 minutes with the hand at 2° and at 5°; `--start_deg`,
+`--save`, `--resume`; run directory `~/xaq_pcart_runs/e4`).** The true-model regulator on the encoders holds 13 of
+20 starts at 5° and 8 of 20 at 10° (§12.2), so 10° is past what can be held half the time.
+
+| life lived with the hand at | median stretch in that life, first and last 5 min | attempts in the life | tested at 2°: median, mean (s) | tested at 5°: median, mean (s) |
+|---|---|---|---|---|
+| 2° | 1.56, 2.40 s | 6 444 | 2.56, 3.03 | 1.78, 2.22 |
+| 5° | 1.20, 1.84 s | 8 100 | 2.76, 3.40 | 1.90, 2.45 |
+| 10° | 0.78, 0.90 s | 13 857 | 2.52, 3.00 | 1.80, 2.30 |
+
+- **A wider start costs nothing later.** A brain raised at 10° has stretches under a second for its whole life and
+  twice as many falls, and on the common test it ties the brain raised at 2° at both test angles.
+- **5° leads at both test angles, by less than the spread between seeds** (mean 3.40 s against 3.03 s at 2°, seed
+  means 2.8 to 5.0 against 2.5 to 3.7). A signal at most at n = 8; it ties until run at 16 or more.
+- **No brain is better at the angle it was raised at.** Raising at 5° does not buy more at the 5° test than at the
+  2° test. What transfers is the general skill near upright, and the wide starts add no skill of getting back.
+- Read with §13.9: the brain does not yet learn recovery from being started further out, at these angles and this
+  life length. The graded start as a route to the swing-up is therefore not supported by this reading. The lever
+  it leaves is the one §13.9 named first, a plan longer than the look-ahead.
+- Verdict: **NULL at this power** (8 seeds, 30 minutes, the test itself goes on learning for its 10 minutes).
+  Re-use context: retry with a longer life, with starts given a turning rate as well as an angle, and with the tap
+  test of D8 as the reading; and once the brain has a second motor, where the regulator holds from 20°.
+
+### 13.4 E5: more than one motor
+
+Today the brain chooses one number per tick. It draws 400 candidate command sequences and the memory proposes one
+command per situation. On the duck a command is 14 numbers, and a search that needs 400 draws for one may need far
+more for several. The cart can answer this cheaply with a second motor: a small torque at the joint between the
+links. Stages: the rig with the second motor and its truth reading (does the true-model regulator use it, and how
+much easier is the task); then the brain unchanged except for the width of its command; then the read-out the duck
+needs, which is how hold time falls as the draws are cut from 400 to 100 to 25 with one motor and with two. If the
+search does not scale, the memory has to carry more of the choice and the search less, and that is a design
+decision better taken on the cart.
+
+**E5, stage 0: the rig with a second motor and its truth reading (2026-12-23; n = 20 seeds × 60 s, disturbance 0.3;
+instruments only, no brain).** `PendulumCart2Params::joint_max` (0 = no second motor, the default; the rig's gates
+pass with it off) adds a motor at the joint. Its command is the torque over the upper weight's mass and the upper
+link's length, in m/s², so that 5 m/s² is the torque that holds the upper link still at a lean of about 30°.
+`PendulumCart2Reference2` is the regulator for the two commands, from the true model as before. Bench:
+`pendulum_cart2_bench --row --controller lqr2_enc --joint_max 5`.
+
+| the regulator, on the encoders | start within 2°: held 60 s, of 20 | 5° | 10° | 20° | tap 0.5 rad/s every 10 s | tap 1.0 | tap 2.0 | cart command, RMS (m/s²) | joint command, RMS |
+|---|---|---|---|---|---|---|---|---|---|
+| cart alone | 20 | 13 | 8 | 4 | 1 | 0 | 0 | 7.1 | |
+| cart and joint, limit 2 m/s² | 20 | 20 | 20 | 11 | | | | 2.3 | 0.46 |
+| cart and joint, limit 5 | 20 | 20 | 20 | 20 | 20 | 20 | 0 | 2.3 | 0.46 |
+| cart and joint, limit 15 | 20 | 20 | 20 | 20 | 20 | 20 | 0 | 2.3 | 0.48 |
+
+With the model in hand the second motor turns a narrow task into a wide one: every start within 20° is held, taps
+three times the size are survived, and the cart is worked a third as hard. The joint motor itself does little
+(under a tenth of its limit). So for the brain the two-motor rig is an easier body with a harder choice: two numbers
+per tick instead of one. That is the duck's condition, and it separates the two things one motor confounds, the
+difficulty of the task and the width of the command. Next stage: the brain with a command two wide.
+
+### 13.5 E6: the RL reference on the same rig
+
+An instrument, never part of the brain: a standard RL method (PPO) trained on this rig in simulation, given the
+same readings the brain gets and a reward for keeping the links up. Two numbers are read against the brain. First,
+the experience needed to reach a given hold time. Second, the hold time after each of D8's changes, with the policy
+frozen and with it allowed to keep training. This shows, on our own bench, how far ahead RL is in skill and whether
+the brain is ahead in adapting. It needs an RL library and PyTorch, which are not installed on this machine;
+installing them is the operator's decision.
+
+### 13.6 E7: seeing a fall coming
+
+An instrument, no behaviour changed. From the brain's own numbers (the cost of its best imagined second, the
+prediction rule's recent error, the situation's novelty), how long before a fall can the fall be called, at what
+rate of false alarms? The truth is the falls themselves. If the fall can be called a few tenths of a second ahead,
+the same signal is what a robot would use to step off.
+
+### 13.7 E8 and E9: the port and the scale
+
+E8 is a reading of the code: list what in `PendulumCart2Brain` and `PendulumCart2Recall` is written for this rig
+(the 25 features of the prediction rule, the six numbers that make a situation, the single command) and what is
+already general, so the duck gets a port and the list of what to make general first.
+
+**E8, the reading (2026-12-23).** The memory is close to general already; the brain around it is written for this rig.
+
+| part | what is written for this rig | what a port needs |
+|---|---|---|
+| prediction rule (`features`, 25 of them) | hand-chosen terms in the sine and cosine of each link's angle, the angle between the links, and the command, two outputs | a rule whose inputs are found, not chosen: per-situation linear rules over the raw readings (the form §11.6 measured on one pole), so no term is written by hand |
+| the error (`tick_error`) | "both links up and still, cart near the middle", as four named terms | the expectation as a vector of preferred readings with a weight each, handed in by the body |
+| the situation (`state`, six numbers) | the six are chosen by hand; the number six is a constant of the memory (`Z`) | the width as a parameter; the body hands in the vector |
+| the memory's rule per situation | one command (a scalar `u`), seven weights | a command of any width: one row of weights per motor |
+| the search | sequences of one number, 400 of them | E5 decides its form |
+| the situation EPM, its scaling, the imagined attempts, save and resume | nothing | nothing |
+
+The first row is the deepest. A hand-written feature list is the kind of knowledge of the body this project means
+the brain to earn, and on the duck nobody can write it. It is also tied to E2: per-situation prediction rules are one
+of the two candidate answers to an old brain that cannot re-learn.
+
+**E8a: a prediction rule nobody wrote (2026-12-23; a signal: 10 seeds teach, 10 grade; instruments, no brain).**
+Three readers added to the stage D1 bench (`pendulum_cart2_d1`, §12.2's protocol unchanged): `raw`, one linear rule
+over the readings as they come (the two encoders' angles, their last changes, the two commands; no sine, no cosine,
+no products); `raw+p`, the same with the rule's own last error; and `raw+p, by situation`, a real EPM over the four
+readings with one such rule per situation it earns. RMS error in degrees against the true angles, lower link / upper
+link.
+
+| reader | inputs | falls, 1 min each seed: 5 ticks ahead | 12 ticks | falls, 10 min: 5 ticks | 12 ticks | tumbling, 10 min: 5 ticks | 12 ticks |
+|---|---|---|---|---|---|---|---|
+| the hand-written rule (`coupled_d+p`, the brain's) | 25 | 0.68 / 0.67 | 2.52 / 2.58 | 0.68 / 0.68 | 2.41 / 2.60 | 10.6 / 15.4 | 183 / 455 |
+| one raw rule (`raw+p`) | 9 | 1.27 / 2.35 | 9.0 / 19.6 | 1.25 / 2.32 | 8.8 / 19.1 | 21.1 / 27.6 | 63 / 83 |
+| **raw, one rule per situation** | 9 each | 0.68 / 0.73 | 2.70 / 2.56 | **0.59 / 0.58** | **2.18 / 2.17** | **9.2 / 13.5** | **30 / 50** |
+| the true model from the readings | | 1.65 / 0.83 | 4.06 / 2.33 | 1.65 / 0.83 | 4.03 / 2.38 | 5.3 / 7.3 | 17.5 / 26.9 |
+| the true model from the true state (floor) | | 0.31 / 0.32 | 1.37 / 1.41 | 0.31 / 0.32 | 1.38 / 1.42 | 0.31 / 0.34 | 1.29 / 1.58 |
+
+Situations earned: 99 after one minute a seed, 263 after ten, 313 when tumbling.
+
+- After one minute of falls the per-situation raw rules equal the hand-written rule. After ten they are better, and
+  better at 12 ticks than the true model started from the encoder readings. The hand-written rule does not improve
+  with more data; the per-situation rules do, because the vocabulary keeps growing.
+- One raw rule alone is two to seven times worse, so the situations carry the result, not the raw inputs.
+- When the links tumble, the hand-written rule rolled 12 ticks ahead runs away (183° and 455°); the per-situation
+  rules do not.
+
+This is the form a port needs, and it is §11.6's single-pole result holding on two links. It has not driven a brain:
+the next step is the brain's prediction rule replaced by this one, off by default, read against stage D7 at 30
+minutes, and then read on the heavier weight, where rules that are local may also re-learn locally (E2).
+
+**E8b: the brain on the rule nobody wrote, first reading (2026-12-23; a signal, 8 seeds × 240 s, no memory, the stage
+D2 brain).** `SituationRule.hpp` is the reader of E8a as a class with its widths given at construction (nothing in it
+names a pendulum). `PendulumCart2BrainOptions::rule_kind = 1` (bench `--rule_kind 1`) has the brain predict with it;
+0, the default, leaves every number as it was (hash `5114e65e27f9e3e7`, the stage D2 life's). A brain with
+`rule_kind 1` cannot be written to a file yet.
+
+| the brain's prediction rule | median stretch (s) | mean (s) | cart command, RMS (m/s²) | one-tick rule error (deg) |
+|---|---|---|---|---|
+| written for the rig, 25 terms | 1.50 | 1.63 | 13.2 | 0.114 |
+| nobody's: raw readings, one rule per situation | 1.32 | 1.41 | 32.8 | 0.117 |
+
+The brain acts on it at once, a little below the hand-written rule and working the cart much harder. Why the cart is
+worked harder is not yet read (the search may be exploiting a rule that changes at each situation's border). Next:
+stage D7 on it for 30 minutes, 16 seeds.
+
+E9 is a design question recorded here so it is not lost: RL's lead comes largely from thousands of simulated lives
+at once. Whether several lives can feed one brain (one memory written by many rigs, or saved brains merged) decides
+whether this brain can use simulation at that scale. No experiment is planned until E3 says what limits one life.
+
+### 13.8 Order
+
+E1 finishes on its own (about a day of machine time for the newborn brains). E2 and E3's readings are short and run
+as soon as cores are free. E4 and E7 are small builds. E5 is the largest build and the most useful for the duck. E6
+waits on the operator. The duck opens when E2, E3 and E5 have answers; E4, E6 and E7 can overlap with it.
+
+### 13.9 E10: from hanging (operator's question, 2026-12-23)
+
+Raising the links from hanging and holding them is far harder than holding, and it tests three things the holding
+task cannot. No command inside the 0.32 s look-ahead brings hanging links nearer upright, so the cart has to swing
+them away first, several times: the move-away-first case of §12.4 at full scale, and a direct test of whether the
+memory and the imagined attempts extend the horizon. Hanging is where the rig rests, so a fall resets itself and the
+hand of §12 (a scaffold) is gone. And the whole task lives far from upright, where the hand-written prediction rule
+runs away and the raw per-situation rule of §13.7 does not.
+
+- **The error.** The one preference the brain already has, upright. The memory credits a situation by how near
+  upright the seconds after it came, so a swing that reaches 90° scores above one that reaches 60° from the first
+  minute. An energy term added to the cost is the textbook method and is not used: it is the answer written in.
+- **Stage 0, a truth reading (instrument).** A planner given the true model: can it raise the links at all inside
+  the rail and the 15 m/s² limit, one link and two, cart only and with the joint motor of §13.4? This sizes the task
+  before any brain is graded on it.
+- **One link is already done.** Stage P5 (§11.10) raised the single pole from hanging by descent of the same
+  preference, with a 32-tick look-ahead and stillness asked only as far as the pole is up: WORKING, n = 20, first hold
+  3.3 s. So this stage is about two links only, and it starts from P5's two changes.
+- **Stage 1.** Two links, cart only: the D2 brain with P5's two changes, then stage D7's memory.
+- **Stage 2.** Two links with the joint motor (needs E5's two-wide command).
+- **Metrics.** The highest point reached per attempt and the time held upright, read together: height alone is
+  satisfied by spinning the links over the top.
+- **Expectation, written before the runs.** Two links with the cart alone: a rise without a
+  catch, since the brain holds only from within about 2° and the true-model regulator holds 4 of 20 from 20°. Two
+  links with the joint motor: open. A failure still reads how far prediction holds off upright, whether credit
+  carries a plan of seconds, and whether a life with no hand learns.
+- **Depends on** E4 (a wider catch) and E8 (the rule that holds away from upright), so it follows them.
+
+**Stage 0, the truth reading (2026-12-23; `pendulum_cart2_swingup`, an instrument).** A planner given the true model
+without its disturbance (the iterative linear-quadratic method on the tick map, from sinusoidal first guesses; the
+plan limited to 12 of the drive's 15 m/s²) finds a plan of 4 s that ends within 0.3° of upright and still: peak cart
+position 0.31 m of the 0.40 m, peak speed 1.2 of 1.5 m/s, RMS command 4.3 m/s². The plan is then followed from the
+true state on the disturbed rig (disturbance 0.3, 20 seeds), re-planned every 5 ticks, and handed to the regulator of
+§12.1 within 14° of upright; when a plan runs out with no hand-over a new one is made from where the links are.
+
+| rig | plans allowed | links raised | held through the last 5 s | mean time to the hand-over (s) |
+|---|---|---|---|---|
+| cart alone, no disturbance (3 seeds) | 1 | 3 of 3 | 3 of 3 | 2.7 |
+| cart alone (10 seeds) | 1 | 6 of 10 | 4 of 10 | 3.4 |
+| cart alone | 5 | 18 of 20 | **16 of 20** | 10.3 |
+| cart and joint motor (limit 5) | 1 | 14 of 20 | 14 of 20 | 3.8 |
+| cart and joint motor (limit 5) | 5 | 20 of 20 | **20 of 20** | 5.0 |
+| cart alone, upper weight 85% | 5 | 19 of 20 | 14 of 20 | 8.6 |
+
+- **The task is possible on this rig with one motor,** inside the rail and the drive, in about 3 s.
+- **Under the bench's disturbance one attempt is a coin's toss even with the true model** (4 of 10), and repeated
+  attempts are what make it reliable (16 of 20 within five). A brain graded on this should be graded on a life of
+  attempts, not on one.
+- **The joint motor makes it dependable** (20 of 20), as it did for varied starts in §13.4.
+- The planner is one of many; a better follower could raise these counts. They are a floor on what is possible.
+
+**Stage 1, first reading: the brain from hanging (2026-12-23; 8 seeds, 60 s of random commands from hanging, then
+300 s acting; `pendulum_cart2_d2 --hanging`, the links never placed; no memory).** Two options were added, both off
+by default and the stage D2 hash `5114e65e27f9e3e7` unchanged with them off: `--hanging` (the session starts hanging
+and no hand ever acts) and `--still_gate 1` (stillness weighed by `(1 + cos lean1)(1 + cos lean2) / 4`, stage P5's
+change). Height is `(cos lean1 + cos lean2) / 2`: -1 hanging, +1 upright.
+
+| arm | mean height, first and last minute | both links above horizontal | both within 10° of upright | cart effort (mean u², of 225) | rule error (deg) |
+|---|---|---|---|---|---|
+| as built (look-ahead 16 ticks) | +0.06, -0.05 | 30% | 0.7% | 131 | 0.56 |
+| stillness gated | +0.09, +0.05 | 35% | 1.1% | 146 | 1.40 |
+| gated, look-ahead 32 | +0.11, +0.10 | 34% | 0.5% | 112 | 0.89 |
+| gated, look-ahead 32, raw rule by situation | -0.07, +0.04 | 28% | 0.5% | 98 | 1.24 |
+| gated, look-ahead 48 in blocks of 4 | +0.06, +0.09 | 32% | 0.5% | 79 | 0.80 |
+
+- **Raising the links is not the hard part.** Every arm, the unchanged brain included, throws the links over the
+  top: every seed reaches a height above 0.9 in every minute, and both links are above horizontal a third of the time.
+- **Nothing is caught.** Both links are within 10° for half a percent of the time, in passing. The cart is worked at
+  a third to two thirds of its limit throughout, against 13 when the brain holds placed links.
+- **None of P5's changes moves it,** and no arm improves over five minutes except the raw rule's mean height, a
+  little. The one-pole brain needed a look-ahead as long as its catch; here the catch from a tumble is one the
+  true-model regulator itself makes only on some attempts.
+- **The rule is asked for more than it learned.** Its one-tick error is 0.6° to 1.4° here against 0.11° near
+  upright.
+- Verdict: **NULL at this power** for look-ahead alone, as expected. Next arm: the memory of stage D7 in the same
+  life, since a catch is a strategy that a third of a second of search cannot find.
+
+**Stage 1, second reading: the memory of stage D7 from hanging (2026-12-24; 8 seeds, 60 s of random commands, then
+30 minutes acting; `--hanging --still_gate 1 --recall --recall_credit 2 --imagine_block 1`, look-ahead 16).** A
+stretch here is the time both links stay within 45° of upright, with no hand.
+
+| arm | mean height, first and last 5 min | both above horizontal, first and last | both within 10°, first and last | mean stretch within 45°, first and last | cart effort | rule error (deg) |
+|---|---|---|---|---|---|---|
+| memory, hand-chosen rule | +0.07, +0.08 | 35%, 33% | 1.1%, 0.6% | 0.11 s, 0.13 s | 96 | 1.07 |
+| memory, raw rule by situation | +0.00, +0.04 | 32%, 31% | 0.8%, 0.5% | 0.09 s, 0.11 s | 86 | 0.98 |
+
+- **The memory does not find the catch in 30 minutes.** The time within 10° falls a little, the mean stretch within
+  45° rises by two hundredths of a second, and no seed holds for a fifth of a second on average in any bin. The
+  links pass through upright about 2 000 times in each five minutes (8 seeds), so the brain has thousands of
+  near-misses and no catch among them.
+- **Why the memory has nothing to climb.** At stage D5 to D7 the memory improved because every attempt began from a
+  placed start where the look-ahead already held for a second or more, so some attempts were better than others in
+  a graded way. Here every pass ends in about a tenth of a second whatever the brain does, because the links arrive
+  with a speed the cart cannot cancel inside its travel. The error has no slope at the place the memory is asked to
+  descend it.
+- **What stage 0 says the missing piece is.** The true-model swing-up does not tumble and catch. It plans the
+  arrival: both links reach upright slowly and together, and the catch is then the ordinary hold. Our brain's
+  look-ahead of a third of a second cannot shape an arrival that is decided seconds earlier.
+- Verdict: **NULL at this power** for the memory as built (8 seeds, 30 minutes, one start). Re-use context: retry
+  once the brain can prefer a slow arrival, which needs either a longer plan made of remembered pieces (the memory
+  rolled forward in situations, plan §13's layer above the look-ahead) or a graded start (E4: links placed at
+  wider and wider angles and speeds, so the catch region grows from where the brain already holds). The second is
+  the cheaper next lever and is a scaffold, named as one.

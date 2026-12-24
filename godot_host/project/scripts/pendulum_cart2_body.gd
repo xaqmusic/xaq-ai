@@ -22,6 +22,8 @@ extends Node3D
 ##   d5_stretch_credit     stage D5  the memory adjusted by pairs of whole attempts (launcher only; no key)
 ##   d6_imagined_attempts  stage D6  the memory adjusted by attempts rolled through the brain's own prediction rule (launcher only; no key)
 ##   d7_imagined_every_tick  stage D7  the same, the imagined memory renewing its command every tick as the real one does (launcher only; no key)
+##   d8_veteran            stage D8  a saved four-hour-old stage D7 brain put back on its rig (launcher only; OGMA_PCART2_BRAIN = another file)
+##   d8_veteran_heavier    stage D8  the same saved brain on a rig whose upper weight is 85% of the two (OGMA_PCART2_MASS_SHARE = another share)
 ##
 ## Keys   1-9, 0, minus and equals the modes above, in that order (the life starts again)   P place the links   T tap both links 0.2 rad/s
 ##        G run 1 / 2 / 4 / 8 times faster than the clock
@@ -38,12 +40,16 @@ extends Node3D
 ##        The launcher's "Pendulum cart" entry sets these same keys.  ESC opens the pause overlay (back to the launcher).
 
 const MODES: Array[String] = ["d0_rest", "d0_one_link", "d0_reference", "d0_reference_encoder", "d1_babble", "d2_brain", "d2_no_coupling",
-	"d3_value_handed", "d3_value_followed", "d3_value_plans", "d4_recall", "d4_recall_teacher", "d5_stretch_credit", "d6_imagined_attempts", "d7_imagined_every_tick"]
+	"d3_value_handed", "d3_value_followed", "d3_value_plans", "d4_recall", "d4_recall_teacher", "d5_stretch_credit", "d6_imagined_attempts", "d7_imagined_every_tick", "d8_veteran", "d8_veteran_heavier"]
 const DRIVER: Dictionary = {"d0_rest": "rest", "d0_one_link": "one_link", "d0_reference": "reference",
 	"d0_reference_encoder": "reference_encoder", "d1_babble": "babble", "d2_brain": "brain", "d2_no_coupling": "brain",
-	"d3_value_handed": "brain", "d3_value_followed": "brain", "d3_value_plans": "brain", "d4_recall": "brain", "d4_recall_teacher": "brain", "d5_stretch_credit": "brain", "d6_imagined_attempts": "brain", "d7_imagined_every_tick": "brain"}
+	"d3_value_handed": "brain", "d3_value_followed": "brain", "d3_value_plans": "brain", "d4_recall": "brain", "d4_recall_teacher": "brain", "d5_stretch_credit": "brain", "d6_imagined_attempts": "brain", "d7_imagined_every_tick": "brain", "d8_veteran": "brain", "d8_veteran_heavier": "brain"}
 # Stage D4: which memory of what was done the brain has (PendulumCart2Node.set_brain_recall).
-const RECALL_KIND: Dictionary = {"d4_recall": 1, "d4_recall_teacher": 2, "d5_stretch_credit": 3, "d6_imagined_attempts": 4, "d7_imagined_every_tick": 5}
+const RECALL_KIND: Dictionary = {"d4_recall": 1, "d4_recall_teacher": 2, "d5_stretch_credit": 3, "d6_imagined_attempts": 4, "d7_imagined_every_tick": 5, "d8_veteran": 5, "d8_veteran_heavier": 5}
+# Stage D8: a brain from a file takes over at the start (PendulumCart2Node.load_brain), and the upper weight's share of
+# the two weights it then meets (0 = the rig as it was, 0.5).
+const VETERAN_SHARE: Dictionary = {"d8_veteran": 0.0, "d8_veteran_heavier": 0.85}
+const VETERAN_FILE: String = "res://assets/pcart2/veteran_best.bin"
 # Stage D3: which longer view the brain has (PendulumCart2Node.set_brain_value) and the look-ahead measured with it.
 const VALUE_KIND: Dictionary = {"d3_value_followed": 1, "d3_value_plans": 2, "d3_value_handed": 3}
 const VALUE_HORIZON: Dictionary = {"d3_value_handed": 8}
@@ -63,6 +69,8 @@ const LABELS: Dictionary = {
 	"d5_stretch_credit": "stage D5: THE BRAIN's memory adjusted by pairs of whole attempts, keeping the side that was followed by less error",
 	"d6_imagined_attempts": "stage D6: THE BRAIN's memory adjusted on every tick by attempts imagined one second ahead through its own prediction rule",
 	"d7_imagined_every_tick": "stage D7: THE SAME, and in the imagined attempts the memory renews its command every tick, as it does on the rig",
+	"d8_veteran": "stage D8: A SAVED BRAIN, four hours old (the stage D7 brain of the best seed), put back on the rig it grew up on",
+	"d8_veteran_heavier": "stage D8: THE SAME SAVED BRAIN on a changed rig: the upper weight is 85% of the two weights (it grew up with 50%)",
 }
 # What the bench measured for each mode (plan §12.1 to §12.3; disturbance 0.3, placed within 2 degrees).
 const MEASURED: Dictionary = {
@@ -81,6 +89,8 @@ const MEASURED: Dictionary = {
 	"d5_stretch_credit": "bench: stretches shorten slowly (about 1.1 s to 0.9 s over 30 minutes); the rules wander more than they learn",
 	"d6_imagined_attempts": "bench: stretches lengthen steadily on every seed, from 1.5 s to 2.1 s over 30 minutes and 3.1 s over 90, still rising",
 	"d7_imagined_every_tick": "bench: stretches lengthen faster, from 1.7 s to 4.8 s over 90 minutes (stage D6: 3.1 s), at about twice the cart effort",
+	"d8_veteran": "bench: (being measured, plan section 12.9)",
+	"d8_veteran_heavier": "bench: (being measured, plan section 12.9)",
 }
 const SPEEDS: Array = [1, 2, 4, 8]
 const REST_S: float = 0.52       # the median stretch with no command (plan §12.3), drawn on the chart
@@ -98,6 +108,7 @@ var _max_ticks: int = 0
 var _done: bool = false
 var _shot: String = ""
 var _tap_sign: float = 1.0
+var _brain_note: String = ""
 
 var _cart: MeshInstance3D
 var _p1: Node3D
@@ -131,7 +142,16 @@ func _start() -> void:
 	rig.set_brain_options(int(VALUE_HORIZON.get(mode, _horizon)), 400, mode != "d2_no_coupling")
 	rig.set_brain_value(int(VALUE_KIND.get(mode, 0)))
 	rig.set_brain_recall(int(RECALL_KIND.get(mode, 0)))
-	rig.configure(DRIVER[mode], _seed, _disturbance, _babble, _start_deg, 60.0)
+	var veteran: bool = VETERAN_SHARE.has(mode)
+	rig.set_rig(float(_env("OGMA_PCART2_MASS_SHARE", str(VETERAN_SHARE.get(mode, 0.0)))), 0.0)
+	rig.configure(DRIVER[mode], _seed + (5000 if veteran else 0), _disturbance, 0.0 if veteran else _babble, _start_deg, 60.0)
+	_brain_note = ""
+	if veteran:
+		var path: String = ProjectSettings.globalize_path(_env("OGMA_PCART2_BRAIN", VETERAN_FILE))
+		if not rig.load_brain(path):
+			_brain_note = "NO SAVED BRAIN at %s: this is a newborn stage D7 brain" % path
+			push_warning(_brain_note)
+			rig.configure(DRIVER[mode], _seed, _disturbance, _babble, _start_deg, 60.0)
 	_acc = 0.0
 
 func _physics_process(delta: float) -> void:
@@ -294,7 +314,7 @@ func _draw() -> void:
 	var efold: float = rig.brain_efold_ticks()
 	_label.text = "\n".join([
 		"PENDULUM CART, TWO LINKS   %s" % LABELS.get(mode, mode),
-		"%s" % MEASURED.get(mode, ""),
+		"%s" % (MEASURED.get(mode, "") if _brain_note == "" else _brain_note),
 		"t = %.1f s   %s   disturbance %.2f rad/s per sqrt(s)   placed within %.1f deg%s" % [rig.ticks() * dt, phase, rig.disturbance(), _start_deg,
 			("   RUNNING %d x THE CLOCK ([G])" % SPEEDS[_speed_i]) if _speed_i > 0 else ""],
 		"",
@@ -305,7 +325,7 @@ func _draw() -> void:
 		"the brain's rule: learned from %d readings   one tick ahead it is off by %.3f deg   by it a small lean grows e-fold in %s" % [
 			rig.brain_learned(), rig.brain_error_deg(), ("%.1f ticks" % efold) if efold > 0.0 else "(not yet)"],
 		("its plan:         where the memory has a rule it imagines 50 ticks ahead   summed error of the attempt it favoured %.3f   mean over its attempts %.3f   (green: the first %d ticks)" % [
-			rig.brain_cost(), rig.brain_candidate_mean(), rig.brain_horizon()]) if show_plan and mode in ["d6_imagined_attempts", "d7_imagined_every_tick"] else
+			rig.brain_cost(), rig.brain_candidate_mean(), rig.brain_horizon()]) if show_plan and int(RECALL_KIND.get(mode, 0)) >= 4 else
 		("its plan:         looks %d ticks ahead   summed error of the plan it chose %.3f   of a candidate at random %.3f   (green: where it expects the links)" % [
 			rig.brain_horizon(), rig.brain_cost(), rig.brain_candidate_mean()]) if show_plan else "its plan:         (the brain is not driving)",
 		("longer view:      of the plan's summed error, %.3f is the prediction of what follows where the plan ends%s" % [rig.brain_plan_tail(),

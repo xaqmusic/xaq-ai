@@ -24,6 +24,12 @@
 //   coupled_d     the same plus the angle between the links: its (sin, cos), the changes times its cos, and the squared
 //                 changes times its sin
 //   coupled_d+p   the same plus the rule's own last error on each link (the "own prior" of §11.5)
+//   raw           (plan §13.7, E8) one rule over the readings as they come, nothing chosen by hand: the two encoders'
+//                 angles, their last changes, the two commands.  No sine, no cosine, no products.
+//   raw+p         the same plus the rule's own last error on each link
+//   raw+p, by situation   a real EPM over the four readings (each over its own spread, taken from the first teaching
+//                 seed) and one raw+p rule per situation; a state whose nearest situation has under 30 readings uses
+//                 the one rule.  [--mie 0.3] is the EPM's min_insertion_error.
 //   model, read   the true model started from the encoders' angles and differenced rates
 //   model, true   the true model started from the true state: the floor that only the disturbance leaves
 //
@@ -31,10 +37,15 @@
 
 #include "ogma/body/PendulumCart2.hpp"
 #include "ogma/body/PendulumCartReference.hpp"
+#include "ogma/InProcessBus.hpp"
+#include "ogma/Topics.hpp"
+#include "ogma/modules/EPM.hpp"
 
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <map>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -104,13 +115,18 @@ struct Rls {
     }
 };
 
-enum Kind { SEPARATE, COUPLED, COUPLED_D, COUPLED_DP };
-const char* kind_name(Kind k) { return k == SEPARATE ? "separate" : k == COUPLED ? "coupled" : k == COUPLED_D ? "coupled_d" : "coupled_d+p"; }
+enum Kind { SEPARATE, COUPLED, COUPLED_D, COUPLED_DP, RAW, RAW_P, RAW_NODES };
+const char* kind_name(Kind k) { return k == SEPARATE ? "separate" : k == COUPLED ? "coupled" : k == COUPLED_D ? "coupled_d" : k == COUPLED_DP ? "coupled_d+p" : k == RAW ? "raw" : k == RAW_P ? "raw+p" : "raw+p, by situation"; }
 
 // Features.  d1, d2: the last change of each angle; a: the acceleration over the coming tick; ap: over the one just ended;
 // e1, e2: the rule's own error on the change it has just measured.  `link` selects the link for the separate rule.
 int features(Kind k, int link, double q1, double q2, double d1, double d2, double a, double ap, double e1, double e2, double* f) {
     int n = 0;
+    if (k >= RAW) {            // the readings as they come: pivot encoder, joint encoder, their last changes, the commands
+        f[n++] = 1.0; f[n++] = std::remainder(q1, 2.0 * M_PI); f[n++] = std::remainder(q2 - q1, 2.0 * M_PI); f[n++] = d1; f[n++] = d2 - d1; f[n++] = a; f[n++] = ap;
+        if (k != RAW) { f[n++] = e1; f[n++] = e2; }
+        return n;
+    }
     auto one = [&](double q, double d) {
         const double s = std::sin(q), c = std::cos(q);
         f[n++] = s; f[n++] = c; f[n++] = d; f[n++] = a * s; f[n++] = a * c; f[n++] = ap * s; f[n++] = ap * c;
@@ -125,12 +141,55 @@ int features(Kind k, int link, double q1, double q2, double d1, double d2, doubl
     return n;
 }
 
+// A real EPM over the four readings, and the rule of each situation it earns.
+struct Situations {
+    static constexpr int Z = 4;
+    ogma::InProcessBus bus; ogma::EPM epm; uint64_t tick = 0; double scale[Z] = {1, 1, 1, 1};
+    struct Node { float proto[Z] = {}; std::unique_ptr<Rls> rule; double n = 0; };
+    std::map<int, Node> nodes; int node_count = 0, baked = 0;
+    explicit Situations(double mie) {
+        epm.set_id("epm_d1_situation");
+        epm.on_setup(&bus, ogma::ParamMap{
+            {"modality_group", std::string("pcart2")}, {"modality_name", std::string("d1")},
+            {"encoder_kind", std::string("identity")}, {"input_topic", std::string("obs.pcart2.d1")},
+            {"projection_dim", int64_t{Z}}, {"subtract_descending_prediction", false},
+            {"baking_threshold", int64_t{50}}, {"min_insertion_error", mie},
+            {"health_death_spares_baked", true},
+        });
+    }
+    static void z_of(const double* f, double* z) { for (int i = 0; i < Z; ++i) z[i] = f[i + 1]; }
+    int observe(const double* f) {
+        double z[Z]; z_of(f, z);
+        Eigen::VectorXf v(Z); for (int i = 0; i < Z; ++i) v(i) = static_cast<float>(z[i] * scale[i]);
+        ++tick; bus.begin_tick(tick);
+        auto c = std::make_shared<ogma::ConsensusToken>(); c->tick_id = tick; c->producer_id = "pcart2"; c->fused_embedding = v;
+        bus.publish("obs.pcart2.d1", c); epm.tick(tick); bus.end_tick();
+        auto tok = std::dynamic_pointer_cast<const ogma::RealityToken>(bus.last_value("reality.pcart2.d1"));
+        if (!tok) return -1;
+        for (int id : tok->pruned_ids) nodes.erase(id);
+        node_count = tok->node_count; baked = tok->baked_count;
+        if (tok->winner_id >= 0 && tok->winner_prototype.size() == Z) { Node& n = nodes[tok->winner_id]; for (int i = 0; i < Z; ++i) n.proto[i] = tok->winner_prototype(i); }
+        return tok->winner_id;
+    }
+    const Node* nearest(const double* f) const {
+        double z[Z]; z_of(f, z); const Node* b = nullptr; double bd = 1e300;
+        for (auto const& kv : nodes) { if (kv.second.n < 30.0) continue; double d = 0; for (int i = 0; i < Z; ++i) { const double e = z[i] * scale[i] - kv.second.proto[i]; d += e * e; } if (d < bd) { bd = d; b = &kv.second; } }
+        return b;
+    }
+};
+
 struct Reader {
+    std::shared_ptr<Situations> sit;             // RAW_NODES only
     Kind kind; Rls a, b;                         // separate: a is link 1's rule, b link 2's; otherwise only a is used
     explicit Reader(Kind k) : kind(k), a(count(k)), b(count(k)) {}
     static int count(Kind k) { double f[40]; return features(k, 0, 0, 0, 0, 0, 0, 0, 0, 0, f); }
     void predict(double q1, double q2, double d1, double d2, double ac, double ap, double e1, double e2, double& n1, double& n2) const {
         double f[40];
+        if (kind == RAW_NODES) {
+            features(kind, 0, q1, q2, d1, d2, ac, ap, e1, e2, f);
+            const Situations::Node* n = sit->nearest(f); const Rls& r = n ? *n->rule : a;
+            n1 = r.predict(0, f); n2 = r.predict(1, f); return;
+        }
         if (kind == SEPARATE) {
             features(kind, 0, q1, q2, d1, d2, ac, ap, e1, e2, f); n1 = a.predict(0, f);
             features(kind, 1, q1, q2, d1, d2, ac, ap, e1, e2, f); n2 = b.predict(0, f);
@@ -138,6 +197,12 @@ struct Reader {
     }
     void learn(double q1, double q2, double d1, double d2, double ac, double ap, double e1, double e2, double y1, double y2) {
         double f[40];
+        if (kind == RAW_NODES) {
+            features(kind, 0, q1, q2, d1, d2, ac, ap, e1, e2, f); a.learn(f, y1, y2);
+            const int w = sit->observe(f);
+            if (w >= 0) { auto& n = sit->nodes[w]; if (!n.rule) n.rule = std::make_unique<Rls>(count(kind)); n.rule->learn(f, y1, y2); n.n += 1; }
+            return;
+        }
         if (kind == SEPARATE) {
             features(kind, 0, q1, q2, d1, d2, ac, ap, e1, e2, f); a.learn(f, y1, 0.0);
             features(kind, 1, q1, q2, d1, d2, ac, ap, e1, e2, f); b.learn(f, y2, 0.0);
@@ -159,7 +224,7 @@ int run_ahead(std::vector<Tick> const& tr, size_t i, int want) {
 }  // namespace
 
 int main(int argc, char** argv) {
-    std::string train = "falls", test = "falls"; int seeds = 20; double seconds = 600.0, disturbance = 0.3, start_deg = 2.0;
+    std::string train = "falls", test = "falls"; int seeds = 20; double seconds = 600.0, disturbance = 0.3, start_deg = 2.0, mie = 0.3;
     bool header = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -171,12 +236,26 @@ int main(int argc, char** argv) {
         else if (a == "--seconds") seconds = std::atof(argv[++i]);
         else if (a == "--disturbance") disturbance = std::atof(argv[++i]);
         else if (a == "--start_deg") start_deg = std::atof(argv[++i]);
+        else if (a == "--mie") mie = std::atof(argv[++i]);
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }
     const int half = seeds / 2;
 
     // Teach on the first half of the seeds.
-    std::vector<Reader> readers; for (Kind k : {SEPARATE, COUPLED, COUPLED_D, COUPLED_DP}) readers.emplace_back(k);
+    std::vector<Reader> readers; for (Kind k : {SEPARATE, COUPLED, COUPLED_D, COUPLED_DP, RAW, RAW_P, RAW_NODES}) readers.emplace_back(k);
+    {   // the situations' scaling: each reading over its own spread, from the first teaching seed, then fixed
+        auto sit = std::make_shared<Situations>(mie);
+        const auto tr = make_trace(train, 0, seconds, disturbance, start_deg);
+        double ss[Situations::Z] = {}, n = 0;
+        for (size_t i = 1; i < tr.size(); ++i) {
+            if (tr[i].first) continue;
+            double f[40]; features(RAW, 0, tr[i].q1, tr[i].q2, tr[i].q1 - tr[i - 1].q1, tr[i].q2 - tr[i - 1].q2, 0, 0, 0, 0, f);
+            for (int j = 0; j < Situations::Z; ++j) ss[j] += f[j + 1] * f[j + 1];
+            n += 1;
+        }
+        for (int j = 0; j < Situations::Z; ++j) sit->scale[j] = 1.0 / std::max(1e-9, std::sqrt(ss[j] / std::max(1.0, n)));
+        readers.back().sit = sit;
+    }
     size_t taught = 0;
     for (int seed = 0; seed < half; ++seed) {
         const auto tr = make_trace(train, seed, seconds, disturbance, start_deg);
@@ -247,6 +326,7 @@ int main(int argc, char** argv) {
     row("persistence", 0, persist);
     row("constant rate", 0, rate);
     for (size_t r = 0; r < readers.size(); ++r) row(kind_name(readers[r].kind), Reader::count(readers[r].kind), err[r]);
+    std::fprintf(stderr, "situations: %d (%d baked)\n", readers.back().sit->node_count, readers.back().sit->baked);
     row("model, read", 0, model_read);
     row("model, true", 0, model_true);
     return 0;
