@@ -30,15 +30,18 @@ using namespace ogma::body;
 namespace {
 
 struct Cfg {
-    std::string driver = "brain", label; int seeds = 20, jobs = 0; double seconds = 600, babble = 60, disturbance = 0.3, start_deg = 2, cap = 60; int renew = 0; double resume_babble = 0;
+    std::string driver = "brain", label; int seeds = 20, jobs = 0; double seconds = 600, babble = 60, disturbance = 0.3, start_deg = 2, cap = 60; int renew = 0; double resume_babble = 0; double change_at = -1, change_mass = -1, change_dist = -1, change_back = -1;
     double tap = 0, tap_every = 0, oracle = 0; bool teacher = false, still = false; PendulumCart2BrainOptions o; bool header = false;
     // §12.9: brains to and from files, and a changed rig.
     std::string save_dir, resume_dir; std::vector<int> seed_list; int world_seed = -1; double through_file_at = 0;
     double mass_share = -1, length2 = -1, viscous = -1; bool hanging = false;
+    int late_learn = 3;                           // plan 13.9, an instrument: what learns while the hand waits (bit 0 the rule, bit 1 the memory)
+    double late_hand = 0;                         // plan 13.9: the hand waits this many of the brain's own stretches after a fall
+    std::string trace_dir;                        // an instrument (plan 13.7): one record per acting tick, for the map probe
 };
-struct Out { std::vector<double> all, late; int capped = 0; double up = 0, effort = 0, err = 0, rate_scale = 0, verr = 0, vmean = 0; uint64_t hash = 0;
+struct Out { std::vector<std::pair<double, double>> rets; double swing = 0; std::vector<double> all, late; int capped = 0; double up = 0, effort = 0, err = 0, rate_scale = 0, verr = 0, vmean = 0; uint64_t hash = 0;
              std::vector<std::pair<double, double>> ends; int nodes = 0, baked = 0, ruled = 0; double used = 0, top = 0, follows = 0, resid = 0, pspread = 0, moved = 0; long pairs = 0;
-             std::vector<PendulumCart2Session::HangBin> hang; long imagined = 0; double im_move = 0, im_rule = 0, im_gain = 0, im_pred = 0, im_real = 0, im_miss = 0; std::vector<PendulumCart2Brain::ProbeRow> rows; };
+             std::vector<PendulumCart2Session::HangBin> hang; long imagined = 0; double im_move = 0, im_rule = 0, im_gain = 0, im_pred = 0, im_real = 0, im_miss = 0, w_mean = 0, w_all = 0, w_pose = 0, w_lo = 0, w_mid = 0, w_hi = 0; int w_k = 0; long w_n = 0, a_n = 0; double a_gain = 0; std::vector<PendulumCart2Brain::ProbeRow> rows; std::vector<double> sur, back; double sur_z = 0, ratio = 0; };
 
 Out run(Cfg const& c, int seed) {
     PendulumCart2Params p; p.disturbance = c.disturbance;
@@ -48,27 +51,41 @@ Out run(Cfg const& c, int seed) {
     const bool resume = !c.resume_dir.empty();
     // A resumed brain meets a world drawn anew (its disturbance, the hand, the taps): by default 5000 seeds on.
     const int world = seed + (c.world_seed >= 0 ? c.world_seed : resume ? 5000 : 0);
-    PendulumCart2Session s; s.set_value_oracle(c.oracle); s.set_recall_teacher(c.teacher); s.set_still_after_babble(c.still); s.set_no_hand(c.hanging);
+    PendulumCart2Session s; s.set_value_oracle(c.oracle); s.set_recall_teacher(c.teacher); s.set_still_after_babble(c.still); s.set_no_hand(c.hanging); s.set_late_hand(c.late_hand); s.set_late_learn(c.late_learn);
     s.configure(p, driver2_from_name(c.driver), static_cast<uint64_t>(world), c.o, static_cast<int>((resume ? c.resume_babble : c.babble) / p.tick_dt), c.start_deg, c.cap);
     if (resume && !s.load_brain(c.resume_dir + "/brain_" + std::to_string(seed) + ".bin")) { std::fprintf(stderr, "seed %d: no brain file to resume from, or one made with other options\n", seed); std::exit(3); }
     if (resume && c.renew > 0) s.renew_brain(c.renew, static_cast<uint64_t>(seed));
     const int T = static_cast<int>(c.seconds / p.tick_dt), tap_ticks = c.tap_every > 0 ? static_cast<int>(c.tap_every / p.tick_dt) : 0;
     const int through_at = c.through_file_at > 0 ? static_cast<int>(c.through_file_at / p.tick_dt) : -1;
     PendulumCartRng coin(4000 + world);
+    const int change_tick = c.change_at >= 0 ? static_cast<int>(c.change_at / p.tick_dt) : -1;
+    std::FILE* trace = c.trace_dir.empty() ? nullptr : std::fopen((c.trace_dir + "/trace_" + std::to_string(seed) + ".bin").c_str(), "wb");
     for (int t = 0; t < T; ++t) {
+        if (t == change_tick) { if (c.change_mass > 0) s.rig_mut().set_mass_share(c.change_mass); if (c.change_dist >= 0) s.rig_mut().set_disturbance(c.change_dist); }
+        if (c.change_back >= 0 && t == static_cast<int>(c.change_back / p.tick_dt)) { s.rig_mut().set_mass_share(p.mass_share); s.rig_mut().set_disturbance(p.disturbance); }
         if (t == through_at && !s.brain_through_file(c.save_dir + "/through_" + std::to_string(seed) + ".bin")) { std::fprintf(stderr, "seed %d: the brain did not come back from its file\n", seed); std::exit(3); }
-        if (tap_ticks > 0 && s.acting() && s.age_seconds() > 0 && static_cast<int>(std::lround(s.age_seconds() / p.tick_dt)) % tap_ticks == 0) {
+        if (tap_ticks > 0 && t >= change_tick && s.acting() && s.age_seconds() > 0 && static_cast<int>(std::lround(s.age_seconds() / p.tick_dt)) % tap_ticks == 0) {
             const double sg = coin.uniform() < 0.5 ? -1.0 : 1.0; s.tap(sg * c.tap, sg * c.tap);
         }
         s.tick();
+        if (trace && s.acting() && s.brain().recall()) {
+            auto const& q = s.rig().truth();
+            const int32_t i3[3] = {t, static_cast<int32_t>(std::lround(s.age_seconds() / p.tick_dt)), s.brain().recall()->node()};
+            const float f7[7] = {static_cast<float>(q.theta1), static_cast<float>(q.theta2), static_cast<float>(q.omega1), static_cast<float>(q.omega2), static_cast<float>(q.x), static_cast<float>(q.v), static_cast<float>(s.last_command())};
+            std::fwrite(i3, sizeof i3, 1, trace); std::fwrite(f7, sizeof f7, 1, trace);
+        }
     }
+    if (trace) std::fclose(trace);
     if (!c.save_dir.empty() && through_at < 0 && !s.brain().save(c.save_dir + "/brain_" + std::to_string(seed) + ".bin")) { std::fprintf(stderr, "seed %d: the brain could not be saved\n", seed); std::exit(3); }
     Out o; const double late_from = c.seconds - (c.seconds - (c.driver == "brain" && !resume ? c.babble : 0)) / 3.0;
     for (auto const& h : s.holds()) { o.all.push_back(h.seconds); o.ends.push_back({h.ended_at, h.seconds}); if (h.ended_at >= late_from) o.late.push_back(h.seconds); o.capped += h.capped; }
+    for (auto const& h : s.returns()) o.rets.push_back({h.ended_at, h.seconds}); o.swing = s.swing_share();
+    o.sur = s.surprise_times(); o.sur_z = s.surprise_last_z(); o.back = s.surprise_back_times(); o.ratio = s.model_ratio();
     o.hang = s.hang_bins(); o.up = s.up_share(); o.effort = s.effort(); o.err = s.brain().error_rms() * 180.0 / M_PI; o.rate_scale = s.brain().rate_scale(); o.hash = s.trace_hash(); o.verr = s.brain().value_error_rms(); o.vmean = s.brain().value_mean();
     if (auto* r = s.brain().recall()) { o.nodes = r->nodes(); o.baked = r->baked(); o.ruled = r->with_rule(); o.used = r->used_share(); o.top = r->visit_top_share(); o.follows = r->follows_mean(); o.resid = r->resid_mean(); o.pairs = r->pairs(); o.pspread = r->pair_spread(); o.moved = r->moved_share();
         o.imagined = r->imagined(); o.im_move = r->imagine_move_size(); o.im_rule = r->imagine_rule_size(); o.im_gain = r->imagine_gain();
-        o.im_pred = s.brain().imagined_mean(); o.im_real = s.brain().imagined_real_mean(); o.im_miss = s.brain().imagined_miss_mean(); o.rows = s.brain().probe_rows(); }
+        o.im_pred = s.brain().imagined_mean(); o.im_real = s.brain().imagined_real_mean(); o.im_miss = s.brain().imagined_miss_mean(); o.rows = s.brain().probe_rows();
+        o.w_mean = s.brain().imagined_warn_mean(); o.w_all = r->warn_all(); o.w_pose = r->warn_pose(); o.w_n = r->warn_entries(); r->warn_spread(o.w_lo, o.w_mid, o.w_hi, o.w_k); o.a_n = r->aim_count(); o.a_gain = r->aim_gain(); }
     return o;
 }
 
@@ -100,11 +117,18 @@ int main(int argc, char** argv) {
         else if (a == "--recall_teacher") c.teacher = true;
         else if (a == "--still") c.still = true;
         else if (a == "--recall_credit") c.o.recall_credit = static_cast<int>(val());
+        else if (a == "--model_shelf_first") c.o.model_shelf_first = static_cast<int>(val());
         else if (a == "--recall_step") c.o.recall_step = val();
         else if (a == "--imagine_ticks") c.o.recall_imagine_ticks = static_cast<int>(val());
         else if (a == "--imagine_probe") c.o.imagine_probe = static_cast<int>(val());
         else if (a == "--imagine_block") c.o.recall_imagine_block = static_cast<int>(val());
         else if (a == "--imagine_edge") c.o.recall_imagine_edge = val() > 0;
+        else if (a == "--warn") c.o.recall_warn = val();
+        else if (a == "--aim") c.o.recall_aim = val();
+        else if (a == "--aim_mode") c.o.recall_aim_mode = static_cast<int>(val());
+        else if (a == "--warn_within") c.o.recall_warn_within = static_cast<int>(val());
+        else if (a == "--warn_tick") c.o.recall_warn_tick = static_cast<int>(val());
+        else if (a == "--warn_mode") c.o.recall_warn_mode = static_cast<int>(val());
         else if (a == "--imagine_threads") c.o.imagine_threads = static_cast<int>(val());
         else if (a == "--imagine_n") c.o.recall_imagine_n = static_cast<int>(val());
         else if (a == "--recall_stretch_gamma") c.o.recall_stretch_gamma = val();
@@ -137,7 +161,21 @@ int main(int argc, char** argv) {
         else if (a == "--rule_kind") c.o.rule_kind = static_cast<int>(val());
         else if (a == "--rule_mie") c.o.rule_mie = val();
         else if (a == "--cap") c.cap = val();
+        else if (a == "--surprise_z") c.o.surprise_z = val();           // the lever of plan 13.1; 0 = off
+        else if (a == "--surprise_window") c.o.surprise_window = val();
+        else if (a == "--surprise_k") c.o.surprise_k = static_cast<int>(val());
+        else if (a == "--surprise_babble") c.o.surprise_babble = val();
+        else if (a == "--surprise_renew") c.o.surprise_renew = static_cast<int>(val());
+        else if (a == "--surprise_warm") c.o.surprise_warm = static_cast<int>(val());
+        else if (a == "--model_set") c.o.model_set = static_cast<int>(val());   // a few models side by side (plan 13.1); needs --surprise_z
+        else if (a == "--change_back_at") c.change_back = val();        // the rig returns to what it was
+        else if (a == "--change_at") c.change_at = val();                // the rig changes this many seconds into the run; taps, if asked for, start then
+        else if (a == "--change_mass_share") c.change_mass = val();
+        else if (a == "--change_disturbance") c.change_dist = val();
         else if (a == "--tap") c.tap = val();
+        else if (a == "--late_hand") c.late_hand = val();
+        else if (a == "--late_learn") c.late_learn = static_cast<int>(val());
+        else if (a == "--trace_dir" && i + 1 < argc) c.trace_dir = argv[++i];
         else if (a == "--tap_every") c.tap_every = val();
         else if (a == "--save" && i + 1 < argc) c.save_dir = argv[++i];
         else if (a == "--resume" && i + 1 < argc) c.resume_dir = argv[++i];
@@ -176,6 +214,9 @@ int main(int argc, char** argv) {
                      c.seed_list[s], o.nodes, o.baked, o.ruled, o.top, o.used, o.follows, o.resid, o.pairs, o.pspread, o.moved);
         if (c.o.recall_credit == 2) std::fprintf(stderr, "seed %2d  imagined on %ld ticks  favoured adjustment %.4f of the command range (the rule's own command %.3f)  imagined error saved %.3f spreads  imagined sum ahead %.2f, what those ticks held %.2f, mean difference %.2f\n",
                      c.seed_list[s], o.imagined, o.im_move, o.im_rule, o.im_gain, o.im_pred, o.im_real, o.im_miss);
+        if (c.o.recall_aim != 0.0) std::fprintf(stderr, "seed %2d  AIM a place to aim at on %ld of %ld imagined ticks  its warning lower than the usual successor's by %.3f  the term in the favoured grade %.3f of %.3f\n", c.seed_list[s], o.a_n, o.imagined, o.a_gain, o.w_mean, o.im_pred);
+        if (c.o.recall_warn != 0.0 || c.o.recall_aim != 0.0) std::fprintf(stderr, "seed %2d  WARN entries %ld  a fall followed %.3f of them  situations with 10 entries or more %d: lowest tenth %.3f, median %.3f, highest tenth %.3f  pose error at a fall %.3f  the warning in the favoured grade %.3f of %.3f\n",
+                     c.seed_list[s], o.w_n, o.w_all, o.w_k, o.w_lo, o.w_mid, o.w_hi, o.w_pose, o.w_mean, o.im_pred);
     }
     if (c.o.imagine_probe > 0) {
         std::vector<PendulumCart2Brain::ProbeRow> R;
@@ -205,6 +246,24 @@ int main(int argc, char** argv) {
             for (auto const& o : outs) { double t = -1; for (size_t k = a0; k < a1 && k < o.hang.size(); ++k) { h += o.hang[k].height; n += o.hang[k].n; up += o.hang[k].up; ab += o.hang[k].above; t = std::max(t, o.hang[k].top); } top += t / c.seeds; reach += t > 0.9; }
             n = std::max(1.0, n);
             std::fprintf(stderr, "  %6zu  %5zu  %+.3f  %+.3f  %.4f  %.4f  %d\n", a0 * 10, a1 * 10, h / n, top, ab / n, up / n, reach);
+        }
+    }
+    if (c.o.surprise_z > 0) {
+        int fired = 0; long total = 0;
+        for (auto const& r : outs) { fired += !r.sur.empty(); total += static_cast<long>(r.sur.size()); }
+        std::fprintf(stderr, "SURPRISE %s: started again in %d of %d seeds, %ld times in all; per seed (seconds into the run; last window in spreads):\n", c.label.c_str(), fired, c.seeds, total);
+        for (int i = 0; i < c.seeds; ++i) { std::fprintf(stderr, "  seed %2d  z %+.2f ", i, outs[i].sur_z); for (double t : outs[i].sur) std::fprintf(stderr, " %.0f", t); if (c.o.model_set > 0) { std::fprintf(stderr, "   back:"); for (double t : outs[i].back) std::fprintf(stderr, " %.0f", t); std::fprintf(stderr, "   challenger/driving %.3f", std::exp(outs[i].ratio)); } std::fprintf(stderr, "\n"); }
+    }
+    if (c.late_hand > 0) {
+        // While the hand waited: each time both links were within 45 degrees, by when it ended.  A pass through upright at
+        // speed also counts, so the read-out is how long they stayed, not how often they came.
+        const int nb = curve > 0 ? curve : 6; const double w = c.seconds / nb; double sw = 0; for (auto const& o : outs) sw += o.swing / c.seeds;
+        std::fprintf(stderr, "RETURNS %s: share of acting time with the hand waiting %.3f\n  from_s  to_s  returns  median_s  p90_s  longest_s  of_0.5s_plus  of_1s_plus  of_2s_plus\n", c.label.c_str(), sw);
+        for (int b = 0; b < nb; ++b) {
+            std::vector<double> v;
+            for (auto const& o : outs) for (auto const& e : o.rets) if (e.first >= b * w && e.first < (b + 1) * w + (b + 1 == nb ? 1.0 : 0.0)) v.push_back(e.second);
+            int h = 0, k1 = 0, k2 = 0; for (double x : v) { h += x >= 0.5; k1 += x >= 1.0; k2 += x >= 2.0; }
+            std::fprintf(stderr, "  %6.0f  %5.0f  %6zu  %.2f  %.2f  %.2f  %d  %d  %d\n", b * w, (b + 1) * w, v.size(), quantile(v, 0.5), quantile(v, 0.9), quantile(v, 1.0), h, k1, k2);
         }
     }
     if (curve > 0) {

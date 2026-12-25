@@ -335,6 +335,8 @@ here.
 | D5 | **two links, the memory adjusted by whole attempts: no gain; the rules wander more than they learn** (signal, n = 20; §12.6). Right-sign and wrong-sign arms both shorten the stretches (0.92 s and 0.80 s at 30 minutes against 1.17 s with no moves); the gap between them is the signal, and it is small. `NULL` in this context | 2026-12-20 |
 | D6 | **two links, the memory adjusted by imagined attempts: stretches lengthen steadily on every seed** (n = 20; §12.7). The brain imagines the memory driving one second ahead through its own prediction rule, a hundred times per tick with small adjustments to the present situation's rule, and the rule moves toward what held less error. Median stretch 1.46 to 2.14 s over 30 minutes and 3.06 s over 90, rising in every bin; flat with the rules held still (1.42 s) and worse with the sign reversed (0.86 s). Over four hours (16 seeds) the median reaches 4.34 s, still rising in every half hour but slowing in the last; one stretch reached the cap. `WORKING`, short of a finding (fixed start conditions, no perturbation test) | 2026-12-20 |
 | D7 | **two links, the imagined attempts probed and corrected: renewing the imagined command every tick lifts the learning rate** (n = 20; §12.8). A read-only probe grades the imagined second tick by tick against what happened: the two agree for about 0.3 s, then a minority of imagined attempts run into states the brain has never read and swamp the sum. Renewing the imagined memory's command every tick, as the real memory does: median 4.76 s at 90 minutes against 3.06 s, at twice the cart effort; over four hours (16 seeds) 9.54 s against 4.34 s, with 111 stretches at the 60 s cap (`WORKING`). Ending an imagined attempt at the edge of experience makes the forecast accurate (imagined 1.4 times the real sum, from 14) and the learning slower, 2.76 s (`REGRESSION`, in this context) | 2026-12-21 |
+| D8 | **two links, old brains against new on a changed rig: an old brain does not adapt to a change in the rig's own motion and is worse than starting again** (signal, n = 16, loud; §12.9; `IN_FLIGHT`). Sixteen four-hour brains resumed for two hours: unchanged rig 9.1 to 8.7 s (flat); heavier upper weight 0.56 to 0.70 s where newborns reach 2.0 s; taps 6.3 to 6.4 s; rougher disturbance 2.7 to 3.1 s, rising in 13 of 16. The newborn arms for the taps and the disturbance are running | 2026-12-24 |
+| E | **the questions before the microduck** (§13; readings are signals at n = 8 to 16). E2: no single learned part holds an old brain back; a renewed old brain given a minute of random commands on the new rig matches a newborn. E4: lives started at 2°, 5° and 10° tie on a common test (`NULL`). E10: from hanging the brain raises the links and catches nothing, with or without its memory (`NULL`); the true-model swing-up holds 16 of 20 within five plans. E3, E5 (the brain's side), E6 and E7 are open | 2026-12-24 |
 | P9 | not started | |
 
 Decisions taken at the start of the build (2026-12-10): the session branch was moved onto `picrawler-dev` (decision 1); the
@@ -2784,6 +2786,56 @@ their first tick; hash `7477a6d3c29a8752`; the taps and the rougher disturbance 
   worse than starting again** (signal: n = 16 fixed seeds, one size of change, loud). Re-use context: this is the
   brain with no forgetting anywhere; the verdict is about that brain.
 
+**The newborn brains under taps (2026-12-24; 16 newborn brains, four hours with a 0.3 rad/s tap on both links every
+5 s from their first tick; 5 stretches reached the cap).**
+
+| half hour | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| newborn brains under taps, median stretch (s) | 1.94 | 2.98 | 4.00 | 5.28 | 6.04 | 6.30 | 6.52 | 6.96 |
+| mean stretch (s) | 2.23 | 3.54 | 4.63 | 5.78 | 7.32 | 8.47 | 9.24 | 9.86 |
+
+The old brains under the same taps sat at a median of 6.3 to 6.4 s (mean 9.0 to 9.3 s) for two hours, level.
+
+- **Under taps an old brain and a newborn end in the same place: a tie.** After four hours a brain raised under taps
+  is at 6.96 s (mean 9.9 s); a brain raised without them and then tapped is at 6.4 s (mean 9.2 s) from its first
+  quarter hour. Nothing the old brain learned is lost, and it has what the newborn needs three hours to reach.
+- **The newborn's curve is the unchanged rig's curve until its stretches reach the first tap.** A tap comes 5 s
+  into a stretch, so a brain that holds for less never meets one: through the fourth half hour the two curves agree
+  (1.94, 2.98, 4.00, 5.28 s here; 1.92, 2.88, 4.14, 5.38 s in §12.8). From there the unchanged rig goes on to 9.5 s
+  and the tapped one bends to 7.0 s. A newborn under taps therefore has about two hours of tapped experience, not
+  four, and what it shows is a slower rise past the tap, not a learned way of taking it.
+- The newborns are still rising slowly at four hours (6.52 to 6.96 s over the last half hour), where the old brains
+  at hours five and six are level. That is the question of §13.2 (where learning stops), not a difference in kind.
+- For the lever of §13.1: under taps starting again would be a loss of about three hours. The rule's error there
+  (0.113° old, 0.112° newborn) is the same for both, which is the reading the lever should stay quiet on.
+
+**The newborn brains under the rougher push (2026-12-24; 16 newborn brains, four hours at disturbance 0.45, run on
+the second machine, hash `1c295bcc857ac690`; no stretch reached the cap).**
+
+| half hour | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+|---|---|---|---|---|---|---|---|---|
+| newborn brains, median stretch (s) | 1.58 | 2.04 | 2.38 | 2.78 | 3.12 | 3.30 | 3.60 | 3.76 |
+| mean stretch (s) | 1.76 | 2.33 | 2.79 | 3.31 | 3.83 | 4.15 | 4.46 | 4.82 |
+| old brains, median, same time since the change (mean of two quarter hours) | 2.65 | 2.74 | 2.88 | 3.08 | | | | |
+
+- **The old brain starts ahead and learns more slowly.** From its first quarter hour under the rougher push an old
+  brain holds what a newborn needs about two hours to reach, and it is still ahead at two hours (3.08 against
+  2.78 s). Its gain over those two hours is 0.4 s where the newborn's over the same span is 1.2 s, so on these
+  slopes the newborn passes it at about three hours; that crossing is an extrapolation, the old brains were run for
+  two hours. **PARTIAL:** adapts, at about a third of a newborn's pace, from a large head start.
+- Both are still rising at the end of their runs. The rule's error ends at 0.123° (newborn) and 0.128° (old).
+
+**D8 read together (signals, n = 16 fixed seeds, one size of each change):**
+
+| change | old brain against a newborn on the changed rig | what the old brain should do |
+|---|---|---|
+| the rig's own motion (heavier upper weight) | far worse, on every seed, and not recovering | start again |
+| a tap every 5 s | a tie; the old brain has at once what a newborn needs three hours for | keep everything |
+| a rougher random push | ahead for about three hours, learning at a third of the pace | keep everything, learn faster |
+
+The secondary endpoint, the three best brains against the rest: on no changed rig are the best brains on the old rig
+better than the others (§12.9 above). Skill on the old rig does not predict adaptation.
+
 ## 13. What the cart should still tell us before the microduck (operator's direction, 2026-12-23)
 
 The microduck is the next platform, and it is where this brain will be compared with reinforcement learning (RL)
@@ -2871,12 +2923,197 @@ First two arms read (2026-12-24; median stretch by five minutes of acting life):
 | newborn | 0.78 | 1.06 | 1.18 | 1.30 | 1.40 | 1.48 | 74 | 0.126 |
 | old brain, renew 3, random commands first | 0.86 | 1.10 | 1.24 | 1.34 | 1.38 | 1.46 | 76 | 0.126 |
 | old brain, renew 3, no random commands (first probe) | 0.52 | | | | | 0.62 | 105 | 0.139 |
+| old brain, nothing renewed, random commands first | 0.54 | 0.54 | 0.56 | 0.57 | 0.58 | 0.60 | 97 | 0.178 |
+| old brain, renew 1 (memory kept), random commands first | 0.60 | 0.64 | 0.68 | 0.72 | 0.78 | 0.82 | 91 | 0.139 |
+| old brain, renew 7 (everything), no random commands | 0.34 | 0.36 | 0.36 | 0.36 | 0.36 | 0.36 | 17 | 0.128 |
+| old brain, renew 7 (everything), random commands first | 0.80 | 1.04 | 1.20 | 1.32 | 1.38 | 1.44 | 78 | 0.127 |
 
 - **With a minute of random commands on the new rig, a renewed old brain is a newborn,** bin for bin. Without it
   the same brain is at 0.62 s. What the old brain lacked is what the random minute gives: readings of the rig far
   from upright and under large commands, which the brain's own careful driving never produces.
-- Not yet separated: whether the random minute is enough with nothing renewed (running), and whether the rule's
-  old weights matter at all (`--renew 7`; its first run crashed on a fault in the new option, fixed, rerunning).
+- **The random minute alone does nothing** (0.54 to 0.60 s, the un-renewed old brain's own curve; the rule's error
+  ends higher, 0.178°). A rule that four hours have made certain is not moved by a minute of new readings however
+  wide they are. Neither half works without the other: freedom to move with nothing to learn from gives 0.62 s,
+  something to learn from with no freedom gives 0.60 s, both give a newborn's 1.46 s.
+- **The old memory holds the brain back as well** (renew 1, read on the second machine): with the rule's certainty
+  renewed and the random minute given but the memory kept, the curve rises steadily, 0.60 to 0.82 s, at about a
+  third of a newborn's slope and with more cart effort (91 against 74). The old memory's commands were learned on
+  the lighter rig; each has to be corrected situation by situation. PARTIAL: it adapts, slower than starting again.
+- **A brain with nothing in it and no random minute never starts** (renew 7 without random commands): 0.36 s in
+  every bin, about the time the links take to fall unaided, at a cart effort of 17. Its rule's error is as low as
+  a newborn's (0.128°), and that number is blind here: the rule predicts well because the cart barely moves, so it
+  has never seen what a command does and the look-ahead finds no command worth giving. The random minute is where
+  a newborn learns the effect of its own commands.
+- **The rule's old weights do not matter once its certainty is renewed** (renew 7 with the random minute: 0.80
+  to 1.44 s, the newborn's curve and renew 3's). The old weights are a starting guess that a free rule leaves within
+  the random minute; what binds an old rule is its certainty, not its content.
+- **For the adaptation lever:** all three parts carry weight. The rule must be allowed to move, the body must be
+  driven outside its careful habit so that there is something to learn from, and the memory must be loosened or
+  rebuilt. The signal available to the brain for all three is its own prediction error staying above what it was
+  (0.154° to 0.178° on the heavier rig against 0.126° for a brain raised there).
+
+#### The lever: starting again when the world has changed (built 2026-12-24, `surprise_z`, off by default)
+
+The probe says what an old brain needs on a changed rig; the lever is the brain deciding by itself that it needs it.
+
+- **The error it reduces:** the brain's own prediction error, when it stays above what the brain's history says it
+  should be. No reading from outside the encoders is used.
+- **The signal:** the rule's squared error, averaged over each 60 s of acting (`surprise_window`), in logs. The
+  history is the running mean and spread of those window means, each new window counted 1/min(k, 30). A window more
+  than `surprise_z` spreads above the mean is not folded into the history. The threshold is in the signal's own
+  spreads, not in degrees.
+- **The act:** after `surprise_k` (2) such windows in a row, and never in the first `surprise_warm` (10) windows of a
+  history: the rule's certainty and the memory are renewed (`surprise_renew 3`, the arm of the probe that matched a
+  newborn), the body gets `surprise_babble` (60 s) of random commands, and the history starts again.
+- **Gate:** with `surprise_z 0` nothing is computed; both identity hashes are unchanged (plain brain 4 seeds × 120 s
+  `6aa4c3b75face467` against the committed binary; D7 4 seeds × 180 s `7d9df9af2d32113a`).
+- **Bench:** `--change_at S --change_mass_share X --change_disturbance D` change the rig under a living brain S
+  seconds into the run (taps, if asked for, start then), so the history is built on the old rig. The detector's
+  history is not yet in the brain's file: a resumed brain builds it anew.
+- **Predictions, written before the first run.** On the heavier weight the mean-square error doubles (0.108° to
+  0.154°), so the lever fires within a few minutes of the change and the brain then follows the newborn's curve
+  (0.8 to 1.5 s in 30 minutes against 0.6 s without the lever). On the unchanged rig it must not fire: a false
+  start costs a 9 s brain its four hours. Under taps the error barely moves (0.113°) and it should stay quiet;
+  under the rougher push (0.128°) it may fire, and whether that is right depends on the newborn arm still running.
+- **What it is not:** adaptation of the old skill. It is a brain that notices it is wrong and becomes a newborn
+  within a minute. A graded form (the rule's certainty, the width of exploration and the memory's forgetting each
+  scaled by the same ratio) is the follow-up if this one works; the memory-kept arm above says a graded form has
+  something to keep.
+
+**First look at the reset lever (2026-12-24; 4 old brains, 20 minutes on their own rig, then the upper weight made
+heavier under them, 30 minutes more; `surprise_z 3`).** It fired in 4 of 4 brains at 1 320 s, the second window after
+the change, once each. Median stretch by five minutes after the change: 0.56 (the two minutes before it fired, and the
+first after), 0.86, 1.12, 1.22, 1.34, 1.34 s; a newborn's bins on that rig are 0.78, 1.06, 1.18, 1.30, 1.40, 1.48 s.
+As predicted. On the unchanged rig it stayed quiet in 4 of 4 brains for the 50 minutes (about 160 windows read
+past the warm-up in all; median stretch 5.5 to 6.6 s throughout, the same as without the lever). The last windows
+stood at +0.97, -0.04, +2.38 and -0.16 spreads against a line of 3, so the margin on the quiet side is not wide.
+**Verdict: WORKING as a signal** (n = 4, one change, one size, one threshold; loud on the changed rig, quiet on
+the unchanged one). Short of a finding: 16 seeds, the taps and the rougher push, and hours on the unchanged rig,
+where one false start costs a brain everything, are not run. It is the baseline the model set is read against.
+
+**At 16 seeds on three changed rigs** (old brains, 20 minutes on their own rig, then 40 on the change; the unchanged
+arm is still running). Median stretch by five minutes after the change:
+
+| Change at minute 20 | Fired | 20–25 | 25–30 | 30–35 | 35–40 | 40–45 | 45–50 | 50–55 | 55–60 | Old brain left alone (§12.9) |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Heavier weight | 16 of 16, once each, within 2 windows | 0.58 | 0.92 | 1.12 | 1.22 | 1.30 | 1.38 | 1.46 | 1.54 | 0.56, and 0.70 after 2 h |
+| Tap every 5 s | 10 of 16, once each | 1.70 | 1.66 | 1.84 | 2.02 | 2.20 | 2.30 | 2.50 | 2.78 | 6.3 to 6.4, level |
+| Rougher push | 16 of 16, once each | 1.32 | 1.40 | 1.50 | 1.58 | 1.64 | 1.76 | 1.80 | 1.87 | 2.65, and 3.08 after 2 h |
+
+- Heavier weight: `WORKING`, now at 16 seeds. Every brain starts again within two minutes and follows the newborn's
+  curve; left alone it gains 0.14 s in two hours.
+- Taps and the rougher push: `REGRESSION`, as the model set's design predicted. Raw prediction error rises under
+  both, the lever reads that as a changed rig, and the brain throws away what §12.9 showed it should keep. Under
+  taps the ten brains that started again cost the group more than two thirds of its stretch.
+- Unchanged rig, 16 seeds, one hour: it fired in 2 of 16 brains (at 1 380 s and 1 440 s), with nothing changed.
+  Each false start costs that brain its four hours; the pooled median falls from 8.4 s to 2.1 s in the next five
+  minutes because the two restarted brains supply most of the stretches. The first look's quiet 4 of 4 was the
+  thin margin it noted. `REGRESSION` here as well: about one false start in eight brain-hours at `surprise_z 3`.
+- So raw prediction error cannot tell a rig that moves differently from a world that shoves harder. Re-use context
+  for the reset lever: only as the act taken once a test that can tell them apart has fired. The model set's ratio
+  test is the candidate; its 16-seed run on the same rigs decides.
+
+#### The lever's second form: a few models side by side (operator's direction 2026-12-24; `model_set`, off by default)
+
+The reset lever throws the old brain away. The operator's framing is the classic one: the brain holds a few
+candidate models of its world and lets prediction weigh them. Built as follows.
+
+- **The challenger.** Beside the rule that drives (which never forgets) a second rule is fitted to the same readings
+  and forgets with the window's time constant (60 s). It is the brain's model of the recent world. It costs one more
+  rule update a tick.
+- **The test.** Each window, the log of the challenger's mean-square error over the driving rule's, against that
+  ratio's own history (same line as the reset lever, `surprise_z` spreads, `surprise_k` windows). The ratio removes
+  what both models suffer alike, a tap or a rougher push, so the test reads a change in the rig's own motion and not
+  a change in how hard the world shoves.
+- **The act.** The driving rule and its memory go on a shelf, intact. The challenger drives with an empty memory, and
+  the body gets the random minute (the probe above: a new model is not fit to drive without it).
+- **The shelf.** A shelved model's prediction is graded on every tick. If it predicts better than the driving one
+  for `surprise_k + 1` windows it takes over again with its memory, and no random commands. `model_set` is how many
+  are kept, the driving one included.
+- **Gate.** `model_set 0`: both identity hashes unchanged (`6aa4c3b75face467`, `7d9df9af2d32113a`). The set is not
+  yet in the brain's file, and it is built for the hand-chosen rule only.
+- **Predictions, written before the first run** (4 old brains; 20 minutes on their own rig, 20 on the heavier weight,
+  and in a third arm 20 back on the old rig; bench `--change_back_at`).
+  1. Unchanged rig: no promotion in an hour.
+  2. Heavier weight: promotion within about three windows, then the newborn's curve, as the reset lever.
+  3. Back on the old rig: the shelved model takes over within about four windows and the stretches return to the
+     old brains' level (5 to 6 s at these four seeds) at once, where a reset brain would need hours. This is the
+     result the reset lever cannot give.
+  4. A risk: just after a promotion the shelved model may still predict better than the new one for a few windows
+     and take over again, a flip-flop. The read-out counts both kinds of switch.
+- **First look (4 old brains, 60 minutes, `--surprise_z 3 --model_set 3`).** Median stretch by five minutes, from
+  the change at minute 20:
+
+  | Arm | 20–25 | 25–30 | 30–35 | 35–40 | 40–45 | 45–50 | 50–55 | 55–60 | Switches |
+  |---|---|---|---|---|---|---|---|---|---|
+  | Unchanged rig | 5.92 | 5.74 | 6.59 | 5.62 | 6.48 | 6.30 | 5.84 | 5.78 | none in 4 seeds |
+  | Heavier weight, kept | 0.56 | 0.98 | 1.22 | 1.36 | 1.50 | 1.48 | 1.58 | 1.60 | challenger at 1320 s, 4 of 4 |
+  | Heavier weight, back at minute 40 | 0.56 | 0.98 | 1.22 | 1.36 | 1.60 | 6.32 | 5.69 | 6.80 | challenger at 1320 s, old model back at 2580 s, 4 of 4 |
+
+  1. Held: no switch on the unchanged rig; the challenger's error stays within 2 % of the driving rule's.
+  2. Held: the challenger takes over two windows after the change, in every seed, once. The curve after is the
+     newborn's and a little above the reset lever's at the same four seeds (0.56, 0.86, 1.12, 1.22, 1.34, 1.34 s),
+     which fits a challenger that has already fitted two minutes of the new rig when it takes over; four seeds
+     cannot separate the two.
+  3. Held: the old model returns three windows after the rig does, in every seed, and the first full five minutes
+     after stand at 6.3 s, the level before the change. The mean cart effort and one-tick error return too
+     (0.110° against 0.108° on the unchanged rig).
+  4. Not seen: no flip-flop in 8 seed-runs with a change.
+- **Verdict (first look): `WORKING` as a signal, n = 4, one kind of change.** What the first look does not show:
+  whether the ratio test stays quiet under taps and a rougher push, which the design claims and nothing has yet
+  measured; the quiet-rig false alarm rate over hours; and a third rig (the shelf holds two old models and has held
+  one). In flight at 16 seeds: unchanged, heavier weight and back, taps, rougher push (`ms16_*`). Predictions for
+  the two new arms, written before the run: no switch under taps or under the rougher push, and the stretches then
+  follow the old brains' curves of §12.9 (level at 6.3 s under taps, 2.7 rising to 3.1 s under the rougher push).
+  If that holds the model set differs from the reset lever in kind: the reset lever, reading raw error, is expected
+  to fire on both.
+
+**The model set at 16 starts** (2026-12-24; 16 four-hour brains, 60 minutes, the change at 20 minutes;
+`--surprise_z 3 --model_set 3`). Against the reset lever's table above, rig by rig:
+
+| Rig after 20 minutes | Reset lever: fired | Model set: took a new model | Median stretch at the end, model set | The old brain left alone |
+|---|---|---|---|---|
+| Unchanged | 2 of 16, wrongly | 0 of 16 | 8.1 s | 8.1 s (the same runs) |
+| Heavier upper weight | 16 of 16 | 16 of 16, all at 1320 s | 1.32 s at 40 minutes | about 0.6 s |
+| Heavier, then back at 40 minutes | | old model recalled in 15 of 16 (13 at 2580 s, 2 at 2760 s) | 5.0 s and rising | |
+| Taps | 10 of 16, wrongly | 1 of 16 | 5.5 to 6.4 s | 6.3 s |
+| Rougher push | 16 of 16, wrongly | 6 of 16 | 2.10 s | 2.65 s |
+
+Against the predictions written before the run:
+
+- No switch under taps: held (1 of 16), and the stretches follow the old brains' level.
+- No switch under the rougher push: failed in 6 of 16, and the median ends at 2.10 s against the 2.65 s of old
+  brains left alone. The challenger's forgetting lets it fit a rougher world slightly better (its error is 0.90 to
+  0.99 of the driving rule's in every seed), and in six seeds that crossed the test. Taking it costs the memory
+  that went onto the shelf with the old model.
+- The change back: three seeds took a second new model at 2520 s, one window before the old one could be recalled,
+  and one of them never recalled it. The shelf should be read before a challenger is promoted.
+
+Verdict: `WORKING` on the unchanged rig, the heavier weight and taps, `PARTIAL` on the rougher push. It is right
+where the reset lever was right and wrong on one rig where the reset lever was wrong on three. Two repairs are
+named by the run, each its own lever: recall before promotion, and a promotion that keeps the memory when the new
+model is only slightly better.
+
+*Repair one, built 2026-12-25: the shelf asked first* (`model_shelf_first`, bench `--model_shelf_first 1`; off by
+default). On the window in which the challenger would be promoted, a shelved model that predicted better than the
+driving one in that window is recalled in its place. Prediction, written before the run (16 four-hour brains,
+heavier weight at 20 minutes, back at 40; control = the same binary with the option off, which must give the hash
+of the earlier run, `7e54c9b5dec3787f`): the three brains that took a second challenger at 2520 s recall the old
+model at 2520 s; the other thirteen are unchanged to the tick; no recall happens before the change back.
+
+Result (`WORKING`, n = 16 starts, one kind of change): the prediction held in every part. With the option off the
+run repeats the earlier one (hash `7e54c9b5dec3787f`, the same switch times). With it on, seeds 5, 10 and 15 recall
+the old model at 2520 s and take no second challenger; the other thirteen switch at the same seconds as before;
+nothing is recalled before the change back. All 16 now return to the old model, where one never did.
+
+| Typical stretch | 40–45 min | 45–50 | 50–55 | 55–60 min | worst start's mean, 55–60 min |
+|---|---|---|---|---|---|
+| option off | 1.54 | 3.18 | 4.26 | 5.02 | 2.02 |
+| the shelf asked first | 1.60 | 7.46 | 8.22 | 9.44 | 5.92 |
+
+The last five minutes are at the level before any change (8.4 to 9.5 s). The three repaired brains were what held
+the typical stretch at 5 s. Not yet run with the option on: the unchanged rig, taps and the rougher push; there
+the shelf is empty until a first promotion, so only the six brains that switch under the rougher push can differ.
 
 ### 13.2 E3: where learning stops
 
@@ -3037,9 +3274,140 @@ The brain acts on it at once, a little below the hand-written rule and working t
 worked harder is not yet read (the search may be exploiting a rule that changes at each situation's border). Next:
 stage D7 on it for 30 minutes, 16 seeds.
 
+**Stage D7 on the raw rule (2026-12-24; 16 seeds, 30 minutes, imagined attempts with the command renewed every tick;
+second machine; hashes raw `024cc41f4ca646aa`, hand `998593f9112eeb9c`). Median stretch by five minutes:**
+
+| the brain's prediction rule | 1 | 2 | 3 | 4 | 5 | 6 | cart effort | one-tick rule error (deg) |
+|---|---|---|---|---|---|---|---|---|
+| written for the rig, 25 terms | 1.54 | 1.81 | 2.00 | 2.10 | 2.22 | 2.42 | 48 | 0.112 |
+| nobody's: raw readings, one rule per situation | 1.24 | 1.42 | 1.50 | 1.58 | 1.66 | 1.76 | 45 | 0.112 |
+
+- **The raw rule learns in every bin and stays behind: PARTIAL.** It ends at about three quarters of the
+  hand-written rule's stretch, and the gap widens (0.30 s in the first five minutes, 0.66 s in the last). The worst
+  hand-rule seed's last bin (mean 2.42 s) is above the best raw seed's (2.14 s).
+- **One-tick error does not separate them** (0.112° both), and under this stage the cart is worked equally hard
+  (45 against 48; the harder driving of the look-ahead row above is gone once the memory drives). What separates
+  them must be what the imagined attempts use the rule for: rolls of seconds, across the borders between
+  situations, where a rule that changes at each border is at its weakest. The many-ticks-ahead error of the raw rule
+  near upright is the reading to take before any lever (§13.7's table read it for falls, not for held stretches).
+- For the port: the rig-written terms are still worth about a quarter of the stretch on the task they were written
+  for. The raw rule is the one that will exist on the duck, so this is the gap a port starts with.
+- **That reading, taken** (`--imagine_probe 50`, stage D7, 4 seeds, 15 minutes, about 3000 probes a rule; a signal).
+  Miss of the imagined lean against what happened, lower / upper link, in degrees:
+
+  | Ticks ahead (seconds) | Hand rule, memory drives the imagined rig | Raw rule, same | Hand rule replayed over the commands sent | Raw rule, same |
+  |---|---|---|---|---|
+  | 1 (0.02) | 0.19 / 0.10 | 0.17 / 0.11 | 0.18 / 0.10 | 0.17 / 0.10 |
+  | 5 (0.1) | 0.74 / 0.40 | 0.81 / 0.48 | 1.10 / 0.41 | 1.06 / 0.45 |
+  | 10 (0.2) | 1.60 / 1.02 | 1.93 / 1.26 | 2.96 / 1.34 | 2.87 / 1.36 |
+  | 20 (0.4) | 3.56 / 3.06 | 4.62 / 4.10 | 14.5 / 11.1 | 13.6 / 10.1 |
+  | 30 (0.6) | 6.24 / 6.27 | 8.01 / 8.76 | 50 / 43 | 45 / 38 |
+  | 50 (1.0) | 16.8 / 16.9 | 24.7 / 29.3 | 231 / 157 | 151 / 104 |
+
+  1. The prediction held: identical at one tick, the raw rule a quarter to a half further off from 10 ticks on when
+     the memory drives the imagined rig. One confound: the raw brain's stretches are shorter (838 of 2836 probes still
+     going at 50 ticks against 1474 of 3018), so its probes sit nearer a fall, where any rule is worse.
+  2. Replayed over the commands that were sent, with nothing correcting it, both rules are useless past about 15
+     ticks, and equally so. This is the rig, not the rule: the commands sent were answers to the real readings, and
+     an upright two-link rig multiplies a small miss about tenfold every 0.2 s.
+  3. **For the planner past the look-ahead:** either rule can be trusted for about 0.3 s (under 2.5° of miss) and for
+     neither is a second of open roll meaningful. A swing-up takes about 3 s. So a plan cannot be a command sequence
+     rolled once through the rule and then executed. It has to be a few candidate ways of acting, each carrying its
+     own correction (the memory's per-situation rules are that form), kept from tick to tick and regraded against the
+     readings as they arrive, which is the operator's framing of the search (candidates weighed and updated over
+     time), applied to plans as the model set applies it to models.
+- **The situation map read as a predictor** (an instrument: `pendulum_cart2_d2 --trace_dir`, read by
+  `bench/pendulum_cart2_map_probe.py`; 8 four-hour brains, 40 more minutes on their own rig, about 470 situations
+  a brain). The question was where a plan's long view can come from if not from the rolled rule. For each entry
+  into a situation (a dwell counts once), what followed that situation in the first two thirds of the 40 minutes
+  predicts what follows it in the last third.
+
+  | Ahead (s) | Stretch ended by then | Skill at saying so: the map | Same, from the size of the lean alone | Lean miss, lower link: map | "as now" | "the mean" |
+  |---|---|---|---|---|---|---|
+  | 0.1 | 0.4 % | +0.28 | +0.06 | 1.98° | 2.09° | 2.71° |
+  | 0.2 | 0.8 % | +0.35 | +0.13 | 2.21° | 3.24° | 2.76° |
+  | 0.5 | 2.3 % | +0.36 | +0.20 | 2.72° | 4.19° | 2.86° |
+  | 1.0 | 5.6 % | +0.36 | +0.12 | 2.96° | 4.03° | 2.96° |
+  | 2.0 | 13 % | +0.19 | +0.05 | 3.06° | 3.96° | 3.04° |
+  | 3.0 | 21 % | +0.11 | +0.03 | 3.09° | 4.04° | 3.07° |
+
+  (Skill: the share of the base rate's squared error removed, 0 = no better than the base rate. Lean miss is the mean
+  absolute miss where the stretch goes on; the rule's rows above come from another probe and may be measured
+  differently, so the comparison between the two tables is of size, not of decimals.)
+
+  1. **Where the links will be: the map knows nothing past half a second,** and neither does anything else. From
+     0.5 s on its miss is the mean's. A held rig wanders about 3° around upright and forgets where it was within a
+     second. Against that, the rolled rule at one second is 17° off, several times worse than saying "about
+     upright": past 0.3 s the rule is not a weak predictor of pose but a misleading one.
+  2. **Whether the stretch will have ended: the map knows, out to seconds.** It removes a third of the base rate's
+     error out to one second and a fifth at two, and at every distance two to four times what the size of the lean
+     gives. The situation the brain is in carries a warning of the fall that the lean alone does not (it has the
+     rates and the cart in it). Ticks left in the stretch, capped at 5 s: the situation explains 18 % of the
+     variance (7 to 25 % by brain).
+  3. So the long view exists in the memory in one form only: not where a way of acting leads, but whether what
+     followed this situation before was a fall. That is the second term the planner's weight needs (§13.7, 3), and
+     it is also E7's first reading: a fall is seen coming from the situation, with skill, a second ahead.
+  4. What this does not show. The map was read under the brain's settled behaviour on an unchanged rig; a plan
+     that acts differently visits situations whose record was made by other behaviour. And two levers close to
+     this have failed here: a value taught on what followed (§12.4, `REGRESSION`) and commands weighted by what
+     followed each tick (§12.5, `NULL`). What differs now: the record is per situation the EPM earned and counted
+     by entries, it grades the end of an imagined 0.3 s under a way of acting and never a single tick's command,
+     and this probe measured its skill before anything was built on it. `WORKING` as an instrument, n = 8; the lever
+     is not built.
+
 E9 is a design question recorded here so it is not lost: RL's lead comes largely from thousands of simulated lives
 at once. Whether several lives can feed one brain (one memory written by many rigs, or saved brains merged) decides
 whether this brain can use simulation at that scale. No experiment is planned until E3 says what limits one life.
+
+**The route into a situation, and the map's links followed forward** (operator's question, 2026-12-24;
+`cpp_core/bench/pendulum_cart2_path_probe.py`, the same eight traces, the same teaching and grading split; an
+instrument). A situation holds six numbers (the lower link's lean, the fold, both turning rates, the cart's place and
+speed), so rates are in it. The map probe asked only what had followed a situation, whatever the way into it. This
+probe asks two more things: whether the situation before it improves the forecast, and whether following the map's
+own links forward, one tick a step, with "the stretch ended" as a last state, gives the forecast that counting gives.
+Skill at "the stretch has ended within H":
+
+| Ahead | Counted, by situation | Counted, by situation and the one before | Links followed, over situations | Links followed, over (one before, situation) |
+|---|---|---|---|---|
+| 0.1 s | 0.28 | 0.28 | 0.31 | 0.33 |
+| 0.2 s | 0.35 | 0.36 | 0.35 | 0.39 |
+| 0.5 s | 0.36 | 0.39 | 0.30 | 0.38 |
+| 1.0 s | 0.36 | 0.38 | 0.26 | 0.36 |
+| 2.0 s | 0.19 | 0.18 | 0.13 | 0.19 |
+| 3.0 s | 0.11 | 0.09 | 0.08 | 0.11 |
+
+(470 situations and about 6,400 routes a life; 85% of graded entries came by a route seen five times or more.)
+
+- The route adds a little to the count (0.36 to 0.38 or 0.39 between half a second and a second) and nothing past two
+  seconds, where it has too few examples of each route.
+- Following links over single situations is as good as counting for 0.2 s and falls behind after that (0.26 against
+  0.36 at one second). A situation alone is too coarse a state to be stepped forward 50 times.
+- Following links over routes matches the count at every horizon and beats it under 0.5 s. So the operator's reading
+  holds on this data: with the way in as part of the state, a walk along the map's links is a simulation that
+  forecasts as well as a direct record does, at one second, where the prediction rule is 17° off.
+- What the walk offers that the count cannot: its links can be kept by command. That turns it from a forecast into
+  something the brain can ask "and if I push the other way?" of, at the scale past the rule's 0.3 s. It is the
+  natural form for lever B, and for a hierarchy: the EPM's own transition record, used as the slow model.
+- Do the links differ by command? Read the same day, the same traces: each situation's entries split by whether
+  the commands of the next five ticks were above or below that situation's usual. The forecast does not improve
+  (skill 0.357 to 0.359 at one second), and the two halves of a situation differ by 0.01 in their chance of a fall
+  where situations differ from one another by 0.17. `NULL` in this context, and the context is the reason: these
+  brains send nearly the same command every time they are in a situation, so their lives hold almost no examples of
+  "the other push". A map of links by command has to be taught by a life that varies what it does within a
+  situation, and the amount of variation needed is the open design question for lever B.
+
+**A neighbour to steer toward** (operator's proposal, 2026-12-24; design, not built). The by-command reading above
+leaves the map with no record of "the other push". The proposal supplies the alternative another way: take the
+situations next to the present one, walk the map forward from each, and steer the cart toward the neighbour with
+the better outlook. The map says which place is better; the prediction rule, good for 0.3 s, says how to get there.
+No link by command is needed. A first reading from the same traces, taking as neighbours the situations that usually
+follow the present one (seen 20 times or more): a situation has about 7 of them, and by entries the chance of a
+fall within a second is 0.048 after the usual one, 0.015 after the best and 0.112 after the worst. There is a
+threefold difference to steer on. This is lever A with its form changed from a penalty on where an imagined attempt
+ends to a place to aim at, and the change matters: the penalty is the same for every attempt that ends in the same
+situation, so it grades most attempts identically and the rest by a jump, while a place to aim at pulls on every
+attempt by its distance. Cautions: the outlook of a neighbour was recorded for bodies that arrived there the usual
+way; and the neighbour must be within reach in 0.3 s, which the rule can check.
 
 ### 13.8 Order
 
@@ -3150,3 +3518,305 @@ stretch here is the time both links stay within 45° of upright, with no hand.
   rolled forward in situations, plan §13's layer above the look-ahead) or a graded start (E4: links placed at
   wider and wider angles and speeds, so the catch region grows from where the brain already holds). The second is
   the cheaper next lever and is a scaffold, named as one.
+
+#### A late hand (operator's proposal 2026-12-24; design, not built)
+
+The two lives run so far are the extremes: a hand that places the links the instant they pass 45°, and no hand at
+all. In the first the brain learns to hold and never sees a swing; in the second it sees nothing else and "held
+upright" is not in its vocabulary. The operator's proposal joins them: the hand places the links as now, but after a
+fall it waits, and the wait grows over the life. During the wait the brain keeps reading and commanding.
+
+- **What it gives the map.** The held situations exist, because the hand still makes them. The fall and the swing
+  become situations too, joined to the held ones by transitions the brain has lived: out of the hold through every
+  fall, and back toward it on each pass through upright. The planner of §13.7 then has a destination and has routes
+  that end near it, some nearer than others, which is the slope the hanging life lacked.
+- **The wait is set by the brain, not by a clock** (proposed; CLAUDE.md §5.5). The hand allows a wait in proportion
+  to the brain's own typical stretch, so a brain that cannot yet hold is placed at once and a brain that holds for
+  seconds is left to swing for seconds. With the factor at 0 the life is the present one, byte for byte.
+- **What must be checked before the run.** (1) The hand-written rule cannot predict a tumble (§12.2) and never
+  forgets, so swing readings may spoil its fit near upright: read the one-tick error near upright with and without
+  the wait, and expect the per-situation rule (`rule_kind 1`) to be the one that suits this life. (2) The vocabulary
+  grows with the swing, and the tick cost with it (§12.8). (3) Stretches are still scored from the hand's placing to
+  45°, so the present curve stays comparable.
+- **Read-outs.** Returns without the hand: the links come back within 45° and stay there, counted by how long they
+  stay (a pass through upright at speed also "returns", so a count alone is blind). The stretch curve, against the
+  same life with no wait, to price the practice time given up to swinging. The number of situations.
+- **Order.** After the map probe (does the situation map predict 1 to 3 s ahead better than the rolled rule), since
+  the late hand's value depends on the map being worth planning over. It is a scaffold and is named as one; the
+  hanging life with no hand remains the test.
+
+**Built 2026-12-24** (`PendulumCart2Session::set_late_hand`, bench `--late_hand F`, off by default; with it off both
+identity hashes are unchanged, `6aa4c3b75face467` and `7d9df9af2d32113a`). After a fall the hand waits F of the
+brain's own recent stretches (a running mean over the last 20). The stretch is closed and graded at 45° exactly as
+before; the swing that follows is lived, read and commanded, and it is not graded as a stretch. If the links are
+within 45° when the wait runs out, the hand stays away until they leave. Read-out `RETURNS`: each time both links
+were within 45° while the hand waited, and for how long.
+
+Predictions, written before the first run (stage D7; 6 newborn brains on each rule for 2 h, 8 four-hour brains
+resumed for 1 h; F = 0.5):
+
+1. Returns stay passes. A newborn's typical return is the 0.2 s of a link going through, with no trend over two
+   hours; the late hand gives the brain the swing to see and gives it nothing to catch with. A return of a second or
+   more in a newborn would be a surprise worth stopping for.
+2. The four-hour brains, which wait three to four seconds and hold when placed, return longer than newborns do, if
+   anyone does. This is the arm where a first catch could appear.
+3. The stretch curve pays for the practice given up: about a third of the acting time is swing at F = 0.5, so the
+   hand-rule newborn at two hours sits near where the plain life is at 80 minutes (about 3.5 s against 5.4 s). Lower
+   than that means the swing has spoiled something, the never-forgetting hand rule being the suspect.
+4. The raw per-situation rule loses less than the hand rule, relative to its own plain curve.
+5. The situations grow several-fold, and the run slows with them.
+
+**First run, 2026-12-24** (second machine; F = 0.5; the hand waited for 33 to 35% of the acting time in every arm).
+Median stretch, by when the stretch ended:
+
+| Arm | first bin | second | last bin | Situations at the end | Prediction error, ° per tick |
+|---|---|---|---|---|---|
+| Newborn, hand rule, 2 h (6 seeds, 15 min bins) | 1.40 s | 1.44 s | 1.80 s | 267 to 308 | 0.27 |
+| Newborn, raw rule, 2 h (6 seeds, 15 min bins) | 1.26 s | 1.48 s | 2.34 s | 297 to 346 | 0.43 |
+| Four-hour brains, 1 h (8 seeds, 10 min bins) | 2.32 s | 1.58 s | 1.64 s | 373 to 409 | 0.31 |
+
+The four-hour brains held a median of 5.6 to 6.6 s on this rig without the late hand, with a prediction error of
+0.11° per tick (§13.1, the model set's unchanged-rig arm).
+
+Returns (each time both links were within 45° while the hand waited):
+
+| Arm | Median return | Returns of 0.5 s or more, first bin → last | Of 1 s or more, whole run | Longest |
+|---|---|---|---|---|
+| Newborn, hand rule | 0.20 to 0.22 s | 1 → 7 | 1 | 1.86 s |
+| Newborn, raw rule | 0.18 to 0.20 s | 1 → 30 | 21 | 2.12 s |
+| Four-hour brains | 0.18 to 0.20 s | 22 → 10 | 9 | 21.8 s (first 10 min) |
+
+Against the predictions:
+
+1. Held for the typical return (0.2 s, no trend) in all three arms. The raw-rule newborn's tail did grow: returns of
+   half a second or more went from 1 to 30 to 47 a bin, with a handful past one second. That is a signal at 6 seeds,
+   and the only place in this run where the swing taught anything.
+2. Held for the first ten minutes only: the old brains produced 22 returns of half a second or more, 5 of a second or
+   more, and one of 21.8 s, a catch from a swing by a brain that had only ever been placed. The count then fell to
+   the newborns' level, because the old brains themselves fell to the newborns' level (next item).
+3. Failed, in the direction the prediction named. The hand-rule newborn reached 1.80 s at two hours against the 3.5 s
+   expected. The old brains show it more plainly: 6 s stretches became 1.6 s within twenty minutes, and their
+   prediction error near tripled. `REGRESSION` for the late hand as built; the swing spoils something the held rig
+   needs.
+4. Held: the raw rule ends higher than the hand rule under the late hand (2.34 s against 1.80 s, and still
+   climbing), the reverse of their order in the plain life (three quarters of the hand rule at 30 minutes, §13.7).
+5. Failed: the situations did not grow several-fold. The old brains ended with fewer than they started with (about
+   390 against about 470), so the memory dropped upright situations it was no longer visiting often enough.
+
+**What the swing damages: an instrument** (`--late_learn M`, default 3 = as built; bit 0 lets the prediction rule
+learn while the hand waits, bit 1 lets the memory see those ticks; with the memory paused the brain acts by the
+look-ahead alone). Three suspects: the never-forgetting hand rule fitted to the swing as well as the hold; the memory
+spending its situations on the swing; and the adjustment of the memory's rules by imagined attempts that start in the
+swing. Arms 0, 1, 2 on the eight old brains for 30 minutes, to be read against arm 3 above. Written beforehand: with
+the rule not learning in the swing (arms 0 and 2) the old brains keep most of their 6 s; pausing the memory alone
+(arm 1) does not save them.
+
+Result (8 four-hour brains, 30 minutes, median stretch by 5-minute bins):
+
+| While the hand waits | first bin | third | last bin | Returns of 0.5 s or more, whole run | Longest return |
+|---|---|---|---|---|---|
+| Rule and memory both learn (as built; 10-minute bins above) | 2.32 s | 1.60 s | 1.64 s | 58 in 60 min | 21.8 s |
+| Memory sees the swing, rule does not learn (arm 2) | 6.78 s | 7.54 s | 5.59 s | 16 | 13.5 s |
+| Rule learns, memory paused (arm 1) | 5.32 s | 2.08 s | 2.02 s | not read | |
+| Neither (arm 0) | 5.76 s | 6.78 s | 6.61 s | 36 | 2.06 s |
+
+The prediction held on both counts. The damage is the prediction rule learning from the swing: one rule with
+25 terms and no forgetting cannot fit the held rig and the swinging rig at once, and what it gives up is the fine
+detail near upright that holding needs. With the rule kept from the swing the old brains hold their 6 to 7 s under
+the late hand, and the memory seeing the swing costs nothing measurable in 30 minutes (arm 2's last bin, 5.59 s, is
+within the seeds' spread; a longer run would settle it). Returns stay rare passes either way, with one 13.5 s catch.
+
+What this says beyond the late hand: a single global model is the limit on widening the brain's world, and it is
+the second reading to say so (the raw per-situation rule ended above the hand rule in the newborn arms). The
+re-use context for the late hand is a prediction rule that is local, either the per-situation rule (`rule_kind 1`)
+or the model set of §13.1 extended from "the rig changed" to "the regime changed". Pausing the rule by hand is an
+instrument and stays one: the brain is not told when it is in a swing.
+
+### 13.10 A plan past the look-ahead (design 2026-12-24, agreed in outline with the operator; Lever A built and gated, `REGRESSION` in two forms)
+
+What the readings above fix. The rule can be rolled 0.3 s and no further (§13.7). Past that, where the links will be
+is not knowable, and whether the stretch ends in a fall is, from the record of the situation (§13.7, the map probe).
+A plan is therefore a way of acting, never a list of commands: the memory's rules with a small adjustment, which is
+the form the imagined attempts of §12.7 already draw.
+
+Two levers, built and judged one at a time.
+
+**Lever A: the map's warning at the end of the imagined 0.3 s** (`recall_warn`, off by default).
+- Each situation keeps, counted by entries, how often a fall followed within a fixed number of entries, and the
+  brain's own usual error at a fall (it has that number already, §12.6). An imagined attempt is graded by its
+  summed imagined error, as now, plus the warning of the situation it ends in, in the same units.
+- The error this descends: the brain's expectation of upright, still links, over a longer stretch than it can roll.
+  It is §12.4's idea (a value after the look-ahead) with its source changed from a fitted function, which failed,
+  to the EPM's own record, whose skill was measured first.
+- Controls: the warning with its sign reversed; the warning of a situation drawn at random (does it matter which
+  situation, or only that a term was added?).
+- Gate: newborns, 16 seeds, 30 minutes against stage D7's 1.54 to 2.42 s; then the four-hour brains, whose curve is
+  flat from hour four to six at 8.7 s (E3): does the warning lift that ceiling?
+
+*Built 2026-12-24* (`recall_warn`, bench `--warn G`, with `--warn_within`, `--warn_tick`, `--warn_mode`; off by
+default, and with it off nothing is counted). As built:
+
+- The count. Each time the body enters a situation (the EPM's winner changes), the entry is kept open for 50 ticks,
+  the one second at which the map probe measured its best skill. A fall inside that time closes it as 1, the time
+  running out closes it as 0, and a hand taking the rig throws it away. A situation's warning is its share of
+  entries closed as 1, drawn toward the share over all entries while it has fewer than about ten.
+- The grade. An imagined attempt's summed error gains `G` × the warning of the situation the attempt is in at its
+  16th imagined tick × the brain's usual pose error at a fall, counted for one more attempt's length. The 16th tick
+  is the 0.3 s the rule can be trusted to (§13.7); the attempts themselves still run their 50 ticks.
+- Two differences from the design above: the window is in ticks, not entries (it is what the probe measured), and
+  the count is not in the brain file, so a resumed brain starts it again.
+- Controls: `G` below 0 reverses the sign; `--warn_mode 1` reads the warning of a situation picked by the state's
+  bits.
+
+Predictions, written before the first run:
+
+1. Newborns, 30 minutes: a tie within the spread of seeds. While stretches last 1.5 to 2.4 s, a fall follows most
+   entries within a second wherever the body is, so the warning says nearly the same thing of every situation and
+   moves no choice.
+2. The four-hour brains are where it can show: their situations differ in what follows (skill 0.36). A lift of the
+   median there, with the reversed sign lowering it and the random situation tying the brain without the lever, is
+   the pattern that would count. All three arms tying is a `NULL` for this form, and the next question is whether
+   the favoured attempt's grade moved at all (the read-out prints the warning's share of it).
+3. A fall in the opposite direction on the old brains (the lever lowering the median) would point at the warning
+   teaching the brain to avoid situations it enters often and falls from late, which is a dwell problem in a new
+   place.
+
+*First gate, 2026-12-24* (16 seeds, 30 minutes, median stretch in the last five minutes; second machine):
+
+| Arm | Newborns | Four-hour brains |
+|---|---|---|
+| Lever off | 2.42 s | 8.00 s |
+| Warning, `G` = 1 | 1.96 s | 5.62 s |
+| Warning, `G` = 0.1 | 2.38 s | not run |
+| Sign reversed, `G` = -1 | 1.82 s | 1.82 s (from 4.8 s in the first five minutes, falling throughout) |
+| A situation picked at random, `G` = 1 | 1.78 s | 4.82 s |
+
+Against the predictions: (1) failed for `G` = 1, which lowered the newborns, and held at `G` = 0.1, a tie. At
+`G` = 1 the warning was about 21 of a grade of 24, so it swamped the imagined error. (2) failed: the warning lowered
+the old brains, and no further than a random situation's warning did. (3) is not what happened either, since the
+random control shows the same loss. `REGRESSION` for the warning as a penalty at this size; a tie at a tenth of it.
+
+Two things the table does show. The record carries real direction: with the sign reversed, old brains that held 8 s
+fell to 1.8 s, so a brain drawn toward warned situations falls from them, which a meaningless number could not do.
+And the form is the fault: the right sign costs what a random situation's warning costs, which is the price of
+adding a term that is the same for every attempt ending in one situation and jumps between situations. The re-use
+context is the form proposed in §13.7, a neighbouring situation with a better outlook to aim at, which pulls on
+every attempt by its distance.
+
+Process note: the first build put the fall count inside the saved situation record and made every existing brain
+file unreadable, which the identity checks did not see because none of them resumed a brain. The count now sits
+beside the record, and the identity check for a change to the memory includes a resumed brain
+(`59fef537da0b4477` for the four-hour brains, 4 seeds, 180 s, lever off).
+
+*Second form, built 2026-12-25: a neighbour to aim at* (`recall_aim`, bench `--aim G`, `--aim_mode`; off by
+default; with it off the hashes are unchanged, newborn and resumed, and `--warn 1` gives the hash it gave before).
+As built:
+
+- The memory counts, by entries, which situation followed which. On each tick the candidates are the situations
+  that have followed the present one 20 times or more. The one with the lowest warning is the place to aim at.
+- The weight is how much lower its warning is than the usual successor's. With nothing better next door the term is
+  zero and the brain is the stage D7 brain.
+- An imagined attempt's grade gains `G` × that weight × the share of the distance to the place still left at the
+  16th imagined tick × the same fall error the warning used. Distance is in the memory's own scaled quantities.
+- The outlook of a neighbour is its own warning, one step. Walking the links further from each neighbour (§13.7) is
+  the next refinement and is not in this build.
+- Controls: `--aim_mode 2` aims at the successor with the highest warning; `--aim_mode 1` at one picked by the tick.
+- The counts are not in the brain file. A 3-minute smoke run found no place to aim at on any tick, so the first ten
+  minutes or so of every run are the brain without the lever.
+
+Predictions, written before the first run (16 four-hour brains, 45 minutes, `G` = 1 and 0.3; 16 newborns, `G` = 1):
+
+1. Aiming at the worst neighbour lowers the old brains clearly, as the reversed warning did. If it does not, the
+   term is too small to move a choice and nothing else in the table means anything.
+2. Aiming at the best neighbour does not cost what the warning cost (5.6 s against 8.0 s): the term is smooth and is
+   zero where there is nothing to gain. A tie with the lever off is the expected result at 16 seeds; a lift past
+   the best seed-spread of the off arm would be the loud result.
+3. The random neighbour sits between the two.
+4. Newborns: a tie. Their successors all carry about the same warning.
+
+*Second form, gate (2026-12-25; 16 starts, 45 minutes; typical stretch, median over all stretches ending in the
+bin). `REGRESSION` in this context.*
+
+| Arm | 0–5 min | 10–15 min | 25–30 min | 40–45 min | mean stretch, 40–45 min | term in the favoured grade |
+|---|---|---|---|---|---|---|
+| Four-hour brains, lever off (§13.1, unchanged rig) | 9.14 | 8.71 | 8.00 | 8.75 | 13.45 | none |
+| aim at the best successor, `G` = 1 | 8.94 | 7.67 | 4.90 | 4.14 | 6.51 | 4.9 of 82 |
+| aim at the best successor, `G` = 0.3 | 8.96 | 10.02 | 7.22 | 7.22 | 11.66 | 0.7 of 30 |
+| aim at a successor picked by the tick, `G` = 1 | 8.92 | 7.86 | 4.84 | 4.43 | 6.95 | 4.4 of 92 |
+| aim at the worst successor, `G` = 1 | 9.08 | 6.66 | 4.31 | 3.72 | 4.69 | 9.2 of 94 |
+| Newborns, lever off (first gate, 30 minutes) | | | 2.42 | | | none |
+| Newborns, aim at the best successor, `G` = 1 | 1.50 | 1.82 | 2.00 | 2.20 | 2.51 | 9.1 of 24 |
+
+The lever acted: a place to aim at existed on about 85,000 ticks a start in every arm, which is roughly four acting
+ticks in five once the counts had filled. (The printed total includes the ticks of the brain's earlier life; that
+line needs the run's own count.) All arms match the lever-off arm for the first five minutes, while the counts are
+still below 20, and part from it as the term comes on.
+
+Against the predictions:
+
+1. Held, with a caveat. The worst-successor arm ends lowest (3.7 s, mean 4.7 s, and its best start holds 6.8 s where
+   the others' best hold 22 s or more). Its term was also twice the size of the best-successor arm's (the gap
+   between the usual successor and the worst is wider than the gap to the best), so the arm does not separate
+   direction from size.
+2. Failed. Aiming at the best successor cost more than the warning did (4.9 s at 30 minutes against 5.6 s; lever
+   off 8.0 s). At `G` = 0.3 the cost is smaller and still a cost (7.2 s against 8.75 s at 45 minutes; seed spread
+   of the off arm 5.8 to 39 s, so this one is inside the noise).
+3. Failed. The random successor does the same as the best one (4.4 s against 4.1 s, same term size).
+4. Failed in the small. Newborns reach 2.0 s at 30 minutes against 2.4 s with the lever off.
+
+Reading. The best successor and a random successor give the same result at the same term size, so which neighbour
+the brain is pulled toward does not matter here. The pull is the cost. Three forms of the same move have now been
+tried, a penalty on warned situations, a pull to the best neighbour and a pull to a random one, and all three
+lower a brain that holds 8 s to 4 to 6 s. What they share is a term added to the grade of each imagined attempt,
+of 5 to 10 % of that grade, that does not come from the prediction rule.
+
+Two candidate causes, neither yet tested:
+
+- The place is a situation's centre in six scaled quantities, and the term asks the imagined state at 0.32 s to be
+  nearer to it. Nothing says that nearer in those quantities is on the way there. The path probe (§13.7) found the
+  same thing from the other side: within a situation, the command the brain sends does not change the outlook
+  (0.357 against 0.359), so the map knows where falls come from and does not know what to do about it.
+- The command the term favours is credited to the situation's rule (`recall_credit 2`), so the memory learns the
+  distorted commands. The decline is gradual over 40 minutes and not a step when the term comes on, which fits a
+  memory being rewritten. Check: the same arm with the memory's rule held fixed.
+
+*The second cause, checked (2026-12-25; the same 16 brains, 45 minutes, the memory's rules held fixed with
+`--recall_step 0`).* Typical stretch by five minutes:
+
+| Arm | 0–5 | 10–15 | 25–30 | 40–45 min | mean stretch, 40–45 min |
+|---|---|---|---|---|---|
+| rules fixed, lever off | 7.69 | 7.12 | 4.46 | 3.86 | 6.89 |
+| rules fixed, aim at the best successor, `G` = 1 | 7.71 | 7.10 | 5.06 | 4.56 | 7.51 |
+
+With the rules fixed the aim term costs nothing: the arm is level with its control or slightly above it, at the
+same term size as before. That fits the second cause, the pull doing its damage through what the memory learns
+from the commands it favours. It is a signal and no more, because the control is not healthy: an old brain whose
+rules are held fixed falls from 7.7 s to 3.9 s in 45 minutes by itself, where the learning brain holds 8 to 9 s.
+That decline is a result of its own. The memory keeps adding and moving situations while the prediction rule keeps
+learning, so rules that cannot follow go stale within half an hour. An old brain holds its level only by continuing
+to learn.
+
+Verdict: `REGRESSION` for the map's outlook added to the grade of an imagined attempt, in three forms, on brains
+whose commands barely vary within a situation. The warning record itself stands: reversed, it collapses an old
+brain to 1.8 s, and as a forecast it scores 0.36.
+
+Re-use context:
+
+- a map that has seen different commands in the same situation, so that a successor can be tied to a command and
+  not only to a place (Lever B, or deliberate variation, would supply that);
+- the route-aware outlook (links walked further from each neighbour), once the first point holds;
+- the warning used for something other than the grade: where to spend the look-ahead (more candidates or a longer
+  horizon in warned situations). This keeps every grade the prediction rule's own and has not been tried.
+
+**Lever B: plans carried from tick to tick** (`plan_keep K`, off by default).
+- Today the adjustments are drawn anew on every tick and the favoured one nudges the rules. With the lever, K of
+  them are kept. Each tick every kept plan is graded again from the present readings (imagined 0.3 s plus the
+  warning), its weight is its old weight faded plus the new grade, the worst is replaced by a fresh draw, and the
+  command sent is the leading plan's. A plan that was good a moment ago keeps its lead through a tick on which it
+  looks worse, which is what "move the cart away first" needs and a fresh draw every tick can never give.
+- The leader is also graded on its track: what it imagined for this tick against what the readings say. A leader off
+  its track loses weight faster than its grade alone would take.
+- Not decided: the fade. It is a constant in the first build and is named as one; the adaptive form is to set it
+  from how well a plan's grade a few ticks ago predicted its grade now.
+- Controls: K = 1 with no carrying (the present brain); carrying with Lever A off.
+- Gate: as Lever A, then the late hand's returns (§13.9), which is the read-out this lever exists for.

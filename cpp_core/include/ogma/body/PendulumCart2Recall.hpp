@@ -53,6 +53,8 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstring>
+#include <deque>
 #include <istream>
 #include <memory>
 #include <ostream>
@@ -119,6 +121,11 @@ public:
             for (int i = 0; i < Z; ++i) n.proto[i] = tok->winner_prototype(i);
             n.has_proto = true; ++n.visits;
         }
+        if (warn_on_) {                                       // §13.10: an entry into a situation, and what followed it
+            while (!went_.empty() && st_tick_ - went_.front().second >= warn_within_) { warn_close(went_.front().first, 0.0); went_.pop_front(); }
+            if (node_ >= 0 && node_ != went_last_) { went_.push_back({node_, st_tick_}); if (went_last_ >= 0) succ_[went_last_][node_] += 1.0; }
+            went_last_ = node_; ++st_tick_;
+        }
         return node_;
     }
 
@@ -166,6 +173,13 @@ public:
     // the newer is the usual in the situation where the newer part begins).
     void settle(bool fell, size_t keep_last) {
         if (stretch_ && keep_last == 0) attempt_ended(fell);
+        if (warn_on_ && keep_last == 0) {
+            if (fell) {
+                for (auto const& e : went_) warn_close(e.first, 1.0);
+                if (!trail_.empty()) warn_pose_ += (trail_.back().pose - warn_pose_) / std::min<double>(++warn_falls_, 200.0);
+            }
+            went_.clear(); went_last_ = -1; st_tick_ = 0;      // entries a hand cut short say nothing
+        }
         if (trail_.empty()) return;
         const size_t total = trail_.size(), n = total > keep_last ? total - keep_last : 0;
         if (n == 0) return;
@@ -184,7 +198,7 @@ public:
         }
         trail_.erase(trail_.begin(), trail_.begin() + n);
     }
-    void handled() { trail_.clear(); node_ = -1; }
+    void handled() { trail_.clear(); node_ = -1; went_.clear(); went_last_ = -1; st_tick_ = 0; }
     // An instrument (§12.5): every remembered command counts the same, whatever followed it.
     void set_plain(bool on) { plain_ = on; }
     // Credit by the stretch (see the header).  step: how far a rule moves for a difference of one spread.
@@ -201,7 +215,7 @@ public:
         flat_.clear(); here_ = nullptr; double bd = 1e300;
         for (auto& kv : nodes_) {
             if (!kv.second.has_proto) continue;
-            Flat f; f.n = &kv.second; double d = 0;
+            Flat f; f.n = &kv.second; f.id = kv.first; double d = 0;
             for (int i = 0; i < Z; ++i) { f.p[i] = kv.second.proto[i]; const double e = z[i] * scale_[i] - f.p[i]; d += e * e; }
             flat_.push_back(f);
             if (d < bd) { bd = d; here_ = &kv.second; }
@@ -213,13 +227,8 @@ public:
         const double sd = adjust_scale_ * std::sqrt(std::max(0.0, here_->resid) / F);
         for (int i = 0; i < F; ++i) d[i] = sd / std::sqrt(std::max(1e-6, here_->m[i])) * rng_.normal();
     }
-    // The memory's command for an imagined state, the present situation's rule adjusted by d (nullptr: as it is).
-    // A state whose nearest situation has no rule keeps the command before it.
-    // `hint` (optional, in and out): the situation the caller's last imagined state was nearest to.  The search starts
-    // from it and drops a candidate as soon as its distance so far exceeds the best; the answer is the same as a full
-    // search's (the nearest, the earliest of equals), only reached in less work.
-    double imagine_propose(const double* z, const double* d, double prev, int* hint = nullptr) const {
-        double zs[Z]; for (int i = 0; i < Z; ++i) zs[i] = z[i] * scale_[i];
+    // The situation nearest an imagined state, among those imagine_begin() listed (-1: none).
+    int nearest_flat(const double* zs, int* hint) const {
         const int N = static_cast<int>(flat_.size()); int bi = -1; double bd = 1e300;
         if (hint && *hint >= 0 && *hint < N) {
             double dd = 0; for (int i = 0; i < Z; ++i) { const double e = zs[i] - flat_[*hint].p[i]; dd += e * e; }
@@ -232,8 +241,77 @@ public:
             if (i < Z) continue;
             if (dd < bd || (dd == bd && j < bi)) { bd = dd; bi = j; }
         }
-        const Flat* best = bi >= 0 ? &flat_[bi] : nullptr;
         if (hint) *hint = bi;
+        return bi;
+    }
+    // ---- the map's warning (§13.10, lever A) ----------------------------------------------------------------------------
+    // Each situation keeps, counted by entries (a dwell is one observation), how often a fall followed within `within`
+    // ticks of entering it.  Not in the brain file: a resumed brain starts the count again.
+    void set_warn(bool on, int within) { warn_on_ = on; warn_within_ = std::max(1, within); }
+    // The warning of the situation an imagined state is nearest to (after imagine_begin()): its share of entries that a
+    // fall followed, drawn toward the share over all entries while the situation has few.
+    // mode 1, a control: the situation is picked by the state's bits, not by nearness.
+    double warn_of(const double* z, int* hint, int mode) const {
+        double zs[Z]; for (int i = 0; i < Z; ++i) zs[i] = z[i] * scale_[i];
+        const int N = static_cast<int>(flat_.size()); if (N == 0) return warn_all_;
+        int bi;
+        if (mode == 1) { uint64_t h; std::memcpy(&h, &zs[0], 8); h ^= h >> 29; h *= 0x9E3779B97F4A7C15ull; h ^= h >> 32; bi = static_cast<int>(h % static_cast<uint64_t>(N)); }
+        else bi = nearest_flat(zs, hint);
+        if (bi < 0) return warn_all_;
+        auto it = warn_.find(flat_[bi].id); if (it == warn_.end()) return warn_all_;
+        return (it->second.wfall * it->second.went + warn_all_ * 10.0) / (it->second.went + 10.0);
+    }
+    // ---- a neighbour to aim at (§13.7, §13.10; lever A's second form) ------------------------------------------------------
+    // After imagine_begin(), from the present state z: among the situations that have usually followed the present one
+    // (20 entries or more from here), the one with the lowest warning is the place to aim at.  The weight is how much
+    // lower its warning is than the usual successor's: nothing better next door, no pull.
+    // mode 1, a control: a successor picked by the tick.  mode 2, a control: the one with the highest warning.
+    void aim_begin(const double* z, int mode) {
+        aim_w_ = 0.0; aim_d0_ = 1.0; aim_ok_ = false;
+        auto it = succ_.find(node_); if (it == succ_.end()) return;
+        std::vector<std::pair<int, double>> c;                                   // (situation, entries from here), by id
+        for (auto const& kv : it->second) { if (kv.second < 20.0) continue; auto n = nodes_.find(kv.first); if (n != nodes_.end() && n->second.has_proto) c.push_back(kv); }
+        if (c.size() < 2) return;
+        std::sort(c.begin(), c.end());
+        auto warn = [&](int id) { auto w = warn_.find(id); return w == warn_.end() ? warn_all_ : (w->second.wfall * w->second.went + warn_all_ * 10.0) / (w->second.went + 10.0); };
+        double usual = 0, tot = 0, lo = 1e300, hi = -1e300; int ilo = -1, ihi = -1;
+        for (auto const& kv : c) { const double p = warn(kv.first); usual += kv.second * p; tot += kv.second; if (p < lo) { lo = p; ilo = kv.first; } if (p > hi) { hi = p; ihi = kv.first; } }
+        usual /= tot;
+        int target = ilo; double gain = usual - lo;
+        if (mode == 2) { target = ihi; gain = hi - usual; }
+        else if (mode == 1) { uint64_t h = tick_ * 0x9E3779B97F4A7C15ull; h ^= h >> 32; target = c[h % c.size()].first; }
+        Node const& n = nodes_.find(target)->second;
+        double d = 0; for (int i = 0; i < Z; ++i) { aim_p_[i] = n.proto[i]; const double e = z[i] * scale_[i] - aim_p_[i]; d += e * e; }
+        aim_d0_ = std::sqrt(std::max(1e-12, d)); aim_w_ = std::max(0.0, gain); aim_ok_ = true;
+        ++aim_n_; aim_gain_ += (aim_w_ - aim_gain_) / std::min<double>(aim_n_, 5000.0);
+    }
+    // For an imagined state: how far it still is from the place aimed at, as a share of the distance now, times the
+    // difference in warning.  In the warning's units (a share of entries).
+    double aim_cost(const double* z) const {
+        if (!aim_ok_) return 0.0;
+        double d = 0; for (int i = 0; i < Z; ++i) { const double e = z[i] * scale_[i] - aim_p_[i]; d += e * e; }
+        return aim_w_ * std::min(2.0, std::sqrt(d) / aim_d0_);
+    }
+    double aim_gain() const { return aim_gain_; }              // recent mean difference in warning between the usual successor and the one aimed at
+    int64_t aim_count() const { return aim_n_; }               // ticks on which there was a place to aim at
+    double warn_pose() const { return warn_pose_; }            // the usual pose error at a fall
+    double warn_all() const { return warn_all_; }              // share of all entries that a fall followed
+    int64_t warn_entries() const { return warn_n_; }
+    // Spread of the warning over the situations with 10 entries or more: lowest tenth, median, highest tenth.
+    void warn_spread(double& lo, double& mid, double& hi, int& k) const {
+        std::vector<double> v; for (auto const& kv : warn_) if (kv.second.went >= 10 && nodes_.count(kv.first)) v.push_back(kv.second.wfall);
+        k = static_cast<int>(v.size()); lo = mid = hi = 0; if (v.empty()) return;
+        std::sort(v.begin(), v.end()); lo = v[v.size() / 10]; mid = v[v.size() / 2]; hi = v[v.size() - 1 - v.size() / 10];
+    }
+    // The memory's command for an imagined state, the present situation's rule adjusted by d (nullptr: as it is).
+    // A state whose nearest situation has no rule keeps the command before it.
+    // `hint` (optional, in and out): the situation the caller's last imagined state was nearest to.  The search starts
+    // from it and drops a candidate as soon as its distance so far exceeds the best; the answer is the same as a full
+    // search's (the nearest, the earliest of equals), only reached in less work.
+    double imagine_propose(const double* z, const double* d, double prev, int* hint = nullptr) const {
+        double zs[Z]; for (int i = 0; i < Z; ++i) zs[i] = z[i] * scale_[i];
+        const int bi = nearest_flat(zs, hint);
+        const Flat* best = bi >= 0 ? &flat_[bi] : nullptr;
         if (!best || best->n->n < 30.0) return prev;
         const Node& n = *best->n; const bool adj = d && best->n == here_;
         double y = n.w[0] + (adj ? d[0] : 0.0);
@@ -322,7 +400,9 @@ private:
     };
     struct Step { int node; double z[Z]; double u, cost, pose; bool used; };
 
-    struct Flat { double p[Z]; Node* n; };
+    struct Flat { double p[Z]; Node* n; int id = -1; };
+    struct Warn { double went = 0, wfall = 0; };              // §13.10: entries counted, and the share a fall followed (kept beside the
+                                                              // situations, not in them: a situation is written to the brain file whole)
     static double f_p(Flat const& f, int i) { return f.p[i]; }
     void local(Node const& n, const double* z, double* f) const { f[0] = 1.0; for (int i = 0; i < Z; ++i) f[i + 1] = z[i] * scale_[i] - n.proto[i]; }
     const Node* nearest(const double* z) const {
@@ -381,6 +461,11 @@ private:
         for (auto& kv : nodes_) kv.second.touched = 0;
         sign_ = 1.0; draw();
     }
+    void warn_close(int node, double y) {
+        warn_all_ += (y - warn_all_) / std::min<double>(++warn_n_, 20000.0);
+        if (!nodes_.count(node)) { warn_.erase(node); succ_.erase(node); return; }
+        Warn& n = warn_[node]; n.went += 1; n.wfall += (y - n.wfall) / std::min(n.went, 500.0);
+    }
     void reset_attempt() { worth_ = 0; disc_ = 1.0; last_cost_ = 0; stretch_ticks_ = 0; stretch_used_ = 0; }
     void draw() {
         for (auto& kv : nodes_) {
@@ -395,6 +480,9 @@ private:
     bool stretch_ = false; double stretch_gamma_ = 0.999, step_ = 0.3, sign_ = 1.0;
     double fall_pose_ = 0; int64_t falls_ = 0;
     double worth_ = 0, disc_ = 1.0, last_cost_ = 0, worth_plus_ = 0, pair_var_ = 0; int64_t stretch_ticks_ = 0, stretch_used_ = 0, pairs_ = 0, pairs_moved_ = 0;
+    bool warn_on_ = false; int warn_within_ = 50, went_last_ = -1; int64_t st_tick_ = 0, warn_n_ = 0, warn_falls_ = 0; double warn_all_ = 0, warn_pose_ = 0;
+    std::deque<std::pair<int, int64_t>> went_; std::unordered_map<int, Warn> warn_; std::unordered_map<int, std::unordered_map<int, double>> succ_;
+    double aim_p_[Z] = {}, aim_w_ = 0, aim_d0_ = 1, aim_gain_ = 0; bool aim_ok_ = false; int64_t aim_n_ = 0;
     double gamma_, keep_, umax_;
     ogma::InProcessBus bus_; ogma::EPM epm_; uint64_t tick_ = 0;
     PendulumCartRng rng_;

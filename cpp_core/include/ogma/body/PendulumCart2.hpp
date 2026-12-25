@@ -72,6 +72,9 @@ class PendulumCart2 {
 public:
     explicit PendulumCart2(PendulumCart2Params const& p = {}) : p_(p) { reset(); }
 
+    // The rig changed under whatever is driving it (§13.1): its state is kept.
+    void set_mass_share(double mu) { p_.mass_share = mu; }
+    void set_disturbance(double d) { p_.disturbance = d; }
     void reset(double theta1 = M_PI, double theta2 = M_PI, double omega1 = 0.0, double omega2 = 0.0,
                double x = 0.0, double v = 0.0) {
         t_ = PendulumCart2Truth{};
