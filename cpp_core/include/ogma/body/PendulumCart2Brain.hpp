@@ -142,6 +142,10 @@ struct PendulumCart2BrainOptions {
     // model that predicted better than the driving one in that window is recalled in its place.  §13.1 measured three
     // of sixteen brains promoting a second challenger one window before the old model's recall was due.
     int    model_shelf_first = 0;
+    // A small gain keeps the memory (0 = off): when the challenger is promoted with a window error above this share of
+    // the driving rule's, the new model drives with the old memory and no random commands are owed.  §13.1 measured six
+    // of sixteen brains under a rougher push taking a model a few per cent better and losing their memory with the old.
+    double model_keep_memory = 0.0;
 };
 
 class PendulumCart2Brain {
@@ -380,11 +384,12 @@ public:
     // The model set: the last tick's squared error of the driving rule, the challenger, and each shelved model.
     std::vector<double> const& model_errors() const { return merr_; }
     int shelved() const { return static_cast<int>(shelf_.size()); }
-    void promote_challenger(uint64_t seed) {
+    void promote_challenger(uint64_t seed, bool keep_memory = false) {
         if (recall_) recall_->handled();
         Model old; std::memcpy(old.w, w_, sizeof w_); std::memcpy(old.P, P_, sizeof P_); old.n = n_; old.own_w2 = own_w2_; old.recall = recall_;
         shelf_.push_back(old); while (static_cast<int>(shelf_.size()) > std::max(0, o_.model_set - 1)) shelf_.erase(shelf_.begin());
         std::memcpy(w_, chal_.w, sizeof w_); std::memcpy(P_, chal_.P, sizeof P_); n_ = std::min(chal_.n, 1.0 / (1.0 - chal_keep_));
+        if (keep_memory) return;                                                // (the shelved model and the driving one then share the memory)
         own_w2_ = 0; own_wait_ = 0; err_ms_ = 0; for (double& v : best_) v = 0.0;
         renew(2, seed);
     }
@@ -810,7 +815,7 @@ public:
         if (oracle_scale_ > 0) { double P[6][6]; for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) P[i][j] = ref_.cost_to_go(i, j); brain_.set_value_oracle(P, oracle_scale_); }
         rnd_ = PendulumCartRandom(700 + seed, p.accel_max); hand_ = PendulumCartRng(1000 + seed);
         ticks_ = 0; hash_ = 0xCBF29CE484222325ull; holds_.clear(); hang_.clear(); up_ticks_ = act_ticks_ = 0; su_ = 0; falls_ = 0;
-        sur_sum_ = sur_mean_ = sur_var_ = sur_zlast_ = 0; sur_n_ = 0; sur_k_ = sur_run_ = 0; sur_at_.clear(); sur_back_.clear(); mod_sum_.clear(); mod_run_.clear(); mod_ratio_ = 0;
+        sur_sum_ = sur_mean_ = sur_var_ = sur_zlast_ = 0; sur_n_ = 0; sur_k_ = sur_run_ = 0; sur_at_.clear(); sur_back_.clear(); sur_share_.clear(); mod_sum_.clear(); mod_run_.clear(); mod_ratio_ = 0;
         place();
     }
 
@@ -952,6 +957,7 @@ public:
     // The lever of §13.1: how often the brain started again, when, and how far the last window stood from its history.
     std::vector<double> const& surprise_times() const { return sur_at_; }
     std::vector<double> const& surprise_back_times() const { return sur_back_; }   // a shelved model took over again
+    std::vector<double> const& surprise_shares() const { return sur_share_; }      // at each promotion: the challenger's window error as a share of the driving rule's (negative: the memory was kept)
     double model_ratio() const { return mod_ratio_; }                               // last window: log of the challenger's error over the driving rule's
     double surprise_last_z() const { return sur_zlast_; }
     PendulumCart2& rig_mut() { return rig_; }                           // the bench changes the rig under a living brain
@@ -1037,9 +1043,11 @@ private:
             int best = -1; for (size_t i = 2; i < m.size(); ++i) if (m[i] < m[0] && (best < 0 || m[i] < m[best])) best = static_cast<int>(i);
             if (best >= 0) { brain_.recall_model(best - 2); sur_back_.push_back(ticks_ * p_.tick_dt); mod_sum_.clear(); return true; }
         }
-        brain_.promote_challenger(4242u + static_cast<uint64_t>(sur_at_.size()) * 7919u + static_cast<uint64_t>(ticks_));
-        babble_left_ = static_cast<int64_t>(o_.surprise_babble / p_.tick_dt);
-        sur_at_.push_back(ticks_ * p_.tick_dt); mod_sum_.clear();
+        const double share = std::exp(m[1] - m[0]);
+        const bool keep = o_.model_keep_memory > 0.0 && share > o_.model_keep_memory;
+        brain_.promote_challenger(4242u + static_cast<uint64_t>(sur_at_.size()) * 7919u + static_cast<uint64_t>(ticks_), keep);
+        if (!keep) babble_left_ = static_cast<int64_t>(o_.surprise_babble / p_.tick_dt);
+        sur_at_.push_back(ticks_ * p_.tick_dt); sur_share_.push_back(keep ? -share : share); mod_sum_.clear();
         return true;
     }
     static uint64_t fnv(uint64_t h, int64_t v) {
@@ -1054,7 +1062,7 @@ private:
     bool no_hand_ = false; std::vector<HangBin> hang_; int64_t in_ticks_ = 0;
     double late_hand_ = 0, typ_ticks_ = 0; int late_learn_ = 3; int64_t typ_n_ = 0, swing_left_ = 0, ret_ticks_ = 0, swing_ticks_ = 0; bool swing_ = false; std::vector<Hold> returns_;
     uint64_t hash_ = 0; std::vector<Hold> holds_; std::vector<double> ms_best_;
-    double sur_sum_ = 0, sur_mean_ = 0, sur_var_ = 0, sur_zlast_ = 0; int64_t sur_n_ = 0; int sur_k_ = 0, sur_run_ = 0; std::vector<double> sur_at_, sur_back_, mod_sum_; std::vector<int> mod_run_; double mod_ratio_ = 0;
+    double sur_sum_ = 0, sur_mean_ = 0, sur_var_ = 0, sur_zlast_ = 0; int64_t sur_n_ = 0; int sur_k_ = 0, sur_run_ = 0; std::vector<double> sur_at_, sur_back_, sur_share_, mod_sum_; std::vector<int> mod_run_; double mod_ratio_ = 0;
 };
 
 }  // namespace ogma::body

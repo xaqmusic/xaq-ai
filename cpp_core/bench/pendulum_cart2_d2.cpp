@@ -41,7 +41,7 @@ struct Cfg {
 };
 struct Out { std::vector<std::pair<double, double>> rets; double swing = 0; std::vector<double> all, late; int capped = 0; double up = 0, effort = 0, err = 0, rate_scale = 0, verr = 0, vmean = 0; uint64_t hash = 0;
              std::vector<std::pair<double, double>> ends; int nodes = 0, baked = 0, ruled = 0; double used = 0, top = 0, follows = 0, resid = 0, pspread = 0, moved = 0; long pairs = 0;
-             std::vector<PendulumCart2Session::HangBin> hang; long imagined = 0; double im_move = 0, im_rule = 0, im_gain = 0, im_pred = 0, im_real = 0, im_miss = 0, w_mean = 0, w_all = 0, w_pose = 0, w_lo = 0, w_mid = 0, w_hi = 0; int w_k = 0; long w_n = 0, a_n = 0; double a_gain = 0; std::vector<PendulumCart2Brain::ProbeRow> rows; std::vector<double> sur, back; double sur_z = 0, ratio = 0; };
+             std::vector<PendulumCart2Session::HangBin> hang; long imagined = 0; double im_move = 0, im_rule = 0, im_gain = 0, im_pred = 0, im_real = 0, im_miss = 0, w_mean = 0, w_all = 0, w_pose = 0, w_lo = 0, w_mid = 0, w_hi = 0; int w_k = 0; long w_n = 0, a_n = 0; double a_gain = 0; std::vector<PendulumCart2Brain::ProbeRow> rows; std::vector<double> sur, back, share; double sur_z = 0, ratio = 0; };
 
 Out run(Cfg const& c, int seed) {
     PendulumCart2Params p; p.disturbance = c.disturbance;
@@ -80,7 +80,7 @@ Out run(Cfg const& c, int seed) {
     Out o; const double late_from = c.seconds - (c.seconds - (c.driver == "brain" && !resume ? c.babble : 0)) / 3.0;
     for (auto const& h : s.holds()) { o.all.push_back(h.seconds); o.ends.push_back({h.ended_at, h.seconds}); if (h.ended_at >= late_from) o.late.push_back(h.seconds); o.capped += h.capped; }
     for (auto const& h : s.returns()) o.rets.push_back({h.ended_at, h.seconds}); o.swing = s.swing_share();
-    o.sur = s.surprise_times(); o.sur_z = s.surprise_last_z(); o.back = s.surprise_back_times(); o.ratio = s.model_ratio();
+    o.sur = s.surprise_times(); o.sur_z = s.surprise_last_z(); o.back = s.surprise_back_times(); o.share = s.surprise_shares(); o.ratio = s.model_ratio();
     o.hang = s.hang_bins(); o.up = s.up_share(); o.effort = s.effort(); o.err = s.brain().error_rms() * 180.0 / M_PI; o.rate_scale = s.brain().rate_scale(); o.hash = s.trace_hash(); o.verr = s.brain().value_error_rms(); o.vmean = s.brain().value_mean();
     if (auto* r = s.brain().recall()) { o.nodes = r->nodes(); o.baked = r->baked(); o.ruled = r->with_rule(); o.used = r->used_share(); o.top = r->visit_top_share(); o.follows = r->follows_mean(); o.resid = r->resid_mean(); o.pairs = r->pairs(); o.pspread = r->pair_spread(); o.moved = r->moved_share();
         o.imagined = r->imagined(); o.im_move = r->imagine_move_size(); o.im_rule = r->imagine_rule_size(); o.im_gain = r->imagine_gain();
@@ -118,6 +118,7 @@ int main(int argc, char** argv) {
         else if (a == "--still") c.still = true;
         else if (a == "--recall_credit") c.o.recall_credit = static_cast<int>(val());
         else if (a == "--model_shelf_first") c.o.model_shelf_first = static_cast<int>(val());
+        else if (a == "--model_keep_memory") c.o.model_keep_memory = val();
         else if (a == "--recall_step") c.o.recall_step = val();
         else if (a == "--imagine_ticks") c.o.recall_imagine_ticks = static_cast<int>(val());
         else if (a == "--imagine_probe") c.o.imagine_probe = static_cast<int>(val());
@@ -252,7 +253,7 @@ int main(int argc, char** argv) {
         int fired = 0; long total = 0;
         for (auto const& r : outs) { fired += !r.sur.empty(); total += static_cast<long>(r.sur.size()); }
         std::fprintf(stderr, "SURPRISE %s: started again in %d of %d seeds, %ld times in all; per seed (seconds into the run; last window in spreads):\n", c.label.c_str(), fired, c.seeds, total);
-        for (int i = 0; i < c.seeds; ++i) { std::fprintf(stderr, "  seed %2d  z %+.2f ", i, outs[i].sur_z); for (double t : outs[i].sur) std::fprintf(stderr, " %.0f", t); if (c.o.model_set > 0) { std::fprintf(stderr, "   back:"); for (double t : outs[i].back) std::fprintf(stderr, " %.0f", t); std::fprintf(stderr, "   challenger/driving %.3f", std::exp(outs[i].ratio)); } std::fprintf(stderr, "\n"); }
+        for (int i = 0; i < c.seeds; ++i) { std::fprintf(stderr, "  seed %2d  z %+.2f ", i, outs[i].sur_z); for (double t : outs[i].sur) std::fprintf(stderr, " %.0f", t); if (c.o.model_set > 0) { std::fprintf(stderr, "   back:"); for (double t : outs[i].back) std::fprintf(stderr, " %.0f", t); std::fprintf(stderr, "   share at promotion:"); for (double t : outs[i].share) std::fprintf(stderr, " %.3f", t); std::fprintf(stderr, "   challenger/driving %.3f", std::exp(outs[i].ratio)); } std::fprintf(stderr, "\n"); }
     }
     if (c.late_hand > 0) {
         // While the hand waited: each time both links were within 45 degrees, by when it ended.  A pass through upright at

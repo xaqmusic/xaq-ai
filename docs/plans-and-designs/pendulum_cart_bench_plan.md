@@ -3115,6 +3115,57 @@ The last five minutes are at the level before any change (8.4 to 9.5 s). The thr
 the typical stretch at 5 s. Not yet run with the option on: the unchanged rig, taps and the rougher push; there
 the shelf is empty until a first promotion, so only the six brains that switch under the rougher push can differ.
 
+*Repair two, built 2026-12-25: a small gain keeps the memory* (`model_keep_memory S`, bench `--model_keep_memory`;
+off by default; newborn and resumed hashes unchanged with it off). When the challenger is promoted with a window
+error above the share `S` of the driving rule's, the new model drives with the old memory and no random commands
+are owed. The share at each promotion was measured first (16 brains, shelf asked first):
+
+| Change | Promotions | Challenger's window error as a share of the driving rule's |
+|---|---|---|
+| heavier weight | 16 of 16 | 0.19 to 0.26 |
+| rougher push | 6 of 16 | 0.72 to 0.87 |
+
+The two changes do not overlap, so `S` = 0.5 is used: a model that does not halve the error is the same rig read a
+little better. It is a constant, named as one; the two populations it separates are a factor of three apart.
+
+Prediction, written before the run (rougher push, 16 brains, 60 minutes, `S` = 0.5, against the shelf-first arm):
+the same six brains promote at the same seconds; they keep their memory and so hold near the level of the ten that
+never switched, where before they fell toward a newborn's; the typical stretch over all 16 rises from about 2.1 s
+toward the 2.65 s of brains left alone. On the heavier weight no promotion is above 0.5, so that run must repeat to
+the hash.
+
+Result (`WORKING`, n = 16 starts, one kind of change): the prediction held. The same six brains promote at the same
+seconds and keep their memory. The heavier-weight run repeats to the hash (`3aadb4251e937e5f`, 16 promotions, none
+kept).
+
+| Typical stretch under the rougher push | 20–25 min | 25–30 | 40–45 | 55–60 min | worst start's mean, 55–60 min |
+|---|---|---|---|---|---|
+| model set as first built (§13.1 table) | 2.39 | 1.76 | 1.94 | 2.10 | 1.85 |
+| shelf first, and a small gain keeps the memory | 2.82 | 2.48 | 2.66 | 2.88 | 2.54 |
+| old brains left alone (§12.9) | about 2.7 | | | about 2.65 | |
+
+The six brains no longer fall toward a newborn's level, and the 16 end slightly above brains left alone, inside
+the spread. The direct control (shelf first, memory emptied, same seeds) repeats the first row in every bin of
+the curve and in every switch time, so the first row is the control. Shelf first alone also repeats the model set as
+first built on the unchanged rig (no switch) and under taps (one switch, seed 5 at 1500 s, recalled at 1740 s and
+again at 3300 s): same curve in every bin, same seed-0 hash (`76e3f431c61cc32d`, `b35c301190969b61`,
+`5eca3125f9c3970f` for the rougher push). The hash covers seed 0 only; the curve rows cover all 16.
+
+Both repairs together on the other three rigs (16 brains, 60 minutes, same seeds). The unchanged rig repeats in
+every bin (no switch). The change-back run repeats the shelf-first run in every bin (16 promotions at shares 0.19 to
+0.26, none keeps the memory; all 16 recall the old model; 9.44 s in the last five minutes). Under taps the one brain
+that switches (seed 5, 1500 s, share 0.85) now keeps its memory, and it was the brain that set the worst start:
+
+| Taps, 16 brains | 25–30 min | 55–60 min | worst start's mean, 25–30 | worst start's mean, 55–60 |
+|---|---|---|---|---|
+| model set as first built | 5.74 | 5.46 | 1.73 | 1.70 |
+| both repairs | 6.24 | 6.10 | 4.53 | 5.14 |
+
+That brain still moves between its two models (recalled at 1860 s and 3540 s); with one memory under both, the move
+costs nothing visible. With both repairs the model set is right or harmless on all four rigs at 16 starts
+(`WORKING`, n = 16, one seed set, four rigs; the taps row rests on one brain). Not tested: a change whose share falls
+between 0.26 and 0.72, where `S` = 0.5 decides and nothing has measured which side is right.
+
 ### 13.2 E3: where learning stops
 
 The control arm of D8 gave a result of its own: resumed on the unchanged rig for two more hours, the 16 brains did
