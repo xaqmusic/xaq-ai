@@ -80,6 +80,7 @@ struct PendulumCart2BrainOptions {
     double recall_keep = 0.9998;   // the per-situation rule's forgetting
     // How the memory's proposal meets the look-ahead.  0 = as one more candidate (above).  1 = an instrument: whenever
     // the memory has a proposal it is sent, whatever the look-ahead makes of it.
+    int    recall_miss_sent = 0;  // §13.2: what a situation's rule leaves is measured against the command it would send (clamped)
     int    recall_use = 0;
     // Credit by the stretch (§12.6, PendulumCart2Recall.hpp).  0 = credit by the tick, as above.  1 = a situation's
     // rule starts as a plain fit to what the look-ahead did, the memory's proposal is then always sent there, and the
@@ -164,7 +165,7 @@ public:
         nb_ = std::max(1, (o_.horizon + o_.block - 1) / o_.block);
         best_.assign(nb_, 0.0);
         if (o_.rule_kind == 1) srule_ = std::make_shared<SituationRule>(4, 9, 2, o_.rule_mie);
-        if (o_.recall) { recall_ = std::make_shared<PendulumCart2Recall>(o_.recall_mie, o_.recall_gamma, o_.recall_keep, umax_, seed); recall_->set_adjust_scale(o_.recall_adjust); recall_->set_warn(o_.recall_warn != 0.0 || o_.recall_aim != 0.0, o_.recall_warn_within); if (o_.recall_credit == 1) recall_->set_stretch_credit(o_.recall_stretch_gamma, o_.recall_step); if (o_.recall_credit == 2) recall_->set_imagine(o_.recall_step); }
+        if (o_.recall) { recall_ = std::make_shared<PendulumCart2Recall>(o_.recall_mie, o_.recall_gamma, o_.recall_keep, umax_, seed); recall_->set_adjust_scale(o_.recall_adjust); recall_->set_miss_sent(o_.recall_miss_sent); recall_->set_warn(o_.recall_warn != 0.0 || o_.recall_aim != 0.0, o_.recall_warn_within); if (o_.recall_credit == 1) recall_->set_stretch_credit(o_.recall_stretch_gamma, o_.recall_step); if (o_.recall_credit == 2) recall_->set_imagine(o_.recall_step); }
     }
 
     // A new reading.  `sent` is the command sent for the tick that just ended.
@@ -342,7 +343,7 @@ public:
         if (recall_) {
             // a memory of its own: the loading brain may be a copy of another, and a copy shares its memory
             recall_ = std::make_shared<PendulumCart2Recall>(o_.recall_mie, o_.recall_gamma, o_.recall_keep, umax_, 0);
-            recall_->set_adjust_scale(o_.recall_adjust);
+            recall_->set_adjust_scale(o_.recall_adjust); recall_->set_miss_sent(o_.recall_miss_sent);
             if (o_.recall_credit == 1) recall_->set_stretch_credit(o_.recall_stretch_gamma, o_.recall_step);
             if (o_.recall_credit == 2) recall_->set_imagine(o_.recall_step);
             recall_->set_warn(o_.recall_warn != 0.0 || o_.recall_aim != 0.0, o_.recall_warn_within);
@@ -360,9 +361,10 @@ public:
         if (parts & 1) for (int i = 0; i < MAXD; ++i) for (int j = 0; j < MAXD; ++j) P_[i][j] = i == j ? 1e4 : 0.0;
         // 4: the rule's weights too, and its reading of its own fall rate (7 = a newborn not given its random commands).
         if (parts & 4) { for (auto& r : w_) for (double& v : r) v = 0.0; n_ = 0; err_ms_ = 0; own_w2_ = 0; own_wait_ = 0; for (double& v : best_) v = 0.0; }
+        if ((parts & 8) && recall_) { recall_->clear_rules(); plan1_.clear(); plan2_.clear(); }   // 8: the memory's rules only; its vocabulary is kept
         if ((parts & 2) && recall_) {
             recall_ = std::make_shared<PendulumCart2Recall>(o_.recall_mie, o_.recall_gamma, o_.recall_keep, umax_, seed);
-            recall_->set_adjust_scale(o_.recall_adjust);
+            recall_->set_adjust_scale(o_.recall_adjust); recall_->set_miss_sent(o_.recall_miss_sent);
             if (o_.recall_credit == 1) recall_->set_stretch_credit(o_.recall_stretch_gamma, o_.recall_step);
             if (o_.recall_credit == 2) recall_->set_imagine(o_.recall_step);
             recall_->set_warn(o_.recall_warn != 0.0 || o_.recall_aim != 0.0, o_.recall_warn_within);
@@ -814,7 +816,7 @@ public:
         brain_ = PendulumCart2Brain(p, o, seed);
         if (oracle_scale_ > 0) { double P[6][6]; for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) P[i][j] = ref_.cost_to_go(i, j); brain_.set_value_oracle(P, oracle_scale_); }
         rnd_ = PendulumCartRandom(700 + seed, p.accel_max); hand_ = PendulumCartRng(1000 + seed);
-        ticks_ = 0; hash_ = 0xCBF29CE484222325ull; holds_.clear(); hang_.clear(); up_ticks_ = act_ticks_ = 0; su_ = 0; falls_ = 0;
+        ticks_ = 0; hash_ = 0xCBF29CE484222325ull; holds_.clear(); hang_.clear(); up_ticks_ = act_ticks_ = 0; sat_ticks_ = 0; su_ = 0; falls_ = 0;
         sur_sum_ = sur_mean_ = sur_var_ = sur_zlast_ = 0; sur_n_ = 0; sur_k_ = sur_run_ = 0; sur_at_.clear(); sur_back_.clear(); sur_share_.clear(); mod_sum_.clear(); mod_run_.clear(); mod_ratio_ = 0;
         place();
     }
@@ -899,7 +901,7 @@ public:
         if (babble_left_ > 0) --babble_left_;
         if (no_hand_) {
             if (!was_babbling) {
-                ++act_ticks_; su_ += u * u;
+                ++act_ticks_; su_ += u * u; if (std::fabs(u) >= 0.999 * p_.accel_max) ++sat_ticks_;
                 const bool up = l1 < kBand && l2 < kBand;
                 if (up) ++up_ticks_;
                 const size_t b = static_cast<size_t>((act_ticks_ - 1) / 500);
@@ -914,7 +916,7 @@ public:
         if (was_babbling) {
             if (l1 > kBabbleFall || l2 > kBabbleFall || age_ >= 100 || !babbling()) { brain_.ended(l1 > kBabbleFall || l2 > kBabbleFall); place(); }
         } else {
-            ++act_ticks_; su_ += u * u;
+            ++act_ticks_; su_ += u * u; if (std::fabs(u) >= 0.999 * p_.accel_max) ++sat_ticks_;
             if (l1 < kBand && l2 < kBand) ++up_ticks_;
             const bool down = l1 > kFall || l2 > kFall;
             const bool again = o_.surprise_z > 0 && d_ == PendulumCart2Driver::Brain && surprised();
@@ -951,6 +953,7 @@ public:
     int64_t falls() const { return falls_; }
     double up_share() const { return act_ticks_ > 0 ? static_cast<double>(up_ticks_) / act_ticks_ : 0.0; }
     double effort() const { return act_ticks_ > 0 ? su_ / act_ticks_ : 0.0; }
+    double at_limit() const { return act_ticks_ > 0 ? static_cast<double>(sat_ticks_) / act_ticks_ : 0.0; }   // share of acting ticks with the command at the cart's limit (an instrument)
     int64_t act_ticks() const { return act_ticks_; }
     double last_command() const { return last_u_; }
     uint64_t trace_hash() const { return hash_; }
@@ -1058,7 +1061,7 @@ private:
     PendulumCart2 rig_; PendulumCart2Reference ref_; PendulumCartReference one_; PendulumCart2Brain brain_;
     PendulumCartRandom rnd_{0, 15.0}; PendulumCartRng hand_{0};
     PendulumCart2Observation prev_;
-    double start_ = 0, su_ = 0, last_u_ = 0, oracle_scale_ = 0; bool teacher_ = false, still_ = false; int64_t cap_ = 3000, babble_left_ = 0, ticks_ = 0, age_ = 0, up_ticks_ = 0, act_ticks_ = 0, falls_ = 0;
+    double start_ = 0, su_ = 0, last_u_ = 0, oracle_scale_ = 0; bool teacher_ = false, still_ = false; int64_t cap_ = 3000, babble_left_ = 0, ticks_ = 0, age_ = 0, up_ticks_ = 0, act_ticks_ = 0, sat_ticks_ = 0, falls_ = 0;
     bool no_hand_ = false; std::vector<HangBin> hang_; int64_t in_ticks_ = 0;
     double late_hand_ = 0, typ_ticks_ = 0; int late_learn_ = 3; int64_t typ_n_ = 0, swing_left_ = 0, ret_ticks_ = 0, swing_ticks_ = 0; bool swing_ = false; std::vector<Hold> returns_;
     uint64_t hash_ = 0; std::vector<Hold> holds_; std::vector<double> ms_best_;

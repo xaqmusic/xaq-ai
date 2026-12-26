@@ -201,6 +201,12 @@ public:
     void handled() { trail_.clear(); node_ = -1; went_.clear(); went_last_ = -1; st_tick_ = 0; }
     // An instrument (§12.5): every remembered command counts the same, whatever followed it.
     void set_plain(bool on) { plain_ = on; }
+    void set_miss_sent(int level) { miss_sent_ = level; }
+    // An instrument (plan §13.2): every situation is given back a newborn's rule and fit state; the vocabulary (each
+    // situation's place and its visit count) is kept.
+    void clear_rules() {
+        for (auto& kv : nodes_) { Node f; Node& n = kv.second; std::memcpy(f.proto, n.proto, sizeof f.proto); f.has_proto = n.has_proto; f.visits = n.visits; n = f; }
+    }
     // Credit by the stretch (see the header).  step: how far a rule moves for a difference of one spread.
     void set_stretch_credit(double stretch_gamma, double step) { stretch_ = true; plain_ = true; stretch_gamma_ = stretch_gamma; step_ = step; }
     int64_t pairs() const { return pairs_; }
@@ -434,9 +440,18 @@ private:
         for (int i = 0; i < F; ++i) fPf += f[i] * Pf[i];
         double pred = 0; for (int i = 0; i < F; ++i) pred += n.w[i] * f[i];
         const double e = s.u / umax_ - pred;
-        n.resid += (wt * e * e - n.resid) / std::min(n.n + 1.0, 500.0);
-        for (int i = 0; i < F; ++i) n.w[i] += Pf[i] * e / fPf;
-        for (int i = 0; i < F; ++i) for (int j = 0; j < F; ++j) n.P[i][j] = std::min(1e4, (n.P[i][j] - Pf[i] * Pf[j] / fPf) / keep_);
+        // What the rule leaves is what an adjustment is drawn over.  miss_sent_ (§13.2): the miss is taken against the
+        // command the rule would have sent, which stops at the cart's limit; a rule far past the limit then no longer
+        // widens its own draws.
+        const double es = miss_sent_ ? s.u / umax_ - std::max(-1.0, std::min(1.0, pred)) : e;
+        n.resid += (wt * es * es - n.resid) / std::min(n.n + 1.0, 500.0);
+        // Level 2: the fit itself takes that miss.  A command at the cart's limit says only that the rule should be at
+        // or past the limit; a rule already there has nothing to correct and has learned nothing about its slopes.
+        if (!(miss_sent_ >= 2 && es == 0.0 && e != 0.0)) {
+            const double eu = miss_sent_ >= 2 ? es : e;
+            for (int i = 0; i < F; ++i) n.w[i] += Pf[i] * eu / fPf;
+            for (int i = 0; i < F; ++i) for (int j = 0; j < F; ++j) n.P[i][j] = std::min(1e4, (n.P[i][j] - Pf[i] * Pf[j] / fPf) / keep_);
+        }
         n.n += 1;
     }
 
@@ -490,7 +505,7 @@ private:
     std::unordered_map<int, Node> nodes_;
     int node_ = -1, nodes_n_ = 0, baked_n_ = 0; double tle_ = 0;
     std::vector<Step> trail_;
-    double used_share_ = 0, g_all_ = 0; int64_t acted_ = 0, settled_ = 0; bool plain_ = false; double adjust_scale_ = 1.0;
+    double used_share_ = 0, g_all_ = 0; int64_t acted_ = 0, settled_ = 0; bool plain_ = false; int miss_sent_ = 0; double adjust_scale_ = 1.0;
 };
 
 }  // namespace ogma::body

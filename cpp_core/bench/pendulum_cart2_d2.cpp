@@ -18,6 +18,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <future>
 #include <string>
 #include <thread>
@@ -39,7 +40,7 @@ struct Cfg {
     double late_hand = 0;                         // plan 13.9: the hand waits this many of the brain's own stretches after a fall
     std::string trace_dir;                        // an instrument (plan 13.7): one record per acting tick, for the map probe
 };
-struct Out { std::vector<std::pair<double, double>> rets; double swing = 0; std::vector<double> all, late; int capped = 0; double up = 0, effort = 0, err = 0, rate_scale = 0, verr = 0, vmean = 0; uint64_t hash = 0;
+struct Out { std::vector<std::pair<double, double>> rets; double swing = 0; std::vector<double> all, late; int capped = 0; double up = 0, effort = 0, at_limit = 0, err = 0, rate_scale = 0, verr = 0, vmean = 0; uint64_t hash = 0;
              std::vector<std::pair<double, double>> ends; int nodes = 0, baked = 0, ruled = 0; double used = 0, top = 0, follows = 0, resid = 0, pspread = 0, moved = 0; long pairs = 0;
              std::vector<PendulumCart2Session::HangBin> hang; long imagined = 0; double im_move = 0, im_rule = 0, im_gain = 0, im_pred = 0, im_real = 0, im_miss = 0, w_mean = 0, w_all = 0, w_pose = 0, w_lo = 0, w_mid = 0, w_hi = 0; int w_k = 0; long w_n = 0, a_n = 0; double a_gain = 0; std::vector<PendulumCart2Brain::ProbeRow> rows; std::vector<double> sur, back, share; double sur_z = 0, ratio = 0; };
 
@@ -81,7 +82,7 @@ Out run(Cfg const& c, int seed) {
     for (auto const& h : s.holds()) { o.all.push_back(h.seconds); o.ends.push_back({h.ended_at, h.seconds}); if (h.ended_at >= late_from) o.late.push_back(h.seconds); o.capped += h.capped; }
     for (auto const& h : s.returns()) o.rets.push_back({h.ended_at, h.seconds}); o.swing = s.swing_share();
     o.sur = s.surprise_times(); o.sur_z = s.surprise_last_z(); o.back = s.surprise_back_times(); o.share = s.surprise_shares(); o.ratio = s.model_ratio();
-    o.hang = s.hang_bins(); o.up = s.up_share(); o.effort = s.effort(); o.err = s.brain().error_rms() * 180.0 / M_PI; o.rate_scale = s.brain().rate_scale(); o.hash = s.trace_hash(); o.verr = s.brain().value_error_rms(); o.vmean = s.brain().value_mean();
+    o.hang = s.hang_bins(); o.up = s.up_share(); o.effort = s.effort(); o.at_limit = s.at_limit(); o.err = s.brain().error_rms() * 180.0 / M_PI; o.rate_scale = s.brain().rate_scale(); o.hash = s.trace_hash(); o.verr = s.brain().value_error_rms(); o.vmean = s.brain().value_mean();
     if (auto* r = s.brain().recall()) { o.nodes = r->nodes(); o.baked = r->baked(); o.ruled = r->with_rule(); o.used = r->used_share(); o.top = r->visit_top_share(); o.follows = r->follows_mean(); o.resid = r->resid_mean(); o.pairs = r->pairs(); o.pspread = r->pair_spread(); o.moved = r->moved_share();
         o.imagined = r->imagined(); o.im_move = r->imagine_move_size(); o.im_rule = r->imagine_rule_size(); o.im_gain = r->imagine_gain();
         o.im_pred = s.brain().imagined_mean(); o.im_real = s.brain().imagined_real_mean(); o.im_miss = s.brain().imagined_miss_mean(); o.rows = s.brain().probe_rows();
@@ -115,6 +116,7 @@ int main(int argc, char** argv) {
         else if (a == "--hanging") c.hanging = true;
         else if (a == "--still_gate") c.o.still_gate = static_cast<int>(val());
         else if (a == "--recall_teacher") c.teacher = true;
+        else if (a == "--recall_miss_sent") c.o.recall_miss_sent = static_cast<int>(val());
         else if (a == "--still") c.still = true;
         else if (a == "--recall_credit") c.o.recall_credit = static_cast<int>(val());
         else if (a == "--model_shelf_first") c.o.model_shelf_first = static_cast<int>(val());
@@ -178,7 +180,7 @@ int main(int argc, char** argv) {
         else if (a == "--late_learn") c.late_learn = static_cast<int>(val());
         else if (a == "--trace_dir" && i + 1 < argc) c.trace_dir = argv[++i];
         else if (a == "--tap_every") c.tap_every = val();
-        else if (a == "--save" && i + 1 < argc) c.save_dir = argv[++i];
+        else if (a == "--save" && i + 1 < argc) { c.save_dir = argv[++i]; std::error_code ec; std::filesystem::create_directories(c.save_dir, ec); }  // made at the start: a missing directory once cost a six-hour run at its last line
         else if (a == "--resume" && i + 1 < argc) c.resume_dir = argv[++i];
         else if (a == "--world_seed") c.world_seed = static_cast<int>(val());
         else if (a == "--through_file_at") c.through_file_at = val();
@@ -206,8 +208,8 @@ int main(int argc, char** argv) {
     }
     if (per_seed) for (int s = 0; s < c.seeds; ++s) {
         auto const& o = outs[s];
-        std::fprintf(stderr, "seed %2d  stretches %4zu  median %6.2f  late median %6.2f  longest %6.2f  capped %d  up %.3f  effort %6.1f  value: mean of what followed %7.2f, its error %7.2f\n",
-                     c.seed_list[s], o.all.size(), quantile(o.all, 0.5), quantile(o.late, 0.5), quantile(o.all, 1.0), o.capped, o.up, o.effort, o.vmean, o.verr);
+        std::fprintf(stderr, "seed %2d  stretches %4zu  median %6.2f  late median %6.2f  longest %6.2f  capped %d  up %.3f  effort %6.1f  at the limit %.3f  value: mean of what followed %7.2f, its error %7.2f\n",
+                     c.seed_list[s], o.all.size(), quantile(o.all, 0.5), quantile(o.late, 0.5), quantile(o.all, 1.0), o.capped, o.up, o.effort, o.at_limit, o.vmean, o.verr);
     }
     if (c.o.recall) for (int s = 0; s < c.seeds; ++s) {
         auto const& o = outs[s];

@@ -3180,6 +3180,265 @@ holds. Two readings come before any lever:
    rule?), the imagined second graded against what happened (is the imagination?), and the vocabulary's size over
    the last two hours (has it stopped growing?).
 
+*Started 2026-12-25 (evening). Predictions, written while the runs were in flight and before any reported:*
+
+- *Unbroken six-hour lives* (16 newborns, stage D7, 21600 s, no file in between; `live6h`). The stop is real: the
+  typical stretch in the half hours of hours five and six stays between 8.5 and 10.5 s and does not pass 11 s. If
+  it keeps rising past 11 s, the flat two hours of D8 were the resume (another world seed, or state the file does
+  not carry) and §13.1's old brains were measured at a handicap.
+  *Process note (2026-12-26):* the first run of this was lost. Its save directory did not exist, the bench stops
+  at the first brain it cannot save, and that is the last line of a life, so four and a half hours of sixteen
+  cores printed nothing. The launching command reported success because later commands in the chain succeeded. The
+  bench now creates its save directory when it reads `--save`, and the rerun records the bench's own exit status.
+  *Result (2026-12-26, the rerun):* the prediction held. The typical stretch in the four half hours of hours five
+  and six is 9.00, 9.04, 8.84 and 9.20 s, after 9.46 s at the end of hour four; the mean is 14.8, 14.2, 13.8 and
+  14.4 s after 14.1 s, and the worst brain's mean stays near 6 s. The first four hours repeat §12.8's four-hour
+  arm bin for bin (9.46 against 9.54 s at four hours; the bins are a few seconds apart in where they end). So the
+  stop at four hours is the brain's and not the file's: an unbroken life is flat for two more hours, and §13.1's
+  old brains were not measured at a handicap. The best brain's mean keeps rising (21.6 to 35.7 s) while the
+  typical one does not, so the spread between brains widens with age.
+- *The memory filled by the reference regulator, on the old brains* (`--recall --recall_teacher --recall_use 1
+  --resume vet4h`, 16 brains, 45 minutes; the same arm on newborns beside it, which reached 4.6 s at 30 minutes in
+  §12.6). The old brains' vocabulary is four hours fine near upright, so with the regulator's commands in it the
+  typical stretch passes 20 s inside 45 minutes and is far above the newborn arm at every bin. That would say the
+  vocabulary can carry far more than the brain's own commands give it, and the limit at four hours is what the
+  brain writes into the memory. If the arm stays at or under 9 s, the memory's form at this resolution is the
+  limit and a better teacher would not help. A scaffold arm: the regulator reads the true model.
+- *The imagined second on the old brains* (`--imagine_probe 50`, 4 brains, 15 minutes). At four hours the brain
+  spends most of its time in long stretches, so imagined error is nearer the real than the newborn's six times;
+  between two and four times. A ratio near one with a flat curve would say the imagination has nothing left to
+  teach at this level of noise.
+
+*The two probes on the old brains, read (2026-12-25; a signal, one seed set).*
+
+| Memory filled by the reference regulator, always used | 0–5 min | 10–15 | 25–30 | 40–45 min | what the rule leaves, in command ranges |
+|---|---|---|---|---|---|
+| on the 16 old brains | 3.96 | 2.92 | 2.86 | 2.84 | 20 to 200,000 |
+| on 16 newborns | 1.32 | 2.56 | 4.46 | 5.95 | 0.26 |
+
+The prediction failed, and the arm does not answer its question (§3.2, faithfulness). The old brains do worse with
+the regulator's commands than with their own (8.7 s) and worse than newborns given the same teacher, and the last
+column says why: after 45 minutes of fitting, the old brains' rules still miss the regulator's command by tens to
+hundreds of thousands of command ranges, where a newborn's miss by a quarter of one. The fit starts from the rules
+the brain grew over four hours, and those rules are enormous. The teacher never gets them back. So this arm
+measured the state the rules were left in, not the vocabulary. `NULL` against a broken start; re-use context: the
+same arm with each situation's rule and its fit state cleared at the resume and the vocabulary kept.
+
+That state is the finding. The imagination probe on four old brains prints, per brain, the size of the rule's own
+command as a multiple of the command range: 120, 152, 2,088 and 354,046. A newborn's rule sits near one. An imagined
+adjustment is a draw sized by what the rule leaves unexplained (`imagine_draw`), the rule moves by a share of the
+favoured draw (`imagine_move`), and nothing bounds the sum: once a rule's command is past the cart's limit, the
+imagined attempt is the same whether the rule doubles or not, so the grade cannot hold the size and the walk goes
+outward. The draw is sized by a miss that grows with the rule, so the walk speeds up as it goes. What such a rule
+sends is the cart's limit with the sign of a plane through the situation: a switch, not a proportion.
+
+The imagined second on the old brains: the error imagined for a tick matches the error that tick held out to 0.4 s
+(0.097 against 0.105 at tick 20) and then runs away (0.23 at 0.6 s, 2.9 at 0.8 s, 28 at 1 s, against 0.10 to 0.12
+real). Summed over the second, imagined is 27 times real, where the prediction said two to four. The first 0.4 s is
+as accurate as it was on newborns; the tail is larger, which fits rules that swing the imagined cart from limit to
+limit.
+
+Next reading, an instrument (`at_limit`, the share of acting ticks on which the sent command is at the cart's
+limit; the newborn hash is unchanged with it in, `7d9df9af2d32113a`): that share for brains of 10 minutes, one hour
+and four hours, and for the newborn memory filled by the regulator. Prediction: it rises with age, from under a
+tenth at 10 minutes to over a third at four hours, and the regulator-filled memory stays under a tenth. If the share
+is low at four hours, the rule sizes above are a few situations' and the switch reading is wrong.
+
+*Read (8 newborns at each age, all 16 old brains for 15 minutes; a signal).*
+
+| Brain | Command at the cart's limit, share of ticks | Mean squared command (ceiling 225) | Size of the rule's own command, in command ranges |
+|---|---|---|---|
+| 10 minutes old | 0.03 to 0.04 | 33 | 0.6 |
+| one hour old | 0.06 to 0.09 | 56 | 0.9 to 2.0 |
+| four hours old | 0.23 to 0.30 | 109 | 1.8 to 4.3 in ten brains; 100 to 354,000 in six |
+| newborn memory filled by the regulator, 30 minutes | 0.05 to 0.07 | 46 | |
+
+The prediction held in direction and missed its figure at four hours (a quarter of ticks at the limit, not over a
+third). The share at the limit is the same in the brains with runaway rules and those without (0.23 to 0.30 in
+both), so the switch reading is wrong as a description of the whole brain: every old brain works the cart at four
+times a newborn's rate of limit commands, and the runaway is in some situations of some brains.
+
+The runaway separates the brains all the same. Typical stretch over the 15 minutes after the resume, per brain:
+
+| Old brains | n | Typical stretch, per brain | Middle of the group |
+|---|---|---|---|
+| rule size 100 or more (seeds 0, 1, 2, 3, 4, 8) | 6 | 4.95, 5.16, 7.65, 9.01, 10.96, 11.02 | 8.3 s |
+| rule size under 5 | 10 | 11.55 to 19.04, and one at 34.46 | 15.5 s |
+
+Nine of the ten brains without the runaway hold longer than every brain with it. This is an association across 16
+brains in one 15-minute window; it does not say which way the cause runs (a brain that falls more spends more time
+in situations where its rule is past the limit).
+
+**Lever: the miss is taken against the command the rule would send** (`recall_miss_sent 1`, bench
+`--recall_miss_sent`; off by default; newborn and resumed hashes unchanged with it off). The feedback in the code:
+an adjustment is drawn over what the rule leaves unexplained (`resid`); `resid` is the squared miss between the
+command sent and the rule's output, and the output is not clamped where the command is; so a rule past the limit
+has a large miss, which widens its draws, which carry it further. With the lever the miss is taken against the
+clamped output, which is the command the rule would have sent. The rule can still drift past the limit (the grade
+of an imagined attempt is still blind to size there), but it no longer speeds itself up. This corrects what a
+quantity measures; it adds no constant.
+
+Prediction, written before the run (16 newborns, four hours, stage D7, the same seeds as §12.8's four-hour arm,
+which is the control and must be repeated by the same binary with the lever off for seed 0's hash):
+
+1. No brain ends with a rule size of 100 or more (control: six of 16).
+2. The six brains that ran away in the control end higher than they did (their last half hour, per brain).
+3. The other ten are within their own spread of the control; the typical stretch over all 16 in the last half hour
+   is above the control's 9.5 s.
+4. If the six do not move, the runaway is a consequence of holding poorly and not a cause, and the lever is a
+   tidiness, not a gain.
+
+Result (2026-12-26; `miss4h`, 16 newborns, four hours; the control is §12.8's `d7_4h` on the same seeds):
+
+| half hour ending | control, typical stretch | lever on | control, worst brain's mean | lever on |
+|---|---|---|---|---|
+| 0.5 h | 1.92 s | 1.90 s | 1.97 s | 2.07 s |
+| 1.0 h | 2.88 | 2.90 | 2.74 | 2.74 |
+| 1.5 h | 4.14 | 4.00 | 3.63 | 3.48 |
+| 2.0 h | 5.38 | 5.38 | 4.48 | 4.67 |
+| 2.5 h | 6.82 | 7.88 | 4.83 | 7.82 |
+| 3.0 h | 7.88 | 9.90 | 5.70 | 8.22 |
+| 3.5 h | 9.04 | 11.65 | 6.03 | 9.03 |
+| 4.0 h | 9.54 | 11.21 | 5.71 | 7.23 |
+
+1. *Held.* The largest rule in any brain is 2.1 command ranges (control: six brains between 100 and 354,000).
+   Effort at four hours is 77 to 85 in every brain against 109 in the control, and the share of ticks at the cart's
+   limit is 0.13 to 0.17 against 0.23 to 0.30.
+2. *Held for four of the six.* Brains 2, 3, 4 and 8 end at 21.1, 19.2, 11.2 and 18.3 s against 4.7, 6.5, 7.0 and
+   8.8 s. Brains 0 and 1 end lower (6.3 and 9.4 s against 9.9 and 10.7 s).
+3. *Half held.* The typical stretch over all 16 in the last half hour is 11.2 s against 9.5 s. The other ten are
+   not within their own spread: three fall by four to nine seconds (brains 6, 9, 10) and two rise by four to six.
+   Once the lever acts a life is a different life, so the same seed is no longer the same brain, and a per-brain
+   comparison is weaker than it looks. Paired by seed the gain is 1.7 s with a spread of 6.7 s (t about 1).
+4. The two arms are equal to within 0.15 s for the first two hours and separate from 2.5 hours on, which is when
+   the control's rules begin to run away. The lever's curve still flattens between 3.5 and 4 hours (11.65 to
+   11.21 s).
+
+Verdict: `PARTIAL`, at signal strength (16 seeds, one world seed, one arm each). The runaway is a real defect and
+the lever removes it; effort and time at the limit fall by a quarter and a half, which is loud. The gain in
+holding is 1.7 s in the typical stretch and in every half hour after the second hour, but it is not separate from
+the spread between brains, and it does not remove the flattening. So the runaway was a cost on top of the stop,
+not the reason for it. Re-use context: keep the lever on for the lives that follow (it corrects what a quantity
+measures); a finding needs a second world seed and the control rerun beside it.
+
+**Instrument: the rules cleared, the vocabulary kept** (`--renew 8`, after `--resume`; 2026-12-26). Every situation
+of an old brain is given back a newborn's rule and fit state; its place and visit count stay. This is the re-use
+context of the teacher arm above, which started from inflated rules and answered nothing. Two arms on the 16
+four-hour brains (`vet4h`), 45 minutes each, written before either ran:
+
+- *Arm T, the reference regulator fills the cleared rules and the memory drives* (`--recall --recall_teacher
+  --recall_use 1 --resume vet4h --renew 8`). It asks whether a four-hour vocabulary can hold longer than the brain
+  that made it, given better rules. The comparison is the same arm on newborns (1.32 to 5.95 s over 45 minutes,
+  still rising) and the flat level of the brain's own life (9 to 9.5 s). Prediction: the typical stretch in the
+  last 15 minutes is above 15 s, and above 9.5 s within the first 15 minutes, because the regulator is close to
+  linear in the state and a situation's rule is linear around its place. If it holds: the vocabulary is enough and
+  the rules that practice finds are the limit. If it stays under 9.5 s: the vocabulary, or the form of rule a
+  situation can carry, is the limit, and better practice cannot pass it.
+- *Arm P, the brain's own practice refills the cleared rules* (stage D7 with `--recall_miss_sent 1 --resume vet4h
+  --renew 8`). It asks how much of four hours was spent building the vocabulary. Prediction: the typical stretch
+  passes 5 s inside 20 minutes (a newborn needs about two hours) and ends the 45 minutes between 6 and 10 s, under
+  arm T. If it is no faster than a newborn, the vocabulary was never the slow part.
+
+*Arm P, result (2026-12-26; `clrP`).* The prediction failed and its last sentence held. The typical stretch goes
+1.34, 1.58, 1.98, 2.32, 2.68 s at 5, 15, 25, 35 and 45 minutes, in all 16 brains alike (worst and best brain's
+mean 2.6 and 4.8 s at the end). A newborn in the same stage is at 1.9 s at half an hour and 2.9 s at one hour, so
+an old brain with its rules cleared relearns them at a newborn's pace. It kept its vocabulary and its four-hour
+prediction rule and neither bought any time. Practice sets the pace, from birth and after.
+
+*Arm T, result (2026-12-26; `clrT`).* The prediction failed, and by a wide margin: the typical stretch rises from
+1.66 s to 3.92 s over the 45 minutes, under the newborns' 5.95 s in the same arm and far under the 9 s the same
+brains held by their own practice. The rules are not at fault in the way the earlier attempt's were: all 16
+brains end with about 295 of 310 situations carrying a rule, the memory drives on 0.95 of ticks, effort is 42 to
+46 and the rules stay inside the command range. Each rule still leaves 0.29 of the command range unexplained.
+Two measurements beside it: the regulator itself holds to the 60 s cap on every stretch of 16 lives, with the
+true state (effort 10.5) and with the state taken from the encoders as the teacher takes it (effort 50). So the
+teacher is sound and its copy in the memory is not, and the difference of effort (10 against 50) says four
+fifths of the teacher's command is the noise of a speed taken from two encoder counts, which no rule can follow.
+
+*Follow-up, predicted before it ran: the vocabulary's resolution under the teacher* (newborns, 15 minutes,
+`--recall_mie` 0.3 (the stage's), 1, 3, 10, 100). The regulator is one linear rule over the whole state. A
+situation's rule is fitted only from the ticks spent inside it, and inside one small situation the state barely
+varies, so the slopes of its rule are set by the teacher's noise and not by its gains. If that is the reason, a
+coarser vocabulary holds longer under the teacher, and one situation (`mie` 100) holds to the 60 s cap inside the
+15 minutes. If one situation also holds for seconds, the fault is in the fit and not in the partition.
+
+*Result (2026-12-26; 3 newborns per arm).* The prediction failed and its second branch held: the coarser the
+vocabulary, the shorter the hold (2.34, 2.66, 1.82 s at `mie` 0.3, 1, 3), and with two situations the pendulum
+falls at once (0.60 s) with 0.58 of the command range left by the rule. The fault is in the fit.
+
+*What the fit loses, read from one life replayed offline* (a temporary dump of the six situation quantities, the
+teacher's command, the memory's command and the situation, one newborn, 15 minutes of arm T; the dump is not in
+the tree). On ticks where the teacher is inside the cart's limit, its command is an exact linear function of the
+six quantities: one least-squares rule leaves zero. On the same ticks the memory's command misses the teacher by
+0.58 of the teacher's size, and is a shrunk copy of it (0.31 of its slope in the first eighth of the life, 0.66
+in the last). The per-situation fit, copied offline and fed the same ticks in order:
+
+| the fit | miss, as a share of the teacher's size |
+|---|---|
+| per situation, as built | 0.45 |
+| per situation, a far weaker prior on the rule | 0.44 |
+| per situation, ticks at the limit left out | 0.06 |
+| per situation, the miss taken against the clamped output | 0.23 |
+| one rule for all, as built | 0.90 |
+| one rule for all, ticks at the limit left out | 0.00 |
+| one rule for all, the miss taken against the clamped output | 0.00 |
+
+The teacher is at the limit on 0.19 of ticks. A command cut off at the limit is not a point on the line the rule
+is fitting, and a least-squares fit that takes it as one flattens every slope. The prior and the size of a
+situation are not the cause. Half the situations (169 of 317) had fewer than 30 ticks, which is why the
+per-situation fit does not reach zero.
+
+**Lever, level 2: the fit takes the miss against the command the rule would send** (`recall_miss_sent 2`). The
+same correction as level 1, carried from the measure of what the rule leaves into the rule's own update. A
+command at the limit says only that the rule should be at or past the limit; a rule already there is not moved
+and its certainty is not raised. No constant is added. Off repeats the reference hash, level 1 repeats its own
+earlier hash, level 2 gives another.
+
+Prediction, written before the runs (arm T with level 2; 16 newborns and the 16 cleared four-hour brains, 45
+minutes each; controls `e3_teach_new` 5.95 s and `clrT` 3.92 s at 45 minutes):
+
+1. Both pass their controls inside the first 15 minutes.
+2. The newborns end above 15 s typical, the cleared old brains above the newborns (their vocabulary is there).
+3. What a rule leaves falls under 0.15 of the command range (controls 0.29 to 0.35).
+4. If the hold stays under 9.5 s with the rule's miss small, a close copy of a regulator that holds for 60 s
+   falls in seconds, and the limit is what a small miss costs at these gains, not the fit.
+
+This says nothing yet about the brain's own practice, which moves a rule by imagined attempts and uses this fit
+on about 2% of ticks. Whether practice has its own form of the same loss at the limit is the next question.
+
+Result (2026-12-26; `m2new`, `m2old`; 16 brains each, typical stretch by five-minute bins):
+
+| minutes | newborns, as built | newborns, level 2 | cleared old brains, as built | cleared old brains, level 2 |
+|---|---|---|---|---|
+| 5 to 10 | 1.8 s | 3.2 s | 2.3 s | 4.2 s |
+| 10 to 15 | 2.3 | 5.6 | 2.7 | 7.4 |
+| 25 to 30 | 4.6 | 13.9 | 3.3 | 12.8 |
+| 40 to 45 | 5.95 | 23.9 | 3.9 | 21.0 |
+
+1. *Held.* Both pass their controls' 45-minute level inside 15 minutes.
+2. *Half held.* The newborns end at 23.9 s and are still rising; the worst brain's mean is 17 s and the best 59 s
+   against a 60 s cap. The cleared old brains are ahead for the first 20 minutes and end at 21.0 s, level with
+   the newborns and not above them. A vocabulary made over four hours is a head start of a few minutes under a
+   good teacher and no more.
+3. *Missed narrowly.* A rule leaves 0.16 to 0.19 of the command range in the newborns and 0.20 to 0.22 in the old
+   brains (controls 0.29 to 0.35). Most of what is left is the teacher's own noise at the limit and in
+   situations with few ticks.
+
+Verdict on level 2 under a teacher: `WORKING`, and loud (four times the hold at 45 minutes, all 16 brains, two
+kinds of start). It is a result about fitting a rule to commands that stop at a limit, which every motor has; it
+is not yet a result about the brain's own learning.
+
+What this settles for E3. The four-hour brains' vocabulary, with rules a regulator filled in, holds 21 s after 45
+minutes and is rising, where the same brains by their own practice stopped at 9 to 9.5 s for two further hours.
+So the stop is not in the vocabulary and not in the form of rule a situation can carry. It is in how practice
+finds the rules.
+
+*In flight: level 2 in the brain's own life* (`miss2_4h`: 16 newborns, four hours, stage D7 with
+`--recall_miss_sent 2`, the seeds of `miss4h` and `d7_4h`). Prediction: it repeats level 1 to within the spread
+between brains (11.2 s typical in the last half hour, effort near 80), because in this stage the fit sees about
+2% of ticks and imagined attempts move the rules. A clear gain over level 1 would say those 2% matter more than
+their share.
+
 ### 13.3 E4: varied starts
 
 Each attempt begins with the hand placing both links within 2° of upright (a scaffold). The brain therefore
