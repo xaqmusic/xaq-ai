@@ -3439,6 +3439,517 @@ between brains (11.2 s typical in the last half hour, effort near 80), because i
 2% of ticks and imagined attempts move the rules. A clear gain over level 1 would say those 2% matter more than
 their share.
 
+**Probe: what practice does with good rules** (2026-12-26; instrument, written before it ran). Sixteen newborns
+are taught for 45 minutes (arm T, level 2; `taught45`, 20.3 s typical in the last third) and saved. Six of them are
+then resumed for 60 minutes in each of three arms, all with level 2:
+
+- *teacher on* (`--recall_teacher --recall_use 1`): the control; it should go on rising.
+- *practice with the rules held* (stage D7, `--recall_step 0`): the brain drives as it does in its own life,
+  imagined attempts choose each command, and no rule moves.
+- *practice* (stage D7): imagined attempts move the rules.
+
+The question is whether practice is slow or misled. If it is only slow, good rules stay good: the practice arm
+holds at 20 s or above. If its grade of an attempt favours something other than holding, it pulls good rules
+away. Prediction: misled. The practice arm falls under 15 s within 30 minutes and ends nearer the 9 to 11 s of
+the brain's own life than the 20 s it started with; the held arm stays within a few seconds of 20 s. If the held
+arm also falls, the loss is in how stage D7 drives and not in how it moves rules, and the two are separated by
+the difference between the arms.
+
+Result (2026-12-26; six taught brains per arm, one hour; typical stretch by ten minutes). *Process note:* the
+first run of the two practice arms was void. The teacher stage did not keep each situation's spreads, which only
+practice reads, so the first draw in every situation was a thousand times too wide and the taught rules were
+gone in the first minute (1.9 s in the first ten minutes). The spreads are now kept under a teacher as well; no
+arm's hash changes. The numbers below are the rerun (`taught45b`, `gT`, `hH`, `hP`).
+
+| minutes | teacher on | practice, rules held | practice |
+|---|---|---|---|
+| 0 to 10 | 35.1 s | 18.1 s | 14.2 s |
+| 10 to 20 | 33.8 | 9.1 | 14.3 |
+| 20 to 30 | 32.3 | 6.2 | 9.4 |
+| 30 to 40 | 60.0 | 5.7 | 11.5 |
+| 40 to 50 | 60.0 | 4.3 | 9.9 |
+| 50 to 60 | 58.8 | 3.5 | 10.6 |
+
+- *Teacher on* reaches the 60 s cap in five of six brains.
+- *Rules held* falls by four fifths with no rule moved by practice. What changed is the vocabulary: each brain
+  added between 12 and 66 situations in the hour, and the hold at the end follows the number added (added 12:
+  25.0 s; 31: 6.3 s; 48: 4.2 s; 55: 3.5 s; 63: 3.1 s; 66: 3.6 s). A new situation takes its ground from a
+  neighbour that had a good rule, is given 30 ticks of the look-ahead's commands to fit, and in this arm keeps
+  that rule. The prediction that this arm stays near 20 s failed, and its failure is the finding.
+- *Practice* does better than held rules, because it goes on moving the new situations' rules, and still slides
+  from 14 s to about 10 s, the level at which the brain's own life flattens. Against the yardstick its moves head
+  away from the regulator's rule from the tenth minute on (cosine 0.009 falling to -0.014, 49% then 46% of moves
+  ending nearer; a random direction stays at 0.000 to 0.005). The prediction (under 15 s within 30 minutes,
+  ending near 9 to 11 s) held.
+
+So there are two losses, and they are separate. New situations arrive empty and displace good rules. And
+practice has a level of its own, near 10 s on this rig, which it climbs to from below and slides to from above.
+
+**Lever: a new situation inherits** (`recall_inherit`, off by default; hashes unchanged with it off).
+Level 1: a new situation starts with the rule of the nearest situation that has one, written about its own
+place, with that situation's spreads and a newborn's certainty. Level 2: also, when the vocabulary moves a
+situation's place, the rule's constant moves with it, so the rule stays the same rule of the state. Neither adds
+a constant. In a world where one linear rule is right everywhere, level 1 is exact.
+
+Prediction, written before the runs (six taught brains per arm, one hour, level 2 of the miss throughout):
+1. *Rules held, inherit 1*: no longer falls; the last ten minutes are above 12 s (control 3.5 s).
+2. *Rules held, inherit 2*: within a few seconds of inherit 1; a clear gain would mean places move enough to
+   matter.
+3. *Practice, inherit 1*: ends above its control's 10.6 s but not at the teacher's level, since practice's own
+   level is a separate loss.
+4. *Teacher, newborns, inherit 1* (16 brains, 45 minutes; control 23.9 s): faster early, since each new
+   situation starts from a fitted rule; above 30 s at the end.
+
+Result (2026-12-26; `iH1`, `iH2`, `iP1`, `iT1`, `iT2`; typical stretch):
+
+| minutes | teacher, newborns, as built | inherit 1 | inherit 2 |
+|---|---|---|---|
+| 5 to 10 | 3.2 s | 4.5 s | 8.4 s |
+| 10 to 15 | 5.6 | 9.3 | 26.3 |
+| 15 to 20 | 7.3 | 17.0 | 58.7 |
+| 25 to 30 | 13.9 | 27.5 | 60.0 (the cap) |
+| 40 to 45 | 23.9 | 51.0 | 60.0 |
+
+| minutes | taught brains, rules held, as built | inherit 1 | inherit 2 |
+|---|---|---|---|
+| 0 to 10 | 18.1 s | 20.1 s | 41.2 s |
+| 20 to 30 | 6.2 | 8.9 | 41.1 |
+| 50 to 60 | 3.5 | 0.8 | 24.4 |
+
+1. *Failed.* With level 1 alone the held arm splits: three brains hold 18 to 60 s at the end and three fall at
+   once (0.6 to 1.9 s), and those three grew to 251 to 279 situations where the others have 149 to 191. An
+   inherited rule whose place then moves is a wrong rule, and a wrong rule makes new states, which make new
+   situations.
+2. *Failed, in the lever's favour.* Level 2 is not a small addition: it is most of the effect. Held rules stay at
+   41 s for half an hour and end at 24 s (control 3.5 s), with 150 to 184 situations. Places move enough that a
+   rule tied to its place's old position is a different rule.
+3. *Held.* Practice with level 1 ends at 10.8 s typical, level with its control (10.6 s), though three of six
+   brains end at the cap and the mean is 19 s against 18 s. Practice's own level is a separate loss.
+4. *Held and passed.* Under the teacher, newborns with level 1 reach 51 s at 45 minutes, and with level 2 the
+   typical stretch is at the 60 s cap from the twentieth minute, where the stage as built is at 7 s.
+
+Verdict: level 2 `WORKING`, loud, under a teacher and with rules held (16 and 6 brains). Level 1 alone is
+`REGRESSION` with rules held and is not to be used without level 2. With both corrections of today the memory
+learns a regulator that holds to the cap in twenty minutes from birth; this morning it could not learn it in 45.
+
+*In flight, predicted before they ran* (level 2 of both levers): (a) practice on six taught brains for an hour
+(`iP2`): ends above 15 s typical, between its control and the held arm, because practice's own level still
+pulls; (b) the brain's own life, 14 newborns, four hours (`life_i2`; control `miss4h`, 5.4 s at two hours and
+11.2 s at four): above the control from the first hour, at least 10 s at two hours and 20 s at four. If the life
+is no better than its control, new situations were not what limited the brain's own practice, only what limited
+a taught brain.
+
+Result of (a) (2026-12-26; `iP2`, six taught brains, one hour): the prediction held. The typical stretch is 25.3,
+29.1, 24.9, 21.0, 21.3 and 22.9 s by ten minutes (mean 30 s throughout; three brains end at 54 to 60 s, the
+others at 11 to 30 s). Its control without inheritance went 14.2 to 10.6 s, so most of the slide that looked like
+practice's own level was new situations arriving empty. Practice now neither improves a taught brain nor spoils
+it. Against the yardstick it drifts slowly away: the gap between the rule's command and the regulator's at the
+present state grows from 0.10 to 0.15 of the command range over the hour and 42 to 48% of moves end nearer.
+
+Result of (b) (2026-12-26; `life_i2`, 14 newborns, four hours, the brain's own practice with no teacher, both
+corrections at level 2; brains saved in `d8/life_i2` on the second machine): the prediction held, and loudly.
+
+| Half hour ending at | Typical stretch | Mean | Worst brain's mean | Best brain's mean |
+|---|---|---|---|---|
+| 0.5 h | 2.0 s | 2.6 | 1.9 | 3.5 |
+| 1 h | 4.0 s | 5.7 | 3.2 | 11.3 |
+| 1.5 h | 6.1 s | 9.9 | 3.9 | 30.4 |
+| 2 h | 9.6 s | 14.7 | 6.0 | 39.1 |
+| 2.5 h | 15.4 s | 21.8 | 9.8 | 38.4 |
+| 3 h | 20.5 s | 25.9 | 13.3 | 43.4 |
+| 3.5 h | 24.7 s | 28.8 | 16.3 | 42.8 |
+| 4 h | 26.5 s | 30.5 | 20.3 | 40.8 |
+
+The control (`miss4h`, the first correction at level 1 and no inheritance) was at 5.4 s at two hours and 11.2 s
+at four; the stage as built was at 9.5 s at four. At two hours the life is at 9.6 s, a hair under the 10 s
+written, and at four it is at 26.5 s against the 20 s written. Every one of the 14 brains improves through the
+whole life: the worst brain's mean rises in each half hour and ends at 20.3 s, above the best typical value any
+earlier arm of this stage reached. Per brain, the typical stretch of the last half hour runs from 13 to 41 s.
+Effort is 52 to 101 (the stage as built: 109) and the command is at its limit on 0.06 to 0.24 of ticks. The
+curve has slowed (20.5, 24.7, 26.5 s) and has not stopped at four hours.
+
+Against the yardstick the distance to the regulator's rule falls from 3.7 to 0.84 command ranges and the gap at
+the present state from 0.55 to 0.17. The cosine of the moves crosses zero near 85 minutes and is -0.02 after it,
+as in every earlier arm, yet the hold triples after that point. So the moves' direction against the regulator's
+rule is not what the climb runs on in the later hours: the gap at the visited states keeps closing (0.24 to 0.17)
+while the distance over all held states stays at 0.85. The brain is getting the command right where it is, and
+that is not the same as being the regulator's rule everywhere.
+
+What this arm does not separate: it differs from its control in two things, level 2 of the fit correction and the
+inheritance. `miss2_4h` (level 2 of the fit correction alone, 16 newborns, in flight) is the arm between them.
+
+Result of `miss2_4h` (2026-12-26, 16 newborns, four hours): its prediction held, level 2 of the fit correction
+alone repeats level 1. Typical stretch by half hour 1.9, 2.9, 4.0, 5.5, 7.3, 9.6, 12.6, 13.1 s, against level 1's
+1.9, 2.9, 4.0, 5.4, 7.9, 9.9, 11.7, 11.2 s; effort 81 against 77 to 85; the brains' last-half-hour typical values
+run 8.9 to 25.5 s. The two curves lie on each other to within the spread between brains. So the step from 13 s to
+26.5 s at four hours is the inheritance, and it shows from the first hour (4.0 s against 2.9 s) and widens.
+
+Verdict: `WORKING` at signal strength for the brain's own life (14 brains, one world seed). The slow climb and
+the flat curve of §13.2 were in large part new situations arriving empty; with them inheriting, the stage's own
+practice gives the steady improvement the operator asked for, over four hours, in every brain. Open: where it
+stops (a longer life), a second world seed, and whether these brains adapt to a changed rig (stage D8's test).
+
+*In flight, predicted before it ran: hours five to eight of the same 14 lives* (`life_i2b`, resumed from
+`d8/life_i2`, same flags, saved to `d8/life_i2b`). The last three half hours added 5.1, 4.2 and 1.8 s to the
+typical stretch. Prediction: the climb continues and slows; the typical stretch at eight hours is between 30 and
+40 s, the worst brain's mean keeps rising, and no brain's typical stretch falls below its value at four hours by
+more than a quarter. A flat or falling curve from hour five would say the stop of §13.2 has only moved; the 60 s
+cap reached by most brains would say there is no stop below the rig's own.
+
+Result (2026-12-26; `life_i2b`, the 14 brains resumed in worlds drawn anew, hours five to eight): the number
+predicted held (38.2 s typical in the last half hour) and the shape did not. Typical stretch by half hour 30.4,
+35.7, 34.6, 35.0, 38.0, 41.6, 36.7, 38.2 s; mean 33.5, 35.7, 35.1, 35.8, 37.1, 38.3, 36.7, 36.7 s; the worst
+brain's mean 26 to 31 s throughout. The climb ends in the fifth hour and the brains then hold a level near 36 s,
+with the 60 s cap reached on about a third of stretches (1 800 of 5 600). Per brain the typical stretch of the
+last two hours is 24 to 60 s: four brains are at the cap, five between 37 and 53 s, five between 24 and 30 s. No
+brain falls back. Effort has risen with the hold, from 52 to 101 at four hours to 93 to 121 here (the regulator
+on the encoders: 50), and the vocabulary still grows slowly (165 to 255 situations at four hours, 212 to 286 at
+eight). Against the yardstick nothing moves in these four hours: distance 0.83 to 0.88, gap at the present state
+0.17, cosine -0.025.
+
+Reading: the stop of §13.2 has moved from about 9 s to about 36 s and is still a stop. It matches what the taught
+brains showed (`iP2`): practice holds a brain at the place its own imagined grade likes best, 0.15 to 0.17 of the
+command range from the regulator's rule, and that place holds for 20 to 60 s on this rig. What is left between
+this and the cap is in the grade (one imagined second under the brain's own model), not in the memory's fit or
+its vocabulary, and the rising effort says the place the grade likes is a rougher rule than the regulator's.
+
+The second set of worlds repeats it (`life_i2wb`, the six brains of `life_i2w`, hours five to eight, worlds 7000
+to 7005): typical stretch by half hour 26.8, 30.6, 38.1, 34.7, 30.6, 30.7, 32.1, 39.1 s, mean 31 to 37 s, effort
+104 to 112; per brain 17 to 52 s over the four hours. The same level, reached in the same hour.
+
+*In flight, predicted before it ran: is the level the grade's best place, or the noise of a fixed step around
+it?* Practice moves a rule by a fixed step (0.3) along what fifty imagined pairs favour. A search with a fixed
+step and a noisy direction does not settle on its optimum; it circles it at a distance set by the step, and at
+the plateau 42% of moves end nearer the yardstick, which is what circling looks like. Probe with what exists:
+seven eight-hour brains (`d8/life_i2b`, seeds 0 to 6) resumed for two hours in worlds drawn anew
+(`--world_seed 9000`) with the step at 0.3 (`st30`, the control), 0.1 (`st10`) and 0 (`st0`, rules held). If
+the level is the circling, the smaller step holds longer (typical stretch at least 8 s above the control over
+the second hour) at lower effort, and rules held sit between. If the three are level, the plateau is the
+grade's own best place and the step is not a lever. If a smaller step helps, the lever is not a smaller
+constant but a step that shrinks with what the situation has seen (CLAUDE.md §5.5).
+
+Result (2026-12-26; `st30`, `st10`, `st0`, seven brains each, two hours): the three are level. Typical stretch
+over the second hour 38.0 and 36.1 s at step 0.3, 41.7 and 41.2 s at 0.1, 36.3 and 31.2 s with rules held; means
+36, 38 and 35 s; effort 103 to 116 in all three; the same two brains are lowest in each arm (20 to 36 s). The
+smaller step is 3 to 5 s above the control where 8 s was written, inside the half-hour-to-half-hour spread of
+any one arm. Verdict: the size of practice's step is `NULL` on eight-hour brains (seven brains, two hours);
+re-use context: a brain whose rules are still far from where its grade wants them, where a larger step early
+could buy pace. The level is not the circling of a fixed step. With rules held the level also stays, so in these
+hours practice is neither holding the brains up nor holding them down.
+
+One more reading from the same runs: in these self-taught brains the imagined grade ranks the regulator's rule
+for the present situation better on 0.34 to 0.36 of ticks, where brains taught by the regulator gave 0.67. That
+is not evidence the grade is wrong: the instrument swaps one situation's rule while the brain's other 250 rules
+stay its own, and a rule that fits the regulator's neighbours need not fit these.
+
+**What the falls of eight-hour brains share** (2026-12-27; `tr8`: seven eight-hour brains, one hour, every acting
+tick recorded with `--trace_dir`; 451 falls, 239 stretches to the cap; read by `falls.py` and `chat.py` in
+`d8/` on the second machine). Each quantity is averaged over windows counted back from a fall and compared with
+its value everywhere else.
+
+| | elsewhere | 4 to 8 s before | 2 to 4 s | 1 to 2 s | 0.5 to 1 s | last 0.5 s |
+|---|---|---|---|---|---|---|
+| cart's distance from the middle, share of the rail's half | 0.21 | 0.20 | 0.20 | 0.30 | 0.50 | 0.52 |
+| cart moving outward, share of ticks | 0.50 | 0.50 | 0.50 | 0.60 | 0.59 | 0.37 |
+| lower link's lean (deg) | 2.3 | 2.3 | 2.3 | 2.5 | 3.3 | 13.4 |
+| size of the command, share of its range | 0.61 | 0.62 | 0.62 | 0.59 | 0.54 | 0.56 |
+| command at its limit, share of ticks | 0.26 | 0.27 | 0.26 | 0.25 | 0.24 | 0.33 |
+| in a situation seen on fewer than 200 ticks | 0.012 | 0.010 | 0.012 | 0.028 | 0.098 | 0.45 |
+
+Two readings. First, nothing announces a fall until two seconds before it, and what comes first is the cart
+running outward, with the links still as upright as ever; rare situations come after, not before. Second, and
+larger: the column "elsewhere" is not calm. While holding, the mean command is 0.61 of its range, it is at the
+limit on a quarter of ticks, it flips sign at more than half range on 12% of ticks, and it changes by 0.46 of
+the range from one tick to the next inside a situation and by 0.75 when the situation changes, which it does on
+73% of ticks (the typical stay in a situation is one tick). The brains hold by chatter.
+
+The sensor explains much of it. The encoders have 2400 counts a turn, so a rate taken as one tick's difference
+moves in steps of 0.13 rad/s, and a rule with the regulator's gain on rate (46 to 51) turns one step into 0.4 of
+the command range. The regulator itself pays for this: on the encoders its effort is 50.4, with ten times the
+counts 17.5, with a hundred times 17.1, on the true state 10.5 (8 seeds, 600 s each; it holds to the cap in all).
+By the rewrite rule (CLAUDE.md §1, step 2) the channel is checked before the policy.
+
+*In flight, predicted before it ran: the brain on finer encoders* (an instrument, `--encoder_counts 24000`; eight
+newborns, four hours, both corrections at level 2; `enc10`; control `life_i2`). If the coarse rate is what the
+plateau is made of, effort at four hours is well under the control's (below 50 against 52 to 101) and the
+typical stretch is at least 10 s above the control's 26.5 s. If hold and effort are unchanged, the chatter is the
+memory's own (a rule per situation, changing every tick) and the lever is in how rules are read out, not in the
+state they read. A finer encoder is not the lever either way: if the sensor is the limit, the lever is an
+estimate of the rate that leans on the brain's own prediction where the reading is coarse.
+
+Result (2026-12-27; `enc10`, `enc100`, eight newborns each, four hours): the prediction held, loudly.
+
+| Half hour ending at | 2400 counts (`life_i2`) | 24 000 | 240 000 |
+|---|---|---|---|
+| 1 h | 4.0 s | 4.1 s | 5.7 s |
+| 2 h | 9.6 s | 21.0 s | 21.9 s |
+| 3 h | 20.5 s | 40.7 s | 57.1 s |
+| 4 h | 26.5 s | 36.3 s | 60.0 s (the cap) |
+
+With a hundred times the counts six of eight brains have their typical stretch at the 60 s cap over the last
+third of the life (the other two 32 and 45 s) and the worst brain's mean in the last half hour is 41 s; effort is
+27 to 79. With ten times the counts four of eight are at the cap, three at 38 to 53 s and one at 12 s; effort 31
+to 97, six of the eight under 62. The level the stage reaches in eight hours on the rig's encoders it reaches in
+two and a half on finer ones, and with fine enough encoders the stop is the rig's own cap. The plateau of the
+eight-hour brains is in large part the coarse rate.
+
+**Lever: an estimate of the links' angles and rates** (`rate_filter`, bench `--rate_filter 1`; off by default,
+newborn and teacher hashes unchanged with it off: `7d9df9af2d32113a`, `d1c315a6b8c86f4a`). The rig keeps its
+2400 counts. Each tick the brain's own prediction rule carries an estimate of each link's angle and one-tick
+change forward, and the new encoder reading corrects it. The two gains come from two variances by the usual
+recursion: the reading's, which is the encoder's step squared over twelve (the brain is given the resolution),
+and the prediction's, which is adapted so that the mean square of the corrections equals what the two variances
+say it should be. The estimate is then held within the encoder's step of the reading, where the true angle is
+known to lie. The acting side (the memory's situation, its rules, imagined attempts, the look-ahead) reads the
+estimate; the prediction rule goes on learning from the readings themselves, so only one thing changes. Nothing
+is set to the signal's scale: the only constant is the pace at which the prediction's variance adapts. The form
+is general (any body whose rates come from differenced, stepped readings), and it is the correction step of the
+filter the model set of §13.1 already leans toward.
+
+First look (four newborns, ten minutes): the corrections' mean square is 1.03 to 1.16 of its expected value, so
+the two variances are consistent; the gain on the change settles at 0.46 of an angle correction.
+
+*In flight, predicted before it ran* (`rf1`: 14 newborns, four hours, both corrections at level 2 and the
+estimate on; control `life_i2`; the finer-encoder arms are the ceiling for what an estimate could give). If the
+estimate recovers a good part of what finer encoders give: typical stretch above 20 s at two hours (control
+9.6 s) and above 36 s at four (control 26.5 s), effort under 60 in most brains (control 52 to 101, mean 75). If
+it is level with the control, the rule's prediction is not good enough to lean on, and the reading of the
+corrections (their size against expected, per brain) says whether that is so.
+
+Result (`rf1`), `REGRESSION` for this form of the lever, with the cause measured below. Typical stretch by half
+hour: 1.8, 2.9, 3.6, 4.9, 6.7, 12.6, 13.8, 13.0 s, against the control's 2.0, 4.0, 6.1, 9.6, 15.4, 20.5, 24.7,
+26.5 s. The prediction failed at both marks. Every brain still improves (late typical hold 6 to 37 s), effort is
+29 to 89 (lower than the control's in half the brains), and the corrections stay consistent in every brain (1.01
+to 1.13 of their expected size, gain on the change 0.42 to 0.47). So the estimate ran as designed and the lives
+were slower with it.
+
+*Instrument: the rate against the truth* (`--rate_err 1`, four newborns, ten minutes each arm; the rig's true
+state is read by the bench only). Two references, because they answer different questions.
+
+| rad/s rms, lower link / upper link | encoder's one-tick change | the estimate |
+|---|---|---|
+| against the true change over the tick | 0.053 / 0.076 | 0.030 / 0.038 |
+| against the true rate at the tick's end | 0.16 to 0.22 / 0.09 to 0.11 | 0.14 to 0.18 / 0.07 to 0.09 |
+
+- Against the change over the tick, the encoder's error is its stepping and nothing else (0.053 is the step's
+  theoretical value), and the estimate halves it. Ten times the counts divide it by ten.
+- Against the rate at the tick's end the encoder is three times worse than its stepping, and the estimate hardly
+  helps. That difference is the half tick by which a one-tick change trails the rate while the cart's command
+  chatters. It is not an error for the brain: the prediction rule is fitted from one-tick changes to one-tick
+  changes and carries the last command as a feature, so the trailing is inside what it has learned.
+
+So the estimate did what it claimed (half the stepping noise) and the lives got worse. What the first form
+displaced is the likely cause. The prediction rule was fitted on raw readings together with its own last
+residuals, which is already a filter in another form (the residual terms let the rule discount the stepping in
+its inputs). The first form handed that rule cleaned inputs and zero residuals, inputs it was not fitted to, for
+the look-ahead and for every imagined attempt. Re-use context for level 1: a prediction rule fitted on the
+estimate's own outputs.
+
+**Level 2 of the lever** (`--rate_filter 2`): only the memory reads the estimate. The prediction rule, the
+look-ahead and the imagined attempts keep the readings and residuals they were fitted to; the present situation
+handed to the memory (which rule to use, what command it gives, and the lessons it takes) is built from the
+estimate. This is where the stepping should hurt: a situation's rule multiplies the rate by a gain, and the
+later ticks of an imagined attempt already see the smooth states of the prediction rule, so practice tunes rules
+on smooth states that are then applied to stepped ones. Identity: off `7d9df9af2d32113a` and level 1
+`ab4a61c0ba5b2f77` (the same as the binary that ran `rf1`) are unchanged.
+
+*In flight, predicted before it ran* (`rf2`: 14 newborns, two hours, level 2, control `life_i2`). If the memory
+is where the stepping hurts: typical stretch above 6 s in the second half hour and above 15 s in the fourth
+(control 4.0 and 9.6 s). If level with the control, halving the stepping is not enough to show and the lever
+needs a better prediction to lean on; if below, the estimate's error (smaller, but carried from tick to tick
+rather than fresh each tick) is worse for the memory than the stepping, and its makeup is read next.
+
+*In flight, predicted before it ran: a second world seed* (`life_i2w`: six newborns, four hours, the same flags,
+`--world_seed 1000`, so each brain meets a world no first-seed brain met). Prediction: the same shape, every
+brain improving through the life and the typical stretch above 15 s at four hours. A brain that stalls below 5 s
+would say the first seed's result leaned on its world.
+
+Result (2026-12-26; `life_i2w`, six newborns, four hours, worlds 1000 to 1005): the prediction held. Typical
+stretch by half hour 1.9, 3.8, 6.4, 10.8, 16.3, 19.4, 24.7, 25.5 s, the first seed's curve to within a second
+and a half at every point (2.0, 4.0, 6.1, 9.6, 15.4, 20.5, 24.7, 26.5). The six brains' last-half-hour typical
+values are 34.8, 26.0, 13.2, 37.1, 26.5 and 25.1 s; none stalls. The bench's world seed changes the disturbance,
+the hand and the taps; the brains' own random draws are those of seeds 0 to 5 as before. Twenty lives in two
+sets of worlds now give the same curve, which meets the count for a finding; the changed-rig test below is the
+perturbation half.
+
+*In flight, predicted before it ran: the 14 four-hour brains on a changed rig* (stage D8's test with today's
+brains; `d8/life_i2` resumed for two hours with the same flags on the upper weight at 85% (`i2_m85`) and on
+disturbance 0.45 (`i2_d45`); the unchanged control is `life_i2b`'s first two hours; the stage's own brains are
+the table of stage D8). Predictions. Upper weight 85%: the brains still collapse at first (below 1.5 s in the
+first quarter hour), because the prediction rule is plain least squares with four hours behind it and nothing
+today touched it; they may climb a little where stage D8's brains gained a tenth of a second, since new
+situations now arrive with a neighbour's rule, but they end below 3 s. Disturbance 0.45: they start near a third
+of the unchanged level (6 to 10 s) and climb through the two hours by at least a fifth, where stage D8's brains
+went 2.72 to 3.08 s. If the heavier weight is recovered from, the stiffness of the prediction rule is not what
+held stage D8's brains down.
+
+Result (2026-12-27; `i2_m85`, `i2_d45`, the 14 four-hour brains, two hours each).
+
+| resumed on | typical stretch, first quarter hour | last quarter hour | mean, first and last | stage D8's brains, first and last |
+|---|---|---|---|---|
+| upper weight 85% | 0.44 s | 0.54 s | 0.49, 0.63 s | 0.56, 0.70 s |
+| disturbance 0.45 | 4.98 s | 5.22 s | 6.59, 7.71 s | 2.72, 3.08 s |
+| the unchanged rig (`life_i2b`) | 30.4 s | 35 s | 33.5, 35.8 s | 9.08, 8.74 s |
+
+- *The heavier upper weight.* The prediction held and there is nothing more to say for it: every brain collapses
+  to under half a second and gains a tenth of a second in two hours, exactly as stage D8's brains did. A brain
+  three times as good on the old rig is no better on this one. Today's corrections are in the memory; what
+  holds the brains down here is the prediction rule that no longer forgets, as written in stage D8, and the
+  model set of §13.1 is the lever built for it (not on in these runs).
+- *The rougher disturbance.* The brains start a little under the range written (4.98 s against 6 to 10) and the
+  climb is smaller than written: 5% in the typical stretch and 17% in the mean over two hours, where a fifth
+  was predicted. In 12 of the 14 the last-third typical value is above the whole run's. They hold twice as long
+  as stage D8's brains on the same rig and learn at the same slow pace. A sixth of the unchanged level is what
+  survives a disturbance half as large again.
+
+Read with the trace of the falls above: a brain that holds by chatter on a coarse rate has little margin, and a
+rougher disturbance takes what there is. Verdict for the perturbation half of the finding: the gain of today's
+two corrections carries to a rougher world (twice stage D8's level, 14 brains) and does not carry to a changed
+body (level with stage D8). The two open items this names are the ones already open: the margin (the rate the
+rules read) and the prediction rule's forgetting (the model set).
+
+*In flight, predicted before it ran: the same 14 brains on the heavier weight with the model set on*
+(`i2_m85ms`: `--surprise_z 3 --model_set 3 --model_shelf_first 1 --model_keep_memory 0.5`, two hours). In §13.1
+every brain promoted a new model on this change within minutes and started its memory anew. Prediction: the same
+here, and from there each brain climbs as a newborn of today's stage does on a harder rig: a typical stretch
+above 2 s in the last quarter hour (0.54 s without the set), still rising at the end. If it stays under 1 s, the
+model is not what holds a brain down on this rig and the rig itself is the next thing to read (a newborn's life
+on it).
+
+Result (`i2_m85ms`): the test did not test the set, because the set never acted. No brain promoted a new model
+(0 of 14; surprise stayed at 0.2 to 0.7 against the threshold of 3, although the challenger's error was 0.77 to
+0.88 of the driving rule's). The curve is the run without the set: 0.44 → 0.54 s over two hours, at the limit on
+0.33 to 0.56 of ticks. This is not a verdict on the set. A four-hour brain of today's stage adapts its
+prediction rule fast enough that the change never reads as a surprise, where the D8 brains of §13.1 did promote;
+what differs between them (the surprise's baseline after four hours of this practice) is open. The regulator
+holds this rig to the cap (effort 8.7 on true state, 62 on the encoders), so the rig is holdable.
+
+*In flight, predicted before it ran: newborns on the heavier weight* (`nb_m85`: 14 newborns, four hours, both
+corrections at level 2, `--mass_share 0.85`). Prediction: they climb as on the standard rig but slower, a
+typical stretch above 2 s at two hours and above 5 s at four, where the four-hour brains moved here reached
+0.54 s. If so, what holds a moved brain down is what it carries (its memory's rules and their situations), and
+the lever is how much of the memory to keep after a change. If newborns also stay under 1 s, this weight is
+beyond what this brain learns at all and the changed-rig tests need a milder change.
+
+**Instrument: how the imagined grade ranks the regulator's rule** (part of `--yard 1`). On each tick of practice
+the present situation's rule is also imagined a tenth of the way to the regulator's and all the way, and both are
+compared with the rule as it is, in spreads of that tick's imagined sums. Four taught brains under practice, 15
+minutes (holding 31 to 41 s): a tenth of the way is graded better on 0.54, 0.52 and 0.51 of ticks, all the way on
+0.49, 0.46 and 0.44, and all the way costs 0.2 to 0.5 spreads on average, while the adjustment the attempts
+favour saves 0.4 spreads by the same grade. The grade does not prefer the rule that holds for 60 s to the rule
+that holds for 30. Over one imagined second the two look alike, and what separates them happens later.
+
+*Next, predicted before it ran: the length of the imagined attempt* (`--imagine_ticks` 50 (the stage's), 150,
+300; two taught brains each, rules held, ten minutes; read from the same instrument). If the grade is blind
+because it is short, a longer attempt ranks the regulator's rule better: the share of ticks on which all the way
+is better rises above 0.6 at 300 ticks. If it stays near a half, the imagined second and third are not accurate
+enough to carry the difference (the probe of §13.2 found the imagined error 27 times the real one by one
+second), and a longer look needs something other than a longer imagined run.
+
+Result (2026-12-26; two taught brains per length, rules held, holding 45 to 58 s): the premise was wrong, and
+the length does not matter. All the way to the regulator's rule is graded better on 0.67, 0.66 and 0.65 of ticks
+at 50, 150 and 300 imagined ticks, and a tenth of the way on 0.68, 0.67 and 0.66. With the rules as the teacher
+left them the grade does prefer the regulator's rule, two ticks in three, at the stage's own length. In the
+practice arm it did not (0.44 to 0.49) because there practice had already moved the rules to where its own grade
+is best, a place 0.15 of the command range from the regulator's that holds about as long. So the grade is not
+blind. It has an optimum of its own near the regulator's, and practice sits at it. The reading of the practice
+arm above ("does not prefer the rule that holds for 60 s") is corrected by this.
+
+*Next, predicted before it ran: does practice climb faster when situations share a rule?* Under a teacher the
+memory reaches the cap in 20 minutes; by practice a newborn is at 3 s after an hour. One difference is that a
+teacher's command is evidence for a rule on every tick, while an imagined attempt moves only the present
+situation's rule, one of some 150 to 300. A cheap reading with what exists: a coarser vocabulary (`--recall_mie`
+3, about 50 situations; 10, two situations) pools the moves. Three newborns each, one hour, both corrections at
+level 2; the control is `life_i2`'s first hour at the stage's 0.3. If dilution over situations is what slows
+practice, the coarse arms are well ahead at one hour (above 6 s at `mie` 3, above 10 s with two situations). If
+they are level or behind, the pace is set by how little one move knows, not by how many rules share the moves.
+
+Result (2026-12-26; `pm3`, `pm10`, three newborns each, one hour). With about 45 situations the typical stretch
+is 2.6 s at 20 minutes and 5.2 s at 40, twice the pace of the stage's vocabulary, and then it stops (4.7 and
+5.2 s in the last two bins) with the cosine against the yardstick already negative. With two situations the
+brain never leaves 1.0 s, and through the whole hour its imagined grade ranks the regulator's rule worse than its
+own on 0.66 to 0.73 of ticks. The prediction held in its first half and failed in its second: sharing moves buys
+early pace and costs the ceiling, and it is not what sets the pace.
+
+The second arm carries the reading that matters. A brain that falls in a second has a model made of falls, and
+that model's imagined second says a rule that holds for a minute is worse than one that falls. Taught brains
+that hold for 50 s rank the same rule better on two ticks in three. The grade is as good as the model, and the
+model is as good as the holding it has seen. That is a loop a newborn has to climb, and it is slow at the bottom.
+
+*Next, predicted before it ran: a shorter imagined attempt for a newborn* (`--imagine_ticks` 20 and 30, three
+newborns each, one hour; the stage's is 50; control `life_i2`'s first hour). The probe of §13.2 found the
+imagined error equal to the real one up to tick 20 and 27 times it by tick 50. If the noise of the later ticks is
+what misleads a young brain's grade, the short arms climb faster (above 5 s at one hour, the control near 3.3 s)
+and rank the regulator's rule better early (above 0.45 in the first 15 minutes, against 0.34). If they are no
+faster, the first 20 ticks do not carry enough of what separates rules.
+
+Result (2026-12-26; `it20`, `it30`, three newborns each, one hour): the prediction failed, and its last sentence
+understates how. With 20 imagined ticks the brain stays at 1.46 to 1.50 s for the whole hour and its grade ranks
+the regulator's rule better on 0.10 of ticks; with 30 ticks it creeps from 1.58 to 1.74 s and the share is 0.19;
+the stage's 50 ticks gives 0.34 in a newborn. A short attempt does not merely carry less: it prefers the wrong
+rule nine times in ten. The regulator's rule spends error now (it moves the cart hard) to save it later, and a
+sum over less than a second sees the spending and not the saving. So the length of the attempt is a real axis
+for a young brain, in the direction opposite to the one predicted, even though taught brains showed none between
+50 and 300 ticks.
+
+*Next, predicted before it ran: a longer imagined attempt for a newborn* (`--imagine_ticks` 100 and 150, three
+newborns each, one hour). Two things pull against each other: a longer sum sees more of the saving, and the
+imagined run is less true the longer it goes. If the first wins, the long arms rank the regulator's rule better
+early (above 0.45 in the first 15 minutes) and are ahead of the control at one hour. If the second wins they are
+level or behind, and the stage's 50 ticks is near the best a plain sum over an imagined run can do.
+
+Result (2026-12-26; `it100`, `it150`, three newborns each, one hour): the second wins. The typical stretch at
+one hour is 1.70 s with 100 imagined ticks and 1.30 s with 150, against 4.0 s at the stage's 50 (`life_i2`).
+The grade does rank the regulator's rule a little better than at 50 ticks (all the way is better on 0.39 to 0.43
+of ticks at 100 and 0.39 to 0.41 at 150, against 0.34), short of the 0.45 written. But the adjustment the
+attempts favour now saves 0.13 to 0.19 spreads at 100 ticks and 0.07 to 0.15 at 150, where it saved about 0.4 at
+50, and the cosine of the moves against the yardstick is 0.01 against 0.035. A longer imagined run adds more
+disagreement between the fifty draws than it adds difference between rules, so each move knows less. With the
+short arms (wrong rule preferred) and these (right rule faintly preferred, moves nearly blind) the stage's 50
+ticks is near the best a plain sum over an imagined run does for a newborn. Verdict on attempt length as a lever:
+`NULL` in both directions at three brains, one hour; re-use context: a brain whose model is good past one second
+(a taught or late brain ranks the same at 50 and 300), or a grade that ends the sum with a learned outlook
+instead of running longer.
+
+**Instrument: each move of a rule against the regulator's rule** (`--yard 1`; 2026-12-26). The regulator is one
+linear rule over the brain's six situation quantities (the session reads its gains: -133.9, -393.5, -46.2, -50.7,
+-21.9, -26.6, the same numbers the offline fit of the dump gave, which checks the instrument). In each situation
+that rule is a point in the same seven numbers the situation's own rule is. For every move imagined attempts make
+the bench records the distance from the situation's rule to the regulator's, the size of the move, the cosine
+between the move and the direction of the regulator's rule, whether the move ended nearer, and the cosine of a
+random direction as a control (it must average zero). Sizes are in the situation's own measure, the
+root-mean-square difference of command over the states it has held, in command ranges. The instrument has its own
+random generator and reads nothing back: the newborn hash is unchanged with it on. The regulator is a yardstick
+here and not a target; a rule could hold as well and sit elsewhere, so a small cosine is not by itself a fault.
+
+First three minutes of four newborns: distance 3.7 command ranges, move 0.0085, cosine 0.035, 56% of moves end
+nearer, 0.00015 closed per move, random direction -0.001.
+
+Prediction for a two-hour life (6 newborns, stage D7, level 2), written before it ran: the cosine stays positive
+and under 0.1 and the share of moves that end nearer stays between 0.52 and 0.60; the distance falls over the
+life but stays above 1 command range at two hours; and the cosine falls toward zero as the hold flattens. If the
+distance does not fall while the hold rises, the brain is finding rules that are not the regulator's and the
+yardstick says little.
+
+Result (2026-12-26; `yardnew`, 6 newborns, two hours, by 15-minute slices of holding; the hold rose 1.7 to 6.1 s):
+
+| slice | distance | move | cosine | moves that end nearer | random direction |
+|---|---|---|---|---|---|
+| 1 | 3.73 | 0.0096 | 0.033 | 0.560 | 0.004 |
+| 5 | 2.60 | 0.0115 | 0.035 | 0.557 | 0.001 |
+| 9 | 2.05 | 0.0120 | 0.026 | 0.540 | 0.004 |
+| 13 | 1.71 | 0.0119 | 0.017 | 0.523 | -0.002 |
+| 17 | 1.54 | 0.0123 | 0.008 | 0.504 | -0.001 |
+| 21 | 1.34 | 0.0123 | -0.001 | 0.489 | 0.002 |
+| 23 | 1.31 | 0.0125 | -0.003 | 0.486 | 0.000 |
+
+The prediction held in each part. Practice does head toward the regulator's rule, weakly (a cosine of 0.03 in
+seven numbers, where a random direction gives 0.000 to 0.004), the distance falls by two thirds, and the pull
+is gone by about 100 minutes with the rules still 1.3 command ranges away. The distance overstates the gap where
+both rules are past the cart's limit, so the instrument now also records the gap between the two commands at the
+state the brain is in, both stopped at the limit (0.70 of the command range in a newborn's first three minutes,
+55% of moves closing it).
+
 ### 13.3 E4: varied starts
 
 Each attempt begins with the hand placing both links within 2° of upright (a scaffold). The brain therefore

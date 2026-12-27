@@ -117,9 +117,29 @@ public:
         for (int id : tok->pruned_ids) { nodes_.erase(id); }
         node_ = tok->winner_id; nodes_n_ = tok->node_count; baked_n_ = tok->baked_count; tle_ = tok->tle;
         if (node_ >= 0 && tok->winner_prototype.size() == Z) {
+            const bool born = inherit_ > 0 && nodes_.find(node_) == nodes_.end();
             Node& n = nodes_[node_];
+            // inherit_ 2 (§13.2): a situation's place moves as the vocabulary settles; its rule is kept the same rule
+            // of the state by moving its constant with it.
+            if (inherit_ >= 2 && n.has_proto) for (int i = 0; i < Z; ++i) n.w[0] += n.w[i + 1] * (tok->winner_prototype(i) - n.proto[i]);
             for (int i = 0; i < Z; ++i) n.proto[i] = tok->winner_prototype(i);
             n.has_proto = true; ++n.visits;
+            // inherit_ 1 (§13.2): a new situation starts with the rule of the nearest situation that has one, written
+            // about its own place, and with that situation's spreads; its certainty is a newborn's, so it is free to
+            // move.  Without this a new situation takes its ground from a neighbour and holds it with an empty rule.
+            if (born) {
+                const Node* par = nullptr; double bd = 1e300; int pid = -1;
+                for (auto const& kv : nodes_) {
+                    if (kv.first == node_ || !kv.second.has_proto || kv.second.n < 30.0) continue;
+                    double d = 0; for (int i = 0; i < Z; ++i) { const double e = n.proto[i] - kv.second.proto[i]; d += e * e; }
+                    if (d < bd || (d == bd && kv.first < pid)) { bd = d; par = &kv.second; pid = kv.first; }
+                }
+                if (par) {
+                    n.w[0] = par->w[0]; for (int i = 0; i < Z; ++i) { n.w[i + 1] = par->w[i + 1]; n.w[0] += par->w[i + 1] * (n.proto[i] - par->proto[i]); }
+                    n.n = par->n; n.resid = par->resid; n.mn = par->mn; for (int i = 0; i < F; ++i) n.m[i] = par->m[i];
+                    ++inherited_;
+                }
+            }
         }
         if (warn_on_) {                                       // §13.10: an entry into a situation, and what followed it
             while (!went_.empty() && st_tick_ - went_.front().second >= warn_within_) { warn_close(went_.front().first, 0.0); went_.pop_front(); }
@@ -155,7 +175,7 @@ public:
     // What was sent on this tick, from this state, and the error of the state.
     // `pose` is the part of `cost` that is where the body is (not how fast it moves): at a fall it is what goes on.
     void record(const double* z, double u, double cost, double pose, bool used) {
-        if (imagine_) {
+        if (imagine_ || !stretch_) {                             // (also under a teacher: a brain handed on to practice then knows each situation's spreads)
             auto it = nodes_.find(node_);
             if (it != nodes_.end() && it->second.has_proto) { double f[F]; local(it->second, z, f); for (int i = 0; i < F; ++i) it->second.m[i] += (f[i] * f[i] - it->second.m[i]) / std::min(it->second.mn + 1.0, 500.0); it->second.mn += 1; }
         }
@@ -202,6 +222,48 @@ public:
     // An instrument (§12.5): every remembered command counts the same, whatever followed it.
     void set_plain(bool on) { plain_ = on; }
     void set_miss_sent(int level) { miss_sent_ = level; }
+    void set_inherit(int level) { inherit_ = level; }
+    int64_t inherited() const { return inherited_; }
+    // An instrument (plan §13.2), read only by the bench: a yardstick rule, linear over the six situation quantities
+    // (gain per quantity, in command ranges), against which each move of a rule by imagined attempts is measured.
+    // Nothing here feeds back.  Sizes are in the situation's own measure: the root-mean-square difference of command
+    // over the states the situation has held.
+    struct Yard { double n = 0, cos = 0, toward = 0, dist = 0, move = 0, gain = 0, noise_cos = 0, gap = 0, gap_gain = 0, gap_n = 0, gap_toward = 0, gr_n = 0, gr_small = 0, gr_full = 0, gr_gain = 0, gr_fav = 0; };   // gap: at the present state, |the rule's command - the regulator's|, both stopped at the limit
+    void set_yard(const double* K) { yard_on_ = true; for (int i = 0; i < Z; ++i) yard_k_[i] = K[i]; }
+    std::vector<Yard> const& yard() const { return yard_; }
+    bool yard_on() const { return yard_on_; }
+    // The adjustment that would make the present situation's rule the regulator's (after imagine_begin()).
+    void yard_dir(double* d) const {
+        Node const& n = *here_; double w0 = 0.0;
+        for (int i = 0; i < Z; ++i) { d[i + 1] = yard_k_[i] / scale_[i] - n.w[i + 1]; w0 += yard_k_[i] * n.proto[i] / scale_[i]; }
+        d[0] = w0 - n.w[0];
+    }
+    // How the imagined grade ranks the regulator's rule: a tenth of the way to it and all the way, against the rule as
+    // it is, and the favoured adjustment beside them; in spreads of the imagined sums.
+    void yard_grade(bool small_better, bool full_better, double full_gain, double fav_gain) {
+        const size_t k = static_cast<size_t>(imagined_ / kYardSlice); if (yard_.size() <= k) yard_.resize(k + 1);
+        Yard& y = yard_[k]; y.gr_n += 1; y.gr_small += small_better; y.gr_full += full_better; y.gr_gain += full_gain; y.gr_fav += fav_gain;
+    }
+    static constexpr int64_t kYardSlice = 15000;               // imagined ticks to a slice (five minutes of holding)
+    void yard_note(const double* d) {
+        Node const& n = *here_; double ws[F]; ws[0] = 0.0;
+        for (int i = 0; i < Z; ++i) { ws[i + 1] = yard_k_[i] / scale_[i]; ws[0] += yard_k_[i] * n.proto[i] / scale_[i]; }
+        double d0 = 0, d1 = 0, dot = 0, g2 = 0, rdot = 0, r2 = 0;
+        for (int i = 0; i < F; ++i) {
+            const double diff = ws[i] - n.w[i], g = step_ * d[i], r = rng_yard_.normal() / std::sqrt(std::max(1e-6, n.m[i]));
+            d0 += n.m[i] * diff * diff; d1 += n.m[i] * (diff - g) * (diff - g); dot += n.m[i] * g * diff; g2 += n.m[i] * g * g;
+            rdot += n.m[i] * r * diff; r2 += n.m[i] * r * r;
+        }
+        const size_t k = static_cast<size_t>(imagined_ / kYardSlice); if (yard_.size() <= k) yard_.resize(k + 1);
+        Yard& y = yard_[k]; y.n += 1; y.dist += std::sqrt(d0); y.move += std::sqrt(g2); y.gain += std::sqrt(d0) - std::sqrt(d1);
+        if (g2 > 0 && d0 > 0) { y.cos += dot / std::sqrt(g2 * d0); y.toward += d1 < d0 ? 1.0 : 0.0; }
+        if (r2 > 0 && d0 > 0) y.noise_cos += rdot / std::sqrt(r2 * d0);
+        double f[F]; local(n, yard_z_, f); double u0 = 0, u1 = 0, ur = 0;
+        for (int i = 0; i < F; ++i) { u0 += n.w[i] * f[i]; u1 += (n.w[i] + step_ * d[i]) * f[i]; ur += ws[i] * f[i]; }
+        auto cl = [](double v) { return std::max(-1.0, std::min(1.0, v)); };
+        const double g0 = std::fabs(cl(u0) - cl(ur)), g1 = std::fabs(cl(u1) - cl(ur));
+        y.gap += g0; y.gap_gain += g0 - g1; if (g0 != g1) { y.gap_n += 1; y.gap_toward += g1 < g0 ? 1.0 : 0.0; }
+    }
     // An instrument (plan §13.2): every situation is given back a newborn's rule and fit state; the vocabulary (each
     // situation's place and its visit count) is kept.
     void clear_rules() {
@@ -218,6 +280,7 @@ public:
     void set_imagine(double step) { imagine_ = true; plain_ = true; step_ = step; }
     // The present state: false if the nearest situation has no rule yet (the look-ahead then drives, and is fitted).
     bool imagine_begin(const double* z) {
+        if (yard_on_) for (int i = 0; i < Z; ++i) yard_z_[i] = z[i];
         flat_.clear(); here_ = nullptr; double bd = 1e300;
         for (auto& kv : nodes_) {
             if (!kv.second.has_proto) continue;
@@ -327,6 +390,7 @@ public:
     // The present situation's rule moves toward the adjustment the imagined attempts favoured.
     void imagine_move(const double* d, double favoured) {
         double rel = 0, wn = 0;
+        if (yard_on_) yard_note(d);
         for (int i = 0; i < F; ++i) { rel += d[i] * d[i] * here_->m[i]; wn += here_->w[i] * here_->w[i] * here_->m[i]; here_->w[i] += step_ * d[i]; }
         ++imagined_;
         im_move_ += (std::sqrt(rel) - im_move_) / std::min<double>(imagined_, 5000.0);
@@ -505,7 +569,7 @@ private:
     std::unordered_map<int, Node> nodes_;
     int node_ = -1, nodes_n_ = 0, baked_n_ = 0; double tle_ = 0;
     std::vector<Step> trail_;
-    double used_share_ = 0, g_all_ = 0; int64_t acted_ = 0, settled_ = 0; bool plain_ = false; int miss_sent_ = 0; double adjust_scale_ = 1.0;
+    double used_share_ = 0, g_all_ = 0; int64_t acted_ = 0, settled_ = 0; bool plain_ = false; int miss_sent_ = 0; int inherit_ = 0; int64_t inherited_ = 0; bool yard_on_ = false; double yard_k_[Z] = {}; double yard_z_[Z] = {}; std::vector<Yard> yard_; PendulumCartRng rng_yard_{977}; double adjust_scale_ = 1.0;
 };
 
 }  // namespace ogma::body
