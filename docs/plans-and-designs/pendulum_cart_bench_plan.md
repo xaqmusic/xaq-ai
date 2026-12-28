@@ -4042,12 +4042,57 @@ Verdict for `--imagine_noise 1` on top of `--rate_filter 3`: `WORKING`, three ar
 switched at two hours or raised with it, two machines, one world set each). Not yet a finding: the unbroken
 life from birth in fresh worlds, at 20 brains, is the powered run.
 
+Result (2026-12-28; `rf3b_in2`: the 14 brains of `rf3b_in` for hours five and six, both levers, laptop).
+Typical stretch by half hour: 37.3, 39.0, 40.6, 32.3 s (mean stretch 36.2, 36.0, 37.6, 34.1 s; 0.99 of the time
+is spent in stretches of 5 s or more). The prediction had two parts. The cap count held: eight of 14 brains end
+with a last-third typical value at the 60 s cap (the other six: 7.7, 19.0, 34.2, 36.6, 36.9, 39.4 s). The level
+did not: above 40 s in the last half hour was predicted and 32.3 s was measured, after one half hour at 40.6 s.
+These brains rose from 17 s to 30 s in hours three and four and are level near 37 s in hours five and six; the
+last half hour is a fifth under the one before, inside the spread between half hours seen in every arm here and
+not a decline on this evidence. The asks stay at 1.7 to 2.4 in thirteen brains; the one at 2.73 is the brain at
+7.7 s, with the cart at its limit on 0.42 of ticks against 0.10 to 0.28 in the rest: the same pairing of a large
+ask with short stretches as before, now in one brain of 14 and not in most. Verdict: `PARTIAL` against its
+prediction. A brain that received the second lever at two hours levels near 37 s with eight of 14 at the cap;
+the brains raised with both levers from birth were at 45 s by hour four (`rf3n_b`), so the level may depend on
+what the first two hours without the lever left in memory. The powered run, from birth, is the one that says.
+
 *In flight, predicted before it ran: the powered life* (`best20`: 20 newborns, six hours unbroken, both levers
 with both corrections, `--world_seed 2000`, worlds no earlier brain met; second machine). Predictions: typical
 stretch above 30 s by three hours and above 40 s in the fourth hour; no half hour after the fourth more than a
 fifth under the one before it; at six hours every brain's last-third typical value above 20 s and at least
 half the brains at the cap. A decline after hour four in most brains would say the growth of the ask is slowed
 by the lever and not stopped.
+
+Result (2026-12-28; `best20`, second machine, 15 h 20 min of wall time for 20 six-hour lives on 20 cores).
+
+| half hour | typical stretch | mean stretch | weakest brain's mean | strongest brain's mean | time in stretches of 5 s or more |
+|---|---|---|---|---|---|
+| 1 | 1.9 s | 2.4 s | 1.5 s | 3.8 s | 0.22 |
+| 2 | 3.9 s | 6.3 s | 2.4 s | 15.5 s | 0.73 |
+| 3 | 7.3 s | 13.3 s | 3.4 s | 32.5 s | 0.92 |
+| 4 | 15.4 s | 23.1 s | 5.6 s | 41.3 s | 0.97 |
+| 5 | 28.5 s | 32.1 s | 10.6 s | 53.4 s | 0.99 |
+| 6 | 46.7 s | 39.8 s | 21.3 s | 56.0 s | 0.995 |
+| 7 | 45.8 s | 38.7 s | 14.6 s | 54.6 s | 0.99 |
+| 8 | 56.7 s | 42.4 s | 20.2 s | 53.8 s | 0.996 |
+| 9 to 12 | 60.0 s (the cap) in each | 44.3, 43.5, 43.8, 43.1 s | 28.2, 30.3, 28.7, 23.5 s | 57.6, 55.5, 53.8, 55.2 s | 0.997 |
+
+Every prediction held. The typical stretch is 46.7 s in the sixth half hour (mark: above 30 s by three hours),
+45.8 and 56.7 s in hour four (mark: above 40 s), and no later half hour falls a fifth under the one before
+(the largest step down is 46.7 to 45.8 s). At six hours every brain's last-third typical value is above 20 s
+(the lowest is 24.4 s) and 13 of 20 are at the 60 s cap, a fourteenth at 59.6 s (mark: at least half); the
+other six are at 24.4, 32.4, 33.2, 39.4, 43.4 and 45.7 s. The rules' ask ends at 1.4 to 2.2 times the cart's
+range in every brain, with the cart at its limit on 0.03 to 0.14 of ticks: the ask does not grow past the
+place the best brains were found, through six hours. From hour four on more than half of all stretches end at
+the cap and not at a fall, so the typical value reads the cap; the mean stretch, level at 43 to 44 s, and the
+weakest brain's mean, 23 to 30 s, are the figures that still move.
+
+Verdict: `WORKING`, at the power of a finding for the claim it tests: 20 newborn brains, 20 worlds none had
+met, one unbroken life each, every mark written before the run. A new brain with both levers learns to hold
+the two links from scratch, climbs without a stall or a decline, passes a typical stretch of 40 s before three
+hours and is at the cap in most brains by five. What it does not yet carry is the (d) test, a perturbation in
+mid-life with recovery read; that is the one run left on these saved brains. Not claimed: that every brain
+reaches the cap (six of 20 have not at six hours, and their curves are level, not rising).
 
 *In flight, predicted before it ran: a second world seed* (`life_i2w`: six newborns, four hours, the same flags,
 `--world_seed 1000`, so each brain meets a world no first-seed brain met). Prediction: the same shape, every
@@ -5026,6 +5071,26 @@ Re-use context:
 - Controls: K = 1 with no carrying (the present brain); carrying with Lever A off.
 - Gate: as Lever A, then the late hand's returns (§13.9), which is the read-out this lever exists for.
 
+### 13.11 What the final brain costs to run (measured 2026-12-28; stage D7 with both corrections, `--rate_filter 3 --imagine_noise 1`)
+
+| | newborn, first 5 min | four hours old |
+|---|---|---|
+| situations in the memory | 53 | 171 (190 to 260 in other brains) |
+| CPU per 20 ms tick, one laptop core (i7-12650H) | 6.3 ms | 30.8 ms |
+| against the rig's clock, one core | 0.32 of real time | 1.54 times real time |
+| resident memory, the bench process with one brain | 6.2 MB | 8.1 MB |
+| brain file | | 0.40 MB |
+
+Measured with `/usr/bin/time` on one brain for 300 simulated seconds (`--seeds 1 --jobs 1`); the mature row while
+eleven other runs shared the laptop, so it reads slow. Wall time of the long runs, one core per brain, on the
+20-core desktop (Core Ultra 7 265F) with all 20 cores busy: ten newborn lives, hours one and two, 1 h 50 min; the
+same brains, hours three and four, 2 h 17 min; ten brains already four hours old, two hours, 2 h 38 to 2 h 43 min.
+The six-hour run of 20 brains (`best20`) took 15 h 20 min with all 20 cores busy, about 300 core-hours (an estimate of 150 was written here before it finished). Nearly all of a mature tick is the imagined attempts (about a
+hundred attempts of 50 ticks, each tick a nearest-situation search and a rule), which run on one thread. The
+single-pole brain of phase 1 was not measured here. Not done: any tuning for speed; running the attempts in
+parallel; a real-time budget for a physical rig, where a mature brain as built would overrun a 20 ms tick on one
+core.
+
 ## 14. Phase 3: a plan longer than the look-ahead, as a second loop (operator's direction, 2026-12-28; design, nothing built)
 
 **The three phases.** Phase 1 is the single pole (§1 to §11): a brain told nothing learns the rig and swings the pole
@@ -5114,3 +5179,113 @@ F0 to F4 on the single pole first, where a run is seconds and the answer is know
 this, by the operator's call of 2026-12-27: plasticity after a body change (§13.2, the 70% weight bench). The
 perturbation half of phase 2's finding is expected to follow from F7 for anything that drops the links; the margin
 of the hold itself against smaller pushes is measured separately on `best20`'s brains.
+
+### 14.5 Stage F0: the single-pole bench reproduced, and the holder chosen (2026-12-28; n = 20, 60 s of babble, 180 s acting, disturbance 0.3)
+
+`pendulum_cart_p4` from today's source (`a4df032a`), runs kept in `~/xaq_pcart_runs/f0`.
+
+| Brain | Start | Upright % | Within 10° % | Never held | First hold s | Tips |
+|---|---|---|---|---|---|---|
+| 25 ticks, stillness everywhere (the P4 setting) | hanging | 73.8 ± 37.1 | 74.4 | 3 / 20 | 22.3 ± 38.0 | 0.6 |
+| 32 ticks, stillness where up (the known answer) | hanging | 94.4 ± 1.8 | 98.1 | 0 / 20 | 3.3 ± 3.8 | 0.1 |
+| 16 ticks, stillness everywhere | hanging | 0.3 | 1.0 | 20 / 20 | | 9.6 |
+| 16 ticks, stillness everywhere | placed | 7.4 ± 14.6 | 8.4 | 5 / 20 | 2.1 | 25.8 |
+| 12 ticks, stillness everywhere | placed | 0.9 | 1.8 | 9 / 20 | | 9.3 |
+| 8 ticks, stillness everywhere | placed | 1.8 | 12.2 | 9 / 20 | 1.6 | 194.8 |
+
+- **Reproduced to the digit.** The first two rows are §11.10's (73.8 ± 37.1 with 3 of 20 never holding and 22.3 ± 38.0 s;
+  94.4 ± 1.8 with 3.3 ± 3.8 s), and the swing-up trace hash is `f33d9cef736e4720` as recorded. Gate met.
+- **The holder is the 25-tick brain, not a shorter one.** §14.3 wrote "the 16-tick brain as holder". That was wrong for
+  this rig: at 16 ticks and below the single-pole brain does not hold a placed pole (upright 1 to 7 %), so there is
+  nothing to hand over to. The 25-tick brain with stillness asked everywhere is the shortest setting measured that
+  holds a placed pole (99.0 % within 10°, §11.10) and it is the one that leaves 3 of 20 brains hanging and takes a mean
+  22 s (median 8.1 s) to a first hold.
+- **What the planner has to recover on this rig:** the three brains that never leave hanging, and the time to a first
+  hold, from 22 s toward the known answer's 3.3 s (F3's gate: within twice 2.3 s, the median). The gap is smaller than
+  on two links, where the holder never catches at all, and that is what makes the single pole a proving ground and not
+  the result.
+
+### 14.6 Stage F1: the holder's outlook as an instrument (single pole; predicted 2026-12-28 before any run)
+
+What is built (`PendulumCartOutlook.hpp`, bench `pendulum_cart_f1`; nothing in the brain or in `pendulum_cart_p4`
+changes, and the instrument sends no command). The single-pole brain has no memory, so the holder is given one:
+a real `ogma::EPM` over the state as the brain reads it (sine and cosine of the reading, its rate, the cart's
+place and rate, each over its own spread from the babble, frozen when the brain first acts; identity encoder,
+the two-link memory's settings). Per situation it keeps what followed an entry: the share of the next 2 s that
+the brain read the pole as upright (within 10 degrees, under 1 rad/s). An entry is a change of situation, so a
+dwell counts once. This number is the situation's **outlook**, and it is what the holder would bid in stage F3.
+
+What is measured, per entry, with the forecast taken before the entry's own outcome is learned:
+
+- over all entries, the squared error of the outlook against that of the running base rate;
+- at **arrivals** (the reading comes within 10 degrees of upright having been beyond 45), the same, with the
+  base rate taken over arrivals only; and the outlook of arrivals that were held (0.8 of the next 2 s upright)
+  against those that passed through;
+- a control memory on the same ticks whose situations see the angle only. The angle alone forecasts "upright"
+  over all entries (the blind metric here), and at an arrival every body is at the same angle, so whatever the
+  full memory adds there is what the rates and the cart's place carry. That is the part the planner needs: its
+  job is to arrive slowly enough.
+
+Runs: the holder of §14.5 (25 ticks, stillness everywhere) and the 16-tick brain (which arrives often and holds
+nothing, for arrivals that pass), from hanging, 20 seeds, 60 s of babble, 600 s acting, disturbance 0.3.
+
+Predictions. (1) Over all entries the outlook removes more than half of the base rate's squared error, and the
+angle-only memory nearly as much. (2) At arrivals, in the 25-tick brain, the full memory removes at least a
+fifth of the arrival base rate's squared error and the angle-only memory less than a twentieth; held arrivals
+carry a higher outlook than passed ones in at least 12 of the brains that have five or more of each. (3) In the
+16-tick brain almost no arrival is held, so (2) cannot be read there; its outlook at arrivals stays under 0.2.
+If (2) fails with enough arrivals of both kinds, the outlook cannot tell a catchable arrival from a pass at this
+resolution, and the first things to read are the resolution of the situations and the window, before the idea.
+
+Result (2026-12-28; `~/xaq_pcart_runs/f1`, 20 brains, 600 s acting). Two changes to the run were made after a
+two-brain smoke test and before any measured run: a brain that holds stays up, so a life held one arrival, and a
+hand now lets the pole hang again after 5 s read as upright (`--knock 5`, a scaffold; the brain is told only that
+it was handled); and outcomes that span the hand are dropped unscored (the first measured run counted them, which
+lowered every upright situation's outlook; rerun). A third memory was added on the same ticks: the whole state
+with a linear rule per situation, the two-link memory's form.
+
+| holder, 25 ticks; window 2 s; 63 situations a brain | all entries: share of the base rate's error removed | arrivals: the same, against the arrival base rate | outlook at held / passed arrivals | held higher, brains with five of each |
+|---|---|---|---|---|
+| whole state, one number per situation | 0.705 | -0.47 | 0.73 / 0.58 | 14 of 16 |
+| whole state, a rule per situation | 0.747 | -0.43 | 0.75 / 0.57 | 14 of 16 |
+| angle only (control) | 0.599 | -0.70 | 0.68 / 0.64 | 8 of 16 |
+
+827 arrivals in the 17 brains that leave hanging (three never do, as in §14.5): 642 held, 185 passed. Coarser
+and finer situations (49 and 75 a brain) and windows of 1 s and 4 s give the same picture: 0.70 to 0.77 over all
+entries, -0.16 to -1.6 at arrivals, held higher in 13 to 16 of 15 or 16 brains.
+
+Against the predictions. (1) Held: over all entries the outlook removes 0.70 of the base rate's error, the
+angle-only memory 0.60. (2) Half held. The ordering is there and it is carried by the rates and the cart, as
+predicted: held arrivals carry the higher outlook in 14 of 16 brains, against 8 of 16 for the angle alone.
+The error removed is not: at arrivals the outlook does worse than the plain share of arrivals held. A
+situation's number is learned over every entry into it, most of them a pole already held or one tumbling
+through, so at an arrival it is diluted toward 0.7 for both kinds. (3) Held: the 16-tick brain holds none of
+642 arrivals and its outlook there is 0.06.
+
+*Read at the event* (every arrival dumped, `F1_DUMP=1`; how well each of the brain's own readings at the
+arrival ranks a held arrival over a passed one, 0.5 being chance):
+
+| reading at the arrival | ranks held over passed |
+|---|---|
+| the cart's rate (slower is better) | 0.91 |
+| the cart's distance from the middle (nearer is better) | 0.90 |
+| the pole's rate (slower is better) | 0.80 |
+| the outlook, a rule per situation | 0.73 |
+| the outlook, one number per situation | 0.71 |
+
+Medians, held against passed: pole rate 1.6 against 2.8 rad/s, cart 0.04 against 0.08 m from the middle, cart
+rate 0.29 against 1.08 m/s. So the signal is in the channel and plainly: an arrival is caught when the pole and
+above all the cart arrive slowly and the cart has rail left. The memory keeps less than half of it. Two reasons
+are visible in its construction and neither is a verdict on the outlook: the spreads that size the situations
+come from the babble at hanging, where the cart moves fast and far, so differences of 0.04 m and 0.8 m/s sit
+inside one situation; and what matters is the size of each reading, the same on both sides of upright, which a
+linear rule inside a situation that spans both sides cannot hold.
+
+Verdict: `PARTIAL`. The gate of §14.3 (forecast skill against the base rate before anything acts on it) is
+met over all entries and not at arrivals, the place the arbiter and the planner need it. The outlook stays an
+instrument. Next, one change at a time, each predicted here first: (a) the situations' spreads taken from the
+brain's own acting life and not from the babble; (b) the outcome learned separately for entries from outside
+the upright band, so an arrival is forecast from arrivals. The mark for either is the readings' own 0.9. This
+also says what the planner's goal looks like in the holder's terms before any planner exists: bring the pole to
+upright with the cart slow and near the middle.
+
