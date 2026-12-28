@@ -3759,6 +3759,296 @@ is where the stepping hurts: typical stretch above 6 s in the second half hour a
 needs a better prediction to lean on; if below, the estimate's error (smaller, but carried from tick to tick
 rather than fresh each tick) is worse for the memory than the stepping, and its makeup is read next.
 
+Result (`rf2`), `NULL` on the length of a stretch at this power. Typical stretch by half hour: 1.9, 3.6, 5.4,
+8.2 s against the control's 2.0, 4.0, 6.1, 9.6 s: level, a tenth below at every point, with 13 of 14 brains
+improving as the control's do. The cart is worked less (effort 27 to 58 over two hours; `rf1`'s brains, also
+quieter, 29 to 89 over four; the control's 52 to 101 over four, so the comparison of effort is by eye until
+the control's two-hour figure is read). The estimate's error against the true change over the tick is 0.029 and
+0.036 rad/s in every brain, against the encoder's 0.053 and 0.076. The prediction's middle branch held: halving
+the stepping in what the memory reads does not show in how long the links stay up. Re-use context: an estimate
+several times better than this one, if the probe below says the memory is where the stepping acts.
+
+That leaves a question the finer-encoder runs did not separate. Finer encoders change two things at once: what
+the memory reads when it acts, and the readings the prediction rule is fitted on (and so every imagined
+attempt). The estimate only touches the first.
+
+*Instrument, in flight, predicted before it ran: the memory reads the true state* (`--truth_z 1`, `tz1`: 14
+newborns, two hours; the present situation handed to the memory is built from the rig's true angles and true
+changes over the tick; the prediction rule, the look-ahead and the imagined attempts keep the rig's encoders).
+This is the estimate's ceiling. If the stepping acts through the memory: typical stretch above 15 s in the
+fourth half hour (control 9.6 s; ten times the counts gave 21.0 s). If level with the control, the encoder
+limits the brain through the prediction rule and what is imagined with it, and the lever belongs there (what
+the rule is fitted on), not in what the memory reads.
+
+Result (2026-12-27; `tz1`, 14 newborns, two hours): level with the control. Typical stretch by half hour 2.04,
+3.66, 5.74, 8.68 s against the control's 2.0, 4.0, 6.1, 9.6 s; the 14 last-third typical values are 5.8 to
+14.2 s. Effort 25 to 70, at the limit on 0.02 to 0.12 of ticks. Verdict: `NULL` for a perfect reading of the
+present situation by the memory, at this power; with `rf2` this closes the memory's reading as the place where
+the encoder's stepping acts. The second branch of the prediction is the one to follow: the stepping limits the
+brain through the prediction rule and what is imagined with it.
+
+*Instrument, in flight, predicted before it ran: the other half of the split* (`--truth_z N` with N above 1:
+the memory's present situation is read through encoders of N counts a turn, whatever the rig's are; `fz1`: 14
+newborns, two hours, `--encoder_counts 240000 --truth_z 2400`, so the prediction rule, the look-ahead and the
+imagined attempts read a hundred times the counts and the memory reads the standard ones). Check of the
+instrument: on the standard rig `--truth_z 2400` gives the newborn identity hash `7d9df9af2d32113a`, bit for
+bit, so the coarse reading is exactly the encoder's. Prediction: if the rule is where the stepping acts, the
+typical stretch in the fourth half hour is above 15 s (a hundred times the counts everywhere gave 21.9 s at two
+hours). If this is also level with the control, neither half carries the effect alone and it needs both: a
+finer rule whose imagined states the memory can also read finely.
+
+Result (2026-12-27; `fz1`, 14 newborns, two hours).
+
+| half hour ending at | control | memory reads truth (`tz1`) | rule fine, memory coarse (`fz1`) | all fine, 100x (`enc100`, 8) |
+|---|---|---|---|---|
+| 0.5 h | 2.0 s | 2.04 s | 1.80 s | 2.18 s |
+| 1 h | 4.0 s | 3.66 s | 3.42 s | 5.68 s |
+| 1.5 h | 6.1 s | 5.74 s | 6.36 s | 11.82 s |
+| 2 h | 9.6 s | 8.68 s | 12.20 s | 21.85 s |
+
+The prediction's mark (above 15 s) was not met and neither was "level": 12.2 s at two hours, a quarter above
+the control and a little over half the all-fine level; mean stretch 19.2 s against `tz1`'s 12.3 s. The 14
+brains spread widely (last-third typical values 7.2 to 60 s; five above 20 s, six under 11 s). Verdict:
+`PARTIAL`. A finer rule alone carries part of the effect, a finer memory alone carries none, and the two
+together carry about twice what the rule does alone. So the stepping acts first through the prediction rule,
+and the memory's reading matters only once the rule is fine. A lever has to change what both read.
+
+That is what the first form of the estimate tried (`rf1`, `REGRESSION`), with a rule still fitted on the raw
+readings. The faithful form is a rule fitted on, predicting and acting in the estimate's own outputs, the
+estimate standing where the sensor stands. Before building it, its ceiling: the estimate halves the rate error
+(0.030 against 0.053 rad/s), which is what encoders of twice the counts would give.
+
+*Instrument, in flight, predicted before it ran: twice the counts* (`enc2`: 14 newborns, two hours,
+`--encoder_counts 4800`). Prediction: 12 to 14 s at two hours (control 9.6 s, ten times the counts 21.0 s). If
+it is under 11 s, halving the error everywhere buys too little to be loud, and an estimate has to do much
+better than halve it (one that uses the brain's own prediction of the next reading, not only the readings'
+history) before it is worth a lever. If it is above 14 s, the faithful form of today's estimate is the next
+lever.
+
+Result (2026-12-27; `enc2`, 14 newborns, two hours): typical stretch by half hour 1.96, 4.18, 7.92, 15.52 s
+(control 2.0, 4.0, 6.1, 9.6 s; ten times the counts 21.0 s at two hours). Above the upper mark: halving the
+stepping everywhere is worth six tenths more stretch at two hours, in all but one brain (last-third typical
+values 7.6 to 60 s, twelve above 12 s). Effort 26 to 66. So an estimate that halves the error is worth a lever,
+provided the rule, the imagined attempts and the memory all live in it. The faithful form is next.
+
+**Lever: the estimate where the encoder stands** (`--rate_filter 3`, off by default; identity hash
+`7d9df9af2d32113a` with it off and level 1's `ab4a61c0ba5b2f77` unchanged). The angle the brain takes as each
+link's reading is its own rule's prediction of that reading, corrected by the reading with a gain from two
+variances (the encoder's step, and the prediction's, adapted until the corrections are as large as the two
+variances say) and held inside the encoder's step. Everything else follows from that angle as it would from a
+finer encoder: the one-tick change, the rule's lesson and residuals, the look-ahead, the imagined attempts, the
+memory. Nothing reads the rig's truth. First look (four newborns, ten minutes, `--rate_err 1`): error of the
+one-tick change against the true one 0.037 and 0.049 rad/s where the encoder's is 0.053 and 0.075; gain on the
+reading 0.74 to 0.77; corrections squared over expected 1.03 to 1.08. That is a cut of three tenths, less than
+the half the earlier estimate reached (0.030, 0.038), because the angle now carries no separate rate state.
+
+*In flight, predicted before it ran* (`rf3`: 14 newborns, two hours, both corrections). By error this is an
+encoder about 1.45 times as fine, so the prediction is between the control and twice the counts: 11 to 13 s at
+two hours (control 9.6 s, twice the counts 15.5 s). Level with the control or under it would repeat `rf1`, and
+then a learned rule fed its own corrected outputs is what fails, whatever the error says. Above 13 s, the lever
+is promoted to the four-hour life.
+
+Result (2026-12-27; `rf3`, 14 newborns, two hours): above the mark and above the prediction.
+
+| half hour ending at | control | the estimate where the encoder stands (`rf3`) | twice the counts (`enc2`, instrument) |
+|---|---|---|---|
+| 0.5 h | 2.0 s | 2.06 s | 1.96 s |
+| 1 h | 4.0 s | 4.78 s | 4.18 s |
+| 1.5 h | 6.1 s | 10.05 s | 7.92 s |
+| 2 h | 9.6 s | 16.29 s | 15.52 s |
+
+Mean stretch in the last half hour 23.6 s; the 14 brains' last-third typical values are 7.5 to 60 s, eleven
+above 13 s and five above 27 s. Effort 33 to 110 (one brain at 110 and at the limit on 0.32 of ticks; the others
+0.02 to 0.15). The estimate's error is the same in every brain and through the life: 0.037 and 0.047 to 0.048
+rad/s against the encoder's 0.053 and 0.076. The prediction was low: by its error the estimate is worth an
+encoder 1.45 times as fine and it gives what twice the counts gives. Verdict: `WORKING` as a signal (14 brains,
+one world set, two hours): seven tenths more stretch at two hours from the brain's own readings, with nothing
+handed over. What `rf1` lacked was the rule's lesson: there the rule was fitted on raw readings and fed cleaned
+ones; here it is fitted on what it is fed. The lever is promoted to the four-hour life (`rf3w` below, and the
+first world set continued as `rf3b`: `rf3` resumed for hours three and four; the estimate's two variances are
+not in the brain file and settle again within seconds).
+
+*In flight, started before `rf3` reported, on the idle second machine* (`rf3w`: 14 newborns, four hours, the
+same flags, `--world_seed 1000`, so worlds no first-set brain met; its control is `life_i2w`, six brains in
+worlds 1000 to 1005: 1.9, 3.8, 6.4, 10.8, 16.3, 19.4, 24.7, 25.5 s by half hour). If `rf3` passes its mark this
+is the four-hour life in a second world set; if it fails, this run only confirms that in other worlds.
+Prediction, conditional on `rf3` passing: above 20 s at three hours and above 35 s at four.
+
+Result (2026-12-27; `rf3w`, 14 newborns, four hours, worlds 1000 to 1013).
+
+| half hour ending at | control (`life_i2w`, 6) | the estimate (`rf3w`, 14) |
+|---|---|---|
+| 0.5 h | 1.9 s | 1.96 s |
+| 1 h | 3.8 s | 4.66 s |
+| 1.5 h | 6.4 s | 12.05 s |
+| 2 h | 10.8 s | 19.28 s |
+| 2.5 h | 16.3 s | 30.04 s |
+| 3 h | 19.4 s | 32.47 s |
+| 3.5 h | 24.7 s | 29.64 s |
+| 4 h | 25.5 s | 19.88 s |
+
+- The first mark held (32.5 s at three hours against 20 s written) and the second failed (19.9 s at four hours
+  against 35 s written). The two-hour result repeats in other worlds (19.3 s; `rf3` 16.3 s; controls 9.6 and
+  10.8 s), so with 28 brains in two world sets the gain to two hours is a finding short only of its
+  perturbation test.
+- The estimate brings the brains to the old plateau in half the time (30 s at two and a half hours; the control
+  needs more than four) and does not lift it. They hold 30 to 32 s for an hour and then lose ground.
+- The loss is not spread evenly. Last-third typical value against the share of ticks with the cart at its
+  limit, brain by brain: the four brains at 60 s sit at 0.06 to 0.16; the six at 26 to 43 s at 0.14 to 0.29;
+  the three under 19 s at 0.27 to 0.31. A brain that has come to drive the cart into its limit on a quarter of
+  ticks falls sooner. That is the pattern of the 85% weight, where the two corrections wound newborns down once
+  the cart had no room.
+
+So the plateau has two parts. How fast a brain gets there was the encoder's stepping, and the estimate answers
+it. Where it stops, and that it then declines, goes with the cart being driven to its limit, and the
+corrections are the first suspect.
+
+*In flight, predicted before it ran: the corrections after four hours* (two arms of ten, the first ten `rf3w`
+brains resumed for two hours with the estimate: `rf3w_on` with both corrections as before, `rf3w_off` with both
+off). If the corrections are what winds, the off arm's share at the limit falls and its typical stretch in the
+second hour is at or above the on arm's. If the off arm is clearly lower, as it was for brains moved to 70%,
+the corrections are cleared here too and the drift toward the limit is in the rules themselves (their growth
+with practice), to be read next from a trace.
+
+Result (2026-12-28; ten brains each, hours five and six).
+
+| half hour of the continuation | corrections on (`rf3w_on`) | corrections off (`rf3w_off`) |
+|---|---|---|
+| first | 15.87 s | 3.10 s |
+| second | 10.02 s | 1.84 s |
+| third | 9.50 s | 3.60 s |
+| fourth | 8.15 s | 3.38 s |
+
+The second branch: the off arm is far lower, so the corrections are cleared here as they were at 70%. And the on
+arm goes on losing ground, from 30 s at three hours to 8 s at six, with the cart at its limit on 0.20 to 0.46 of
+ticks (0.06 to 0.31 two hours earlier). Practice past the third hour makes these brains worse.
+
+*Read from what the runs already print: the size of command the rules ask for.* The bench reports the rules' own
+command as a share of what the cart can deliver. Brain by brain, with the last-third typical stretch:
+
+| run | rules' ask, share of the cart's range | typical stretch |
+|---|---|---|
+| `tz1`, two hours | 1.0 to 2.1 | 6 to 14 s |
+| `rf3`, two hours | 1.1 to 2.2 (one at 3.8) | 7 to 60 s (that one 13.7 s) |
+| `life_i2w`, four hours, no estimate | 1.9 to 2.1 | 13 to 37 s |
+| `rf3w`, four hours: the four brains at 60 s | 2.0 to 2.7 | 60 s |
+| `rf3w`, four hours: the three brains under 19 s | 2.9 to 3.5 | 10 to 18 s |
+| `rf3w_on`, six hours | 2.4 to 3.5 | 4 to 60 s; every brain above 3.0 is under 9 s |
+
+The ask grows with practice in every brain, the brains that hold longest sit near twice the cart's range, and
+past about 2.7 the stretch shortens. The rules are being moved toward ever harder pushes, and beyond the cart's
+limit a harder ask changes nothing that is sent except how often the cart slams from one limit to the other.
+
+Why practice does this: an imagined attempt is run on readings without noise. Inside an attempt the brain's
+rule predicts each next reading and the memory's rule reads that prediction as if it were the link. On such
+readings a harder push is always at least as good, so the favoured adjustment leans that way and nothing ever
+charges for it. On the rig the same rule reads a stepped, noisy rate, and a hard push on noise throws the cart
+about. The error the brain should be reducing includes its own reading error; the imagined attempt leaves it
+out. (The estimate made this show sooner by getting the brains to the plateau sooner.)
+
+**Lever: imagined attempts read what the rig would give** (`--imagine_noise 1`, off by default; identity hash
+`7d9df9af2d32113a` with it off). Inside an imagined attempt each reading of a link's change handed to the
+memory's rule carries a draw of the brain's own prediction miss (the running mean square of the rule's
+residuals, the brain's figure and not a constant); the imagined links themselves move as before. Every attempt
+imagined on one tick gets the same draws, so two attempts still differ only by their adjustment.
+
+*In flight, predicted before they ran* (ten brains each, two hours, on the second machine). `rf3w_in`: the
+first ten `rf3w` brains continued as `rf3w_on` with the lever. Prediction: the ask stops growing and comes
+back under 2.7 in most brains, the share at the limit falls, and the typical stretch in the fourth half hour is
+above 20 s where `rf3w_on` has 8.2 s. `rf3n`: ten newborns with the estimate and the lever, against `rf3`
+(2.06, 4.78, 10.05, 16.29 s by half hour). Prediction: the early climb is not slower by more than a fifth,
+and the ask at two hours is under 2. If the continuation keeps declining, the growth is not the missing noise,
+and the next reading is which adjustments are favoured in a brain at 3 times the range.
+
+Result (2026-12-28; `rf3b`, the 14 `rf3` brains through hours three and four, first world set): level. Typical
+stretch by half hour 16.9, 18.0, 15.4, 16.9 s (means 25 to 26 s); no climb after the second hour. Brain by
+brain the picture is `rf3w`'s: four at 60 s with the ask at 1.9 to 2.8, the three weakest (3.9, 17.6, 18.5 s)
+at 2.8 to 3.8 with the cart at its limit on 0.32 to 0.53 of ticks. Every brain's ask is above what it was at
+two hours (then 1.1 to 2.2). The first world set stalls an hour sooner than the second did, and at a lower
+level; part of that may be the continuation itself (the estimate's two variances start again), which the
+second set's unbroken four hours did not have.
+
+Result (2026-12-28; `rf3w_in` and `rf3n`, ten brains each, two hours).
+
+| half hour | four-hour brains continued, control (`rf3w_on`) | with the lever (`rf3w_in`) | newborns, control (`rf3`, 14) | with the lever (`rf3n`) |
+|---|---|---|---|---|
+| first | 15.87 s | 5.78 s | 2.06 s | 1.92 s |
+| second | 10.02 s | 5.40 s | 4.78 s | 3.94 s |
+| third | 9.50 s | 5.62 s | 10.05 s | 9.36 s |
+| fourth | 8.15 s | 7.52 s | 16.29 s | 16.90 s |
+
+- *The four-hour brains.* The ask came back as predicted: 1.9 to 2.8 at the end against the control's 2.4 to
+  3.5, and the cart at its limit on 0.13 to 0.32 of ticks against 0.20 to 0.46. The stretch did not follow in two
+  hours: the mark of 20 s was missed (7.5 s). The lever costs a third of the level at once (5.8 s in the first
+  half hour where the control has 15.9 s), then holds and rises a little while the control falls to meet it.
+  Brain by brain the two arms end alike (three or four above 40 s, four under 10 s in each). `PARTIAL`: the
+  lever stops and reverses the growth of the ask; it has not, in two hours, restored a brain that grew past it.
+- *Newborns.* The early climb is unharmed (16.9 s at two hours against 16.3 s) and the ask at two hours is 1.1 to
+  2.3 with the cart at its limit on 0.02 to 0.14 of ticks, as predicted but no different from the control at
+  that age (1.1 to 2.2). Two hours is before the growth bites, so this arm has not yet tested the lever. Its
+  test is the next two hours, where the control (`rf3b`) is level at 17 s.
+
+*In flight, predicted before they ran* (second machine, two hours each). `rf3n_b`: the ten `rf3n` newborns
+continued through hours three and four with the lever. Prediction: they climb where `rf3b` is level, typical
+stretch above 25 s in the fourth half hour, ask under 2.7 in every brain. `rf3w_in2`: the ten `rf3w_in` brains
+for two hours more. Prediction: the slow rise continues past the control's level, above 12 s in the last half
+hour; level at 6 to 8 s would say a brain that grew past its best does not come back by this lever alone.
+
+*In flight, predicted before it ran* (`rf3b_in`: the same 14 two-hour brains continued for two hours with
+`--imagine_noise 1`; the control is `rf3b`). Prediction: a climb through the two hours where the control is
+level, a typical stretch above 25 s in the fourth half hour, and no brain's ask above 2.7 at the end.
+
+Result (2026-12-28; `rf3b_in`, the 14 two-hour brains, hours three and four with the lever).
+
+| half hour | control (`rf3b`) | with the lever (`rf3b_in`) |
+|---|---|---|
+| first | 16.9 s | 17.2 s |
+| second | 18.0 s | 14.8 s |
+| third | 15.4 s | 24.9 s |
+| fourth | 16.9 s | 30.1 s |
+
+The prediction held on the stretch (30.1 s against the mark of 25 s) and on the ask in 13 of 14 brains (1.6 to
+2.4; one at 2.9, the brain that came in at 3.8 and holds 5.4 s). Last-third typical values: six brains at the
+60 s cap and thirteen above 32 s, where the control has four at the cap and seven under 30 s. The cart is at
+its limit on 0.06 to 0.27 of ticks in those thirteen (control 0.10 to 0.53). No cost at the start: the first
+half hour is level with the control, where the brains that had already grown past their best (`rf3w_in`) paid
+a third at once. Verdict: `WORKING` as a signal (14 brains, one world set, one continuation): where the
+control is level, the same brains with imagined readings as noisy as real ones climb, and the rules' ask stays
+near twice the cart's range, the place the best brains were found. It is the first lever in this section that
+changes where practice stops and not only how fast it gets there. Two things are not shown yet: that it holds
+from birth (`rf3n_b`), and that the climb continues (`rf3b_in2`: these 14 for hours five and six; prediction,
+typical stretch above 40 s in the last half hour and at least eight brains at the cap).
+
+Result (2026-12-28; `rf3n_b` and `rf3w_in2`, ten brains each, two hours on the second machine).
+
+| half hour | newborns with the lever, hours three and four (`rf3n_b`) | their control (`rf3b`, 14) | four-hour brains, lever hours three and four (`rf3w_in2`) |
+|---|---|---|---|
+| first | 26.4 s | 16.9 s | 11.2 s |
+| second | 35.0 s | 18.0 s | 12.8 s |
+| third | 47.4 s | 15.4 s | 13.6 s |
+| fourth | 45.5 s | 16.9 s | 15.7 s |
+
+- *From birth.* Both marks held with room: 45 s in the fourth hour against the mark of 25 s and the control's
+  17 s, every brain's ask at 1.5 to 2.5. Every one of the ten brains ends with a last-third typical value of
+  29 s or more (29, 34, 38, 39, 40, 47, 55 and three at the 60 s cap); the weakest brain's mean stretch is
+  29.6 s, the strongest's 49.8 s. The cart is at its limit on 0.06 to 0.27 of ticks. This is the result the
+  section was after: a brain with both levers from birth climbs through four hours with no stall, and the
+  spread between brains has closed.
+- *Brains that had grown past their best.* The mark held (15.7 s against 12 s): a steady rise through all four
+  half hours, from 5.8 s when the lever came on to 15.7 s four hours later, asks 1.9 to 2.5. They do come back
+  by this lever alone, slowly.
+
+Verdict for `--imagine_noise 1` on top of `--rate_filter 3`: `WORKING`, three arms agreeing (24 brains
+switched at two hours or raised with it, two machines, one world set each). Not yet a finding: the unbroken
+life from birth in fresh worlds, at 20 brains, is the powered run.
+
+*In flight, predicted before it ran: the powered life* (`best20`: 20 newborns, six hours unbroken, both levers
+with both corrections, `--world_seed 2000`, worlds no earlier brain met; second machine). Predictions: typical
+stretch above 30 s by three hours and above 40 s in the fourth hour; no half hour after the fourth more than a
+fifth under the one before it; at six hours every brain's last-third typical value above 20 s and at least
+half the brains at the cap. A decline after hour four in most brains would say the growth of the ask is slowed
+by the lever and not stopped.
+
 *In flight, predicted before it ran: a second world seed* (`life_i2w`: six newborns, four hours, the same flags,
 `--world_seed 1000`, so each brain meets a world no first-seed brain met). Prediction: the same shape, every
 brain improving through the life and the typical stretch above 15 s at four hours. A brain that stalls below 5 s
@@ -3830,6 +4120,100 @@ typical stretch above 2 s at two hours and above 5 s at four, where the four-hou
 0.54 s. If so, what holds a moved brain down is what it carries (its memory's rules and their situations), and
 the lever is how much of the memory to keep after a change. If newborns also stay under 1 s, this weight is
 beyond what this brain learns at all and the changed-rig tests need a milder change.
+
+Result (2026-12-27; `nb_m85`, 14 newborns, four hours): the prediction failed, in a way neither branch wrote
+down. Typical stretch by half hour: 1.06, 1.72, 2.08, 1.80, 1.66, 1.60, 1.56, 1.52 s. The brains climb for an
+hour and a half and then lose ground through every later half hour, in all 14 (last-half-hour typical values
+1.38 to 1.80 s; the best brain's mean falls from 4.18 s to 2.12 s). The cart is at its limit on 0.16 to 0.29 of
+ticks and effort is 88 to 115, the highest of any run in this section (the regulator holds this rig at 62 on
+the same encoders). Two things follow.
+
+- A newborn here holds three times as long as a four-hour brain moved here (1.5 s against 0.54 s), so part of
+  what holds a moved brain down is what it carries. That half of the prediction stands as a signal.
+- On this rig practice does not give steady improvement: it gives a peak and a slow decline with the cart
+  driven harder. This is the first rig on which today's stage gets worse with experience, which makes it the
+  bench for whatever winds up. Candidates, none yet tested: the two corrections (both raise how hard the rules
+  are pushed after a miss), the spreads the attempts are drawn with, the memory's growth past what the rules
+  can follow. `NULL` is not the word; verdict `REGRESSION` over time, on this rig, cause open.
+
+*In flight, predicted before they ran: two one-factor arms from `nb_m85`* (ten newborns each, three hours).
+`nb_m85p`: the same weight with both corrections off (plain stage D7). If the corrections are what winds, this
+arm is lower early but does not decline after its peak. If it declines the same way, the cause is in the stage
+itself and the corrections are cleared. `nb_m70`: both corrections on, upper weight 70%. Prediction: the climb
+continues past two hours, typical stretch above 4 s at three hours; a peak and decline here too would say the
+decline is general to any rig harder than the standard one and only slower to show there (the standard rig's
+plateau at hours 5 to 8 would then be the same thing).
+
+Result (2026-12-27; ten newborns each, three hours).
+
+| half hour ending at | 85%, both corrections (`nb_m85`, 14) | 85%, corrections off (`nb_m85p`) | 70%, both corrections (`nb_m70`) |
+|---|---|---|---|
+| 0.5 h | 1.06 s | 1.12 s | 1.44 s |
+| 1 h | 1.72 s | 1.70 s | 2.44 s |
+| 1.5 h | 2.08 s | 1.96 s | 4.94 s |
+| 2 h | 1.80 s | 2.04 s | 9.27 s |
+| 2.5 h | 1.66 s | 2.00 s | 13.07 s |
+| 3 h | 1.60 s | 1.96 s | 13.36 s |
+
+- *Corrections off at 85%.* The arm rises to 2.0 s and stays there: no decline (ten brains' last-third typical
+  values 1.74 to 2.30 s; at the limit on 0.18 to 0.20 of ticks against 0.23 to 0.29 with the corrections). The
+  first branch held: on this rig the corrections are what winds. They push the rules harder after a miss, and on
+  a rig where the cart is already at its limit on a fifth of ticks, harder is worse. Signal (10 against 14
+  brains, one world set). Either way this weight has a ceiling near 2 s for today's stage; the regulator holds it
+  at effort 62, so the ceiling is the brain's.
+- *Weight 70%.* The prediction held: the climb continues, 9.3 s at two hours (the standard rig: 9.6 s) and 13.1 s
+  at two and a half, with every brain's last-third typical value between 9.0 and 22.7 s. The last half hour is
+  level with the one before it, earlier than on the standard rig (20.5 s at three hours), and effort is 53 to
+  109. So 70% is a changed body this brain learns, and is the weight for the changed-rig test.
+- Re-use context for the corrections at 85%: a form whose push is scaled by how much room the cart has left (the
+  share of ticks at the limit is the brain's own reading) would be the gated version, per the rule that the gate
+  is the design.
+
+*In flight, predicted before it ran: the 14 four-hour brains moved to 70%* (`i2_m70`: `life_i2` resumed for two
+hours, the same flags, `--mass_share 0.70`). Newborns on this weight reach 9.3 s in the same two hours.
+Prediction: the moved brains drop at first (typical stretch below 5 s in the first quarter hour, from 26 s),
+climb through the two hours, and end between 3 and 9 s, under the newborns, because at 85% what a moved brain
+carried held it to a third of a newborn's level. If they end above the newborns' 9.3 s, four hours on one body
+are worth something on a mildly different one, which is the continual-learning case this bench is for.
+
+Result (2026-12-27; `i2_m70`, the 14 four-hour brains, two hours on 70%): the prediction held in each part.
+Typical stretch by quarter hour: 3.96, 4.68, 5.24, 5.92, 5.68, 5.77, 5.86, 6.18 s (means 6.1 to 9.2 s).
+
+| time on the 70% weight | moved four-hour brains | newborns (`nb_m70`) |
+|---|---|---|
+| first half hour | 4.3 s | 1.44 s |
+| 1 h | 5.6 s | 2.44 s |
+| 1.5 h | 5.7 s | 4.94 s |
+| 2 h | 6.0 s | 9.27 s |
+
+- A moved brain is worth something at once: 4 s in its first quarter hour, where a newborn needs an hour and a
+  quarter to get there. That is the first changed-body result on this bench where experience carries.
+- It then stops. The moved brains climb for an hour and hold near 6 s for the second; the newborns pass them at
+  about an hour and a half and are at 13 s by three hours. Twelve of the 14 moved brains end under the
+  newborns' two-hour level (last-third typical values 3.4 to 9.7 s; two at 17 s).
+- The moved brains drive the cart harder than any newborn: effort 95 to 128, at the limit on 0.19 to 0.37 of
+  ticks (newborns on the same weight 53 to 109 and 0.07 to 0.28).
+
+Verdict: `PARTIAL` for carried experience on a mildly changed body: an immediate head start, then a stall under
+what a fresh brain reaches. The stall is the thing to remove. The 85% arms above point at one candidate: with
+the cart at its limit on a quarter of ticks, the two corrections wound newborns down, and these brains sit at
+the same share.
+
+*In flight, predicted before it ran: the same move with the corrections off* (`i2_m70p`: `life_i2` resumed for
+two hours on 70%, plain stage D7). If the corrections are what stalls a moved brain, this arm keeps climbing
+through the second hour and ends above 9 s with the cart at its limit less often. If it also holds near 6 s,
+the stall is in what the brain carries (the prediction rule that no longer forgets and the memory's old rules),
+and the lever is the model set or how much of the memory to keep.
+
+Result (2026-12-27; `i2_m70p`, the 14 four-hour brains, two hours on 70%, corrections off): the second branch,
+and more. Typical stretch by quarter hour 1.92, 1.88, 2.18, 2.70, 2.98, 3.46, 3.06, 3.24 s, against 3.96 to
+6.18 s with the corrections on; at the limit on 0.16 to 0.24 of ticks. The corrections are not what stalls a
+moved brain: without them it starts at half the level and ends at half the level. They are cleared here and
+remain suspect only at 85%, where the cart has no room. The stall is in what the brain carries. By the
+operator's call of 2026-12-27 this line (plasticity after a body change: node decay and baking after a plateau,
+the prediction rule's forgetting, how much memory to keep) is parked behind the main endpoint, a new brain
+learning the two-link rig from scratch. Bench for when it is taken up: `life_i2` moved to 70%, newborn curve
+`nb_m70`, the mark to beat 9.3 s at two hours.
 
 **Instrument: how the imagined grade ranks the regulator's rule** (part of `--yard 1`). On each tick of practice
 the present situation's rule is also imagined a tenth of the way to the regulator's and all the way, and both are
@@ -4641,3 +5025,92 @@ Re-use context:
   from how well a plan's grade a few ticks ago predicted its grade now.
 - Controls: K = 1 with no carrying (the present brain); carrying with Lever A off.
 - Gate: as Lever A, then the late hand's returns (§13.9), which is the read-out this lever exists for.
+
+## 14. Phase 3: a plan longer than the look-ahead, as a second loop (operator's direction, 2026-12-28; design, nothing built)
+
+**The three phases.** Phase 1 is the single pole (§1 to §11): a brain told nothing learns the rig and swings the pole
+up and holds it. Phase 2 is the two-link rig (§12, §13): the same brain placed upright learns to hold both links,
+ending with the two levers of §13.2 (`--rate_filter 3`, `--imagine_noise 1`) and the powered life `best20`. Phase 3
+starts here: the brain gets a plan longer than its look-ahead, built as a second, slower loop above the holder, so
+that it can raise the links from hanging, hand them to the holder, and do so again after anything drops them. The
+operator's bar for phase 2, set 2026-12-28: a steady climb to a typical stretch above 40 s; reaching the 60 s cap is
+a bonus, to be stated as achievable.
+
+### 14.1 What phases 1 and 2 fix about the design
+
+| Measured | Where | What it fixes |
+|---|---|---|
+| The learned rule can be rolled about 0.3 s and no further; a swing-up takes about 3 s | §13.7 | a plan is a route through situations, each with its own local rule, and never a command sequence |
+| From hanging, every brain throws the links over the top and catches nothing; the links arrive too fast for the cart's travel | §13.9 | the error has no slope at the catch; the arrival is decided seconds earlier |
+| A mature brain that had only ever been placed caught a swing and held 21.8 s | §13.9, late hand | the holder can take a hand-over when the arrival is inside what it knows |
+| One prediction rule fitted to swing and hold loses the hold (6 s to 1.6 s in twenty minutes); kept from the swing it keeps 6 to 7 s | §13.9, `late_learn` | the two regimes need separate models; the idle one must not learn from the other's motion |
+| The map's record forecasts a fall one second out (a third of the base rate's error removed); the same record added to the grade of an imagined attempt lowers the brain, with a random neighbour doing the same | §13.7, §13.10 | the outlook is real; it failed as a term in the holder's grade, in brains that send one command per situation. It has not been tried as the goal of a separate loop in a life with varied commands |
+| Imagined attempts on noise-free readings favour ever harder pushes | §13.2 | any plan is graded on readings as noisy as the brain's own prediction miss |
+| Single pole: a 16-tick look-ahead holds and leaves 3 of 20 brains at hanging; 32 ticks with stillness gated swings up in 2.3 s (median) | §11.10 | the single pole has a holder that cannot swing up and a known answer for what a planner should recover |
+
+### 14.2 The structure: two loops and an arbiter
+
+Built to the loop recipe (`loop_and_arbitration_recipe.md`): each loop owns its model, its memory and its command;
+the arbiter sets who has the cart and never touches a loop's inside; a loop's learning follows its share of the
+command, so a muted loop does not learn from the other's motion.
+
+| | the holder (exists) | the planner (new) |
+|---|---|---|
+| infers | how to keep upright, still links, a third of a second ahead | a route, over seconds, to a situation the holder knows and rates well |
+| sensors | the encoders and the step count, through the estimate of §13.2 | the same readings; its own vocabulary over the whole swing |
+| predicts | the next reading (its own rule); the error of an imagined attempt | the next situation on its route; the holder's outlook where the route ends |
+| honest signal | its memory's quantisation error and what followed a situation (its outlook) | the miss between the situation it expected next and the one that came |
+| hands the arbiter | its outlook for the present state, low where it does not recognise the state | its expected outlook at the end of its route |
+
+- **The planner's error is the holder's own outlook.** The planner is not told to raise the links. Its prior is the
+  holder's competence: reach a state the holder's memory recognises and after which little error has followed. A
+  fast arrival is a state the holder rates badly or has never met, so a slow arrival is what descent of that error
+  produces. No arrival speed is written anywhere.
+- **The planner's vocabulary is an EPM** over the same readings on a slower clock, covering hanging, the pumps and
+  the approach. Its rules are local to the situation (the per-situation rule of §13.7 is the one that suits the
+  swing, §13.9). A plan is a path through this map: the next situation is the look-ahead's target for its third of
+  a second, which is the operator's neighbour-node proposal of 2026-12-24 used as a target and not as a grade.
+- **A few routes are carried and reweighted each tick** (§13.10's Lever B, not yet built): each is graded again from
+  the present readings, the leader is also graded on whether the readings follow its track, the worst is replaced.
+- **The arbiter is earned.** Each loop bids its own predicted outlook for the present state; the winner keeps the
+  cart until the other leads by a margin taken from the running spread of the difference (the recipe's hysteresis,
+  no dwell constant, no angle written). The holder wins when its memory recognises where it is.
+- **The hand-over widens by itself.** Each catch at the edge of what the holder knows adds situations to its
+  memory, so the set of states the planner may deliver into grows over a life.
+
+Lessons carried from the picrawler's two walkers, each of which cost a run there: the idle loop's learning is scaled
+by its share of the command; a hand-over starts from the body's present state and not from the outgoing loop's last
+command; an arbiter that is right in shadow can trap itself on one loop once it has the cart, so the first reading
+of any run is each loop's share of the time, brain by brain.
+
+Scaffolds, named: the expectation of upright, still links is given (as in phases 1 and 2). In stages that use it,
+the late hand of §13.9. Nothing else: no swing-up rule, no energy formula, no arrival speed, no angle at which the
+cart changes hands. The true-model swing-up and the regulators are instruments.
+
+### 14.3 Stages and gates
+
+Each stage is one lever, off by default, with the identity hashes unchanged when off; predictions are written here
+before each run.
+
+| Stage | What | Gate |
+|---|---|---|
+| F0 | **Single pole, the bench.** The 16-tick brain as holder; the 32-tick gated brain as the known answer; the three stuck seeds and the rail-end hand-overs of §11.10 as the cases | reproduce §11.10's table from today's source |
+| F1 | **The holder's outlook as an instrument** (single pole). From the holder's memory: does the outlook of the state at an arrival forecast whether that arrival is held? | forecast skill against the base rate, as in §13.7, before anything acts on it |
+| F2 | **The planner alone, in shadow** (single pole). Its vocabulary over the swing, its routes, its expected outlook; the holder (16 ticks) keeps the cart | its expected outlook rises along pumps the long-look-ahead brain makes; its next-situation miss falls with practice |
+| F3 | **The arbiter** (single pole). The planner gets the cart when it outbids the holder | 20 of 20 brains hold from hanging, first hold within twice the known answer's 2.3 s; no brain with either loop above 0.95 of the time while the pole is down |
+| F4 | **Perturbation** (single pole). The taps and knock-downs of stage P6 | recovery after every knock-down, as the 32-tick brain does |
+| F5 | **Two links, protected hold.** The phase 2 brain as holder, untouched and not learning while muted; late hand; planner in shadow | six-hour brains keep their level under the late hand (the damage of §13.9 does not return); returns counted by how long they last |
+| F6 | **Two links, the arbiter with the late hand** | returns of a second or more grow over the life; the stretch curve is not lowered |
+| F7 | **Two links, no hand.** From hanging, and after a kick that drops the links | time to first hold; catches per fall; the share of an hour spent held. The true-model swing-up (16 of 20 within five attempts) is the reference |
+
+Metrics and their blind spots: a count of returns is blind to fast passes (read their length); the share of time
+upright is blind to a brain that tumbles through upright (read time within 10° and still); time to first hold is
+blind to a brain that holds once and never again (read catches per fall and the hour's share); either loop's share
+of the time near 0 or 1 is the absorbing state.
+
+### 14.4 Order, and what waits
+
+F0 to F4 on the single pole first, where a run is seconds and the answer is known. Then F5 to F7. Parked behind
+this, by the operator's call of 2026-12-27: plasticity after a body change (§13.2, the 70% weight bench). The
+perturbation half of phase 2's finding is expected to follow from F7 for anything that drops the links; the margin
+of the hold itself against smaller pushes is measured separately on `best20`'s brains.

@@ -89,6 +89,9 @@ struct PendulumCart2BrainOptions {
     //   around the reading, where the true angle is known to lie.  The prediction rule goes on learning from the
     //   readings themselves.
     int    rate_filter = 0;
+    // imagine_noise (§13.2; off by default): an imagined attempt hands the rules readings as noisy as the brain's own
+    //   prediction has found them, so a rule that pushes hard on every reading pays in imagination what it pays on the rig.
+    int    imagine_noise = 0;
     int    recall_inherit = 0;     // 1: a new situation starts with its nearest neighbour's rule; 2: and a rule's constant follows its place (§13.2)  // §13.2: what a situation's rule leaves is measured against the command it would send (clamped)
     int    recall_use = 0;
     // Credit by the stretch (§12.6, PendulumCart2Recall.hpp).  0 = credit by the tick, as above.  1 = a situation's
@@ -179,8 +182,33 @@ public:
 
     // A new reading.  `sent` is the command sent for the tick that just ended.
     void observe(int64_t steps, int64_t enc1, int64_t enc2, double sent, bool learn) {
-        const double q1 = M_PI + enc1 * per_, q2 = q1 + enc2 * per_, x = steps * step_;
-        const double f_acc_prev = acc_; const int f_have = have_;
+        double q1 = M_PI + enc1 * per_, q2 = q1 + enc2 * per_; const double x = steps * step_;
+        const double f_acc_prev = acc_; const int f_have = have_; ++im_seed_;
+        if (o_.rate_filter == 3) {
+            // Level 3: the estimate stands where the encoder stands.  The angle the rest of this function takes as the
+            // reading is the rule's own prediction of it, corrected by the reading with a gain from two variances and
+            // held inside the encoder's step; the change, the rule's lesson, its residuals, the look-ahead, the imagined
+            // attempts and the memory all follow from that angle, as they would from a finer encoder.
+            const double z[2] = {q1, q2};
+            if (have_ >= 1) { raw_[2] = z[0] - rz_[0]; raw_[3] = z[1] - rz_[1]; }
+            rz_[0] = z[0]; rz_[1] = z[1];
+            const double R[2] = {per_ * per_ / 12.0, 2.0 * per_ * per_ / 12.0}, half[2] = {0.5 * per_, per_};
+            if (have_ >= 3 && n_ >= 50) {
+                const double dxn = x - x_, accn = o_.sent_accel ? sent : (dxn - dx_) / (dt_ * dt_);
+                double n1, n2; rule_out(q1_, q2_, c1_, c2_, accn, acc_, e1_, e2_, n1, n2);
+                const double cm[2] = {std::max(-1.0, std::min(1.0, n1)), std::max(-1.0, std::min(1.0, n2))}, qp[2] = {q1_, q2_};
+                double out[2];
+                for (int j = 0; j < 2; ++j) {
+                    const double pa = f3P_[j] + fqv_[j], S = pa + R[j], ka = pa / S, qm = qp[j] + cm[j], nu = z[j] - qm;
+                    out[j] = std::max(z[j] - half[j], std::min(z[j] + half[j], qm + ka * nu));
+                    f3P_[j] = (1.0 - ka) * pa;
+                    fqv_[j] *= std::exp(0.01 * std::max(-1.0, std::min(4.0, nu * nu / S - 1.0)));
+                    fqv_[j] = std::max(1e-4 * R[j], std::min(1e4 * R[j], fqv_[j]));
+                    fnu_ += (nu * nu / S - fnu_) * 0.001; fgain_ += (ka - fgain_) * 0.001;
+                }
+                q1 = out[0]; q2 = out[1];
+            } else { f3P_[0] = R[0]; f3P_[1] = R[1]; }
+        }
         if (o_.rate_filter == 1 && f_have >= 1) { q1_ = raw_[0]; q2_ = raw_[1]; c1_ = raw_[2]; c2_ = raw_[3]; e1_ = raw_[4]; e2_ = raw_[5]; }
         if (have_ >= 1) {
             const double c1 = q1 - q1_, c2 = q2 - q2_, dx = x - x_;
@@ -212,7 +240,7 @@ public:
             c1_ = c1; c2_ = c2; dx_ = dx;
         }
         q1_ = q1; q2_ = q2; x_ = x; if (have_ < 3) ++have_;
-        if (o_.rate_filter) filter_step(f_have, f_acc_prev);
+        if (o_.rate_filter == 1 || o_.rate_filter == 2) filter_step(f_have, f_acc_prev);
         edge1_ = std::max(edge1_, std::abs(std::remainder(q1, 2.0 * M_PI))); edge2_ = std::max(edge2_, std::abs(std::remainder(q2, 2.0 * M_PI)));
         if (recall_ && !recall_->frozen() && have_ >= 2) { double z[6]; state_now(z); recall_->spread_sample(z); }
         if (o_.value && o_.value_from == 0 && learn && have_ >= 2) {
@@ -233,6 +261,7 @@ public:
     void set_recall_pause(bool on) { recall_pause_ = on; }
     // An instrument (§12.5): what the memory records as done on this tick is a command HANDED OVER (the true model's
     // regulator), not the one sent.  It tests whether the memory's form can hold the links; no brain has it.
+    void set_truth_z(double q1, double q2, double c1, double c2) { tz_on_ = true; tz_[0] = q1; tz_[1] = q2; tz_[2] = c1; tz_[3] = c2; }   // instrument: the memory's present situation from the rig's true state
     void set_teacher(double u) { teacher_on_ = true; teacher_u_ = u; if (recall_) recall_->set_plain(true); }
     double value_now() const { double f[VD]; value_features(f, q1_, q2_, c1_, c2_, x_, dx_); return value_of(f); }
     double value_error_rms() const { return std::sqrt(std::max(0.0, verr_ms_)); }   // recent, in units of summed error
@@ -434,7 +463,7 @@ public:
     double imagined_real_mean() const { return im_real_; }
     double imagined_miss_mean() const { return im_miss_; }
     double act_c(int j) const { return o_.rate_filter == 2 ? fc_[j] : (j ? c2_ : c1_); }      // the change per tick the acting side reads
-    double raw_c(int j) const { return o_.rate_filter == 1 ? raw_[2 + j] : (j ? c2_ : c1_); }   // the encoder's own one-tick change
+    double raw_c(int j) const { return (o_.rate_filter == 1 || o_.rate_filter == 3) ? raw_[2 + j] : (j ? c2_ : c1_); }   // the encoder's own one-tick change
     double filter_gain() const { return fgain_; }          // recent gain on the change, per unit of angle correction
     double filter_consistency() const { return fnu_; }     // recent mean of correction squared over its expected value (1 when the variances are right)
     double edge1() const { return edge1_; }
@@ -447,7 +476,8 @@ private:
     // The present situation.  rate_filter 2: the memory reads the estimate of the links' angles and changes while the
     // prediction rule and everything it feeds keep the readings they were fitted to.
     void state_now(double* z) const {
-        if (o_.rate_filter == 2 && fok_) state(z, fq_[0], fq_[1], fc_[0], fc_[1], x_, dx_);
+        if (tz_on_) state(z, tz_[0], tz_[1], tz_[2], tz_[3], x_, dx_);
+        else if (o_.rate_filter == 2 && fok_) state(z, fq_[0], fq_[1], fc_[0], fc_[1], x_, dx_);
         else state(z, q1_, q2_, c1_, c2_, x_, dx_);
     }
     void state(double* z, double q1, double q2, double c1, double c2, double x, double dx) const {
@@ -479,10 +509,20 @@ private:
         const int warn_at = o_.recall_warn_tick > 0 ? std::min(o_.recall_warn_tick, o_.recall_imagine_ticks) : o_.recall_imagine_ticks;
         if (block <= 0) block = o_.recall_imagine_block > 0 ? o_.recall_imagine_block : o_.block;
         double q1 = q1_, q2 = q2_, c1 = c1_, c2 = c2_, x = x_, dx = dx_, up = acc_, e1 = e1_, e2 = e2_, u = 0.0, cost = 0.0; int hint = -1;
+        uint64_t ns = im_seed_;
         const double sr = scale_rate() * dt_ * dt_;
         for (int k = 0; k < o_.recall_imagine_ticks; ++k) {
             if (k % block == 0) {
-                double z[6]; if (k == 0) state_now(z); else state(z, q1, q2, c1, c2, x, dx);
+                double z[6];
+                if (k == 0) state_now(z);
+                else if (o_.imagine_noise) {
+                    // what the rules will read is not what the links do: each imagined reading of a change carries a
+                    // draw of the brain's own prediction miss (the same draws for every attempt imagined on this tick)
+                    auto nx = [&ns]() { ns += 0x9E3779B97F4A7C15ull; uint64_t y = ns; y = (y ^ (y >> 30)) * 0xBF58476D1CE4E5B9ull; y = (y ^ (y >> 27)) * 0x94D049BB133111EBull; y ^= y >> 31; return (y >> 11) * (1.0 / 9007199254740992.0); };
+                    const double r = std::sqrt(-2.0 * std::log(std::max(1e-300, nx()))), th = 2.0 * M_PI * nx(), sd = std::sqrt(std::max(0.0, err_ms_));
+                    state(z, q1, q2, c1 + sd * r * std::cos(th), c2 + sd * r * std::sin(th), x, dx);
+                }
+                else state(z, q1, q2, c1, c2, x, dx);
                 u = recall_->imagine_propose(z, d, u, &hint);
                 if (seq && k % o_.block == 0 && k / o_.block < nb_) (*seq)[k / o_.block] = u;
             }
@@ -791,7 +831,7 @@ private:
     PendulumCartRls cart_; PendulumCartRng rng_;
     int have_ = 0, nb_ = 1, own_wait_ = 0;
     double q1_ = M_PI, q2_ = M_PI, x_ = 0, c1_ = 0, c2_ = 0, dx_ = 0, acc_ = 0, e1_ = 0, e2_ = 0;
-    double raw_[6] = {M_PI, M_PI, 0, 0, 0, 0}, fq_[2] = {M_PI, M_PI}, fc_[2] = {0, 0}, fP_[2][3] = {{0, 0, 0}, {0, 0, 0}}, fqv_[2] = {1e-8, 1e-8}, fnu_ = 1.0, fgain_ = 0.0; bool fok_ = false;   // rate_filter
+    double raw_[6] = {M_PI, M_PI, 0, 0, 0, 0}, fq_[2] = {M_PI, M_PI}, fc_[2] = {0, 0}, fP_[2][3] = {{0, 0, 0}, {0, 0, 0}}, fqv_[2] = {1e-8, 1e-8}, fnu_ = 1.0, fgain_ = 0.0, rz_[2] = {M_PI, M_PI}, f3P_[2] = {0, 0}; bool fok_ = false; uint64_t im_seed_ = 0;   // rate_filter
     double err_ms_ = 0, own_w2_ = 0, last_cost_ = 0, cand_mean_ = 0;
     std::vector<double> best_, plan1_, plan2_;
     double vw_[VD] = {}, vP_[VD][VD], vn_ = 0, verr_ms_ = 0, vmean_ = 0, plan_tail_ = 0;
@@ -836,7 +876,7 @@ private:
     std::shared_ptr<Pool> pool_;
     double edge1_ = 0, edge2_ = 0;                  // the furthest lean of each link the brain has read
     std::vector<Probe> probes_; std::vector<ProbeRow> rows_; Trace probe_im_, probe_im1_; bool probe_due_ = false, probe_ok_ = false; int64_t probe_tick_ = 0;
-    std::shared_ptr<PendulumCart2Recall> recall_; bool teacher_on_ = false, recall_pause_ = false; double teacher_u_ = 0;
+    std::shared_ptr<PendulumCart2Recall> recall_; bool teacher_on_ = false, recall_pause_ = false, tz_on_ = false; double teacher_u_ = 0, tz_[4] = {0, 0, 0, 0};
 };
 
 // ----------------------------------------------------------------------------------------------------------------------
@@ -893,6 +933,8 @@ public:
         rig_.reset((2.0 * hand_.uniform() - 1.0) * start_, (2.0 * hand_.uniform() - 1.0) * start_);
         one_.reset(); age_ = 0; prev_ = rig_.observe(); std::fill(ms_best_.begin(), ms_best_.end(), 0.0);
         brain_.handled();
+        if (truth_z_ == 1) { const auto t = rig_.truth(); brain_.set_truth_z(t.theta1, t.theta2, 0.0, 0.0); }
+        else if (truth_z_ > 1) coarse_z(true);
         brain_.observe(prev_.steps, prev_.encoder1, prev_.encoder2, 0.0, false);
     }
     void tap(double d_omega1, double d_omega2) { rig_.disturb(d_omega1, d_omega2); }
@@ -969,6 +1011,8 @@ public:
         rig_.step(u);
         const auto ob = rig_.observe();
         const bool learn = (babbling() || !o_.freeze) && !(swing_ && !(late_learn_ & 1));
+        if (truth_z_ == 1) { const auto t = rig_.truth(); brain_.set_truth_z(t.theta1, t.theta2, std::remainder(t.theta1 - s.theta1, 2.0 * M_PI), std::remainder(t.theta2 - s.theta2, 2.0 * M_PI)); }
+        else if (truth_z_ > 1) coarse_z(false);
         brain_.observe(ob.steps, ob.encoder1, ob.encoder2, u, learn);
         hash_ = fnv(fnv(fnv(hash_, ob.steps), ob.encoder1), ob.encoder2);
         ++ticks_; ++age_; last_u_ = u;
@@ -1029,6 +1073,15 @@ public:
     int64_t babble_left() const { return babble_left_; }
     int64_t falls() const { return falls_; }
     double up_share() const { return act_ticks_ > 0 ? static_cast<double>(up_ticks_) / act_ticks_ : 0.0; }
+    void set_truth_z(int v) { truth_z_ = v; }
+    // truth_z N > 1 (instrument): the memory's present situation is read through encoders of N counts a turn, whatever
+    // the rig's own are.  With finer encoders on the rig this splits their effect: the rule reads fine, the memory coarse.
+    void coarse_z(bool placed) {
+        const auto t = rig_.truth(); const double per = 2.0 * M_PI / truth_z_;
+        const double a1 = M_PI + std::llround((t.theta1 - M_PI) / per) * per, a2 = a1 + std::llround((t.theta2 - t.theta1) / per) * per;
+        brain_.set_truth_z(a1, a2, placed ? 0.0 : a1 - tzp_[0], placed ? 0.0 : a2 - tzp_[1]); tzp_[0] = a1; tzp_[1] = a2;
+    }
+    double tzp_[2] = {M_PI, M_PI};   // instrument (plan 13.2): the memory reads the true angles and changes
     double effort() const { return act_ticks_ > 0 ? su_ / act_ticks_ : 0.0; }
     double rate_err(int k) const { return rerr_n_ > 0 ? std::sqrt(rerr_[k] / rerr_n_) / p_.tick_dt : 0.0; }   // rad/s rms; 0,1 acting side, 2,3 encoder
     double rerr_[8] = {0, 0, 0, 0, 0, 0, 0, 0}, ptru_[2] = {0, 0}; int64_t rerr_n_ = 0;   // 4..7: the same against the true change over the tick
@@ -1140,7 +1193,7 @@ private:
     PendulumCart2 rig_; PendulumCart2Reference ref_; PendulumCartReference one_; PendulumCart2Brain brain_;
     PendulumCartRandom rnd_{0, 15.0}; PendulumCartRng hand_{0};
     PendulumCart2Observation prev_;
-    double start_ = 0, su_ = 0, last_u_ = 0, oracle_scale_ = 0; bool teacher_ = false, still_ = false; int64_t cap_ = 3000, babble_left_ = 0, ticks_ = 0, age_ = 0, up_ticks_ = 0, act_ticks_ = 0, sat_ticks_ = 0, falls_ = 0;
+    double start_ = 0, su_ = 0, last_u_ = 0, oracle_scale_ = 0; bool teacher_ = false, still_ = false; int truth_z_ = 0; int64_t cap_ = 3000, babble_left_ = 0, ticks_ = 0, age_ = 0, up_ticks_ = 0, act_ticks_ = 0, sat_ticks_ = 0, falls_ = 0;
     bool no_hand_ = false; std::vector<HangBin> hang_; int64_t in_ticks_ = 0;
     double late_hand_ = 0, typ_ticks_ = 0; int late_learn_ = 3; int64_t typ_n_ = 0, swing_left_ = 0, ret_ticks_ = 0, swing_ticks_ = 0; bool swing_ = false; std::vector<Hold> returns_;
     uint64_t hash_ = 0; std::vector<Hold> holds_; std::vector<double> ms_best_;

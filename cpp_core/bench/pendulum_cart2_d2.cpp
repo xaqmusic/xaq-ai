@@ -35,7 +35,7 @@ struct Cfg {
     double tap = 0, tap_every = 0, oracle = 0; bool teacher = false, still = false; PendulumCart2BrainOptions o; bool header = false;
     // §12.9: brains to and from files, and a changed rig.
     std::string save_dir, resume_dir; std::vector<int> seed_list; int world_seed = -1; double through_file_at = 0; bool yard = false;
-    double mass_share = -1, length2 = -1, viscous = -1; bool hanging = false; int encoder_counts = 0, rate_err = 0;   // encoder_counts: an instrument (plan 13.2), 0 leaves the rig's
+    double mass_share = -1, length2 = -1, viscous = -1; bool hanging = false; int encoder_counts = 0, rate_err = 0, truth_z = 0;   // encoder_counts: an instrument (plan 13.2), 0 leaves the rig's
     int late_learn = 3;                           // plan 13.9, an instrument: what learns while the hand waits (bit 0 the rule, bit 1 the memory)
     double late_hand = 0;                         // plan 13.9: the hand waits this many of the brain's own stretches after a fall
     std::string trace_dir;                        // an instrument (plan 13.7): one record per acting tick, for the map probe
@@ -53,7 +53,7 @@ Out run(Cfg const& c, int seed) {
     const bool resume = !c.resume_dir.empty();
     // A resumed brain meets a world drawn anew (its disturbance, the hand, the taps): by default 5000 seeds on.
     const int world = seed + (c.world_seed >= 0 ? c.world_seed : resume ? 5000 : 0);
-    PendulumCart2Session s; s.set_value_oracle(c.oracle); s.set_recall_teacher(c.teacher); s.set_still_after_babble(c.still); s.set_no_hand(c.hanging); s.set_late_hand(c.late_hand); s.set_late_learn(c.late_learn);
+    PendulumCart2Session s; s.set_value_oracle(c.oracle); s.set_recall_teacher(c.teacher); s.set_truth_z(c.truth_z); s.set_still_after_babble(c.still); s.set_no_hand(c.hanging); s.set_late_hand(c.late_hand); s.set_late_learn(c.late_learn);
     s.configure(p, driver2_from_name(c.driver), static_cast<uint64_t>(world), c.o, static_cast<int>((resume ? c.resume_babble : c.babble) / p.tick_dt), c.start_deg, c.cap);
     if (resume && !s.load_brain(c.resume_dir + "/brain_" + std::to_string(seed) + ".bin")) { std::fprintf(stderr, "seed %d: no brain file to resume from, or one made with other options\n", seed); std::exit(3); }
     if (resume && c.renew > 0) s.renew_brain(c.renew, static_cast<uint64_t>(seed));
@@ -194,7 +194,9 @@ int main(int argc, char** argv) {
         else if (a == "--viscous") c.viscous = val();
         else if (a == "--encoder_counts") c.encoder_counts = static_cast<int>(val());
         else if (a == "--rate_filter") c.o.rate_filter = static_cast<int>(val());
+        else if (a == "--imagine_noise") c.o.imagine_noise = static_cast<int>(val());
         else if (a == "--rate_err") c.rate_err = static_cast<int>(val());
+        else if (a == "--truth_z") c.truth_z = static_cast<int>(val());
         else if (a == "--seed_list" && i + 1 < argc) { std::string v = argv[++i]; size_t k = 0; while (k < v.size()) { size_t e = v.find(',', k); if (e == std::string::npos) e = v.size(); c.seed_list.push_back(std::atoi(v.substr(k, e - k).c_str())); k = e + 1; } }
         else { std::fprintf(stderr, "unknown argument %s\n", a.c_str()); return 2; }
     }

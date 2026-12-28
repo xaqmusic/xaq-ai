@@ -1,0 +1,284 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>A plan longer than the look-ahead</title>
+<meta name="claude:search" content="A design explainer for the third phase of a simulated test rig: a cart balancing hinged poles, driven by a brain that learns its own model. It describes adding a slower second control loop that plans over seconds, an arbiter between the two loops, and the staged experiments that will test them, with a diagram and tables. An engineering plan for readers outside machine learning; related to swing-up of an inverted pendulum and hierarchical control.">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans+Condensed:wght@500;600&family=IBM+Plex+Sans:ital,wght@0,400;0,500;0,600;1,400&display=swap">
+<style>
+/* Same register and tokens as the two earlier pages: one reading column, wider figures and tables that scroll sideways on phones. */
+:root {
+  --paper: #f4f6f7; --card: #ffffff; --ink: #18212a; --muted: #56626d; --rule: #d3d9de;
+  --accent: #1f5f8b;
+  --ln: #0e7566; --ln-bg: #daf1ec;          /* exists and measured */
+  --pl: #a92f68; --pl-bg: #fbe5ee;          /* planned, not built */
+  --se: #4a5560; --se-bg: #eceff2;          /* senses and body */
+  --in: #565ca6; --in-bg: #e6e7f5;          /* instrument: taken from the true model */
+  --f-head: "IBM Plex Sans Condensed", "Arial Narrow", system-ui, sans-serif;
+  --f-body: "IBM Plex Sans", system-ui, -apple-system, "Segoe UI", sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) {
+  --paper: #10151a; --card: #171e25; --ink: #e2e7eb; --muted: #9aa6b0; --rule: #2b343c; --accent: #79b4dc;
+  --ln: #4fc6b4; --ln-bg: #10302b; --pl: #ee74ab; --pl-bg: #3b1628; --se: #b5bfc8; --se-bg: #1c242c;
+  --in: #a3a8ea; --in-bg: #232548; color-scheme: dark } }
+:root[data-theme="dark"] {
+  --paper: #10151a; --card: #171e25; --ink: #e2e7eb; --muted: #9aa6b0; --rule: #2b343c; --accent: #79b4dc;
+  --ln: #4fc6b4; --ln-bg: #10302b; --pl: #ee74ab; --pl-bg: #3b1628; --se: #b5bfc8; --se-bg: #1c242c;
+  --in: #a3a8ea; --in-bg: #232548; color-scheme: dark }
+
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body { background: var(--paper); color: var(--ink); font-family: var(--f-body); font-size: 16px; line-height: 1.6; }
+.wrap { max-width: 1000px; margin: 0 auto; padding: 40px 16px 72px; }
+.col { max-width: 68ch; }
+header.doc { border-bottom: 1px solid var(--rule); padding-bottom: 20px; margin-bottom: 8px; }
+.eyebrow { font-family: var(--f-mono); font-size: 12px; letter-spacing: .08em; text-transform: uppercase; color: var(--muted); }
+h1 { font-family: var(--f-head); font-weight: 600; font-size: clamp(30px, 5vw, 44px); line-height: 1.1; margin: 6px 0 10px; text-wrap: balance; }
+h2 { font-family: var(--f-head); font-weight: 600; font-size: 26px; line-height: 1.2; margin: 56px 0 10px; text-wrap: balance; }
+h3 { font-family: var(--f-head); font-weight: 600; font-size: 19px; margin: 30px 0 6px; }
+p { margin: 0 0 14px; }
+.lede { font-size: 18px; }
+.meta { font-size: 14px; color: var(--muted); }
+a { color: var(--accent); }
+a:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+code, .mono { font-family: var(--f-mono); font-size: .9em; }
+ul, ol { padding-left: 1.2em; margin: 0 0 14px; }
+li { margin-bottom: 6px; }
+
+.legend { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 10px 0 0; font-size: 14px; color: var(--muted); }
+.legend span { display: inline-flex; align-items: center; gap: 8px; }
+.sw { width: 22px; height: 14px; border-radius: 3px; border: 1.5px solid; display: inline-block; }
+.sw.ln { background: var(--ln-bg); border-color: var(--ln); }
+.sw.pl { background: var(--pl-bg); border-color: var(--pl); border-style: dashed; }
+.sw.se { background: var(--se-bg); border-color: var(--se); }
+
+figure { margin: 22px 0 30px; }
+.fig { overflow-x: auto; background: var(--card); border: 1px solid var(--rule); border-radius: 6px; padding: 14px; }
+.fig svg { display: block; width: 100%; min-width: 760px; height: auto; color: var(--muted); font-family: var(--f-body); }
+figcaption { font-size: 14px; color: var(--muted); margin-top: 8px; max-width: 80ch; }
+svg text { fill: var(--ink); font-size: 13px; }
+svg text.s { fill: var(--muted); font-size: 12px; }
+svg text.h { font-family: var(--f-head); font-weight: 600; font-size: 15px; }
+svg .ln { fill: var(--ln-bg); stroke: var(--ln); stroke-width: 1.5; }
+svg .pl { fill: var(--pl-bg); stroke: var(--pl); stroke-width: 1.5; stroke-dasharray: 6 4; }
+svg .se { fill: var(--se-bg); stroke: var(--se); stroke-width: 1.5; }
+svg .wire { fill: none; stroke: currentColor; stroke-width: 1.5; }
+svg .goal { fill: none; stroke: var(--accent); stroke-width: 2; }
+
+.tbl { overflow-x: auto; margin: 16px 0 26px; }
+table { border-collapse: collapse; width: 100%; min-width: 620px; font-size: 14.5px; background: var(--card); border: 1px solid var(--rule); }
+th, td { text-align: left; vertical-align: top; padding: 9px 12px; border-bottom: 1px solid var(--rule); }
+th { font-family: var(--f-head); font-weight: 600; font-size: 14px; color: var(--muted); letter-spacing: .02em; }
+tr:last-child td { border-bottom: 0; }
+td.n { font-family: var(--f-mono); font-size: 13px; white-space: nowrap; color: var(--muted); }
+td.r, th.r { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.pill { display: inline-block; font-family: var(--f-mono); font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1.5px solid; white-space: nowrap; }
+.pill.pl { color: var(--pl); background: var(--pl-bg); border-color: var(--pl); border-style: dashed; }
+.pill.ln { color: var(--ln); background: var(--ln-bg); border-color: var(--ln); }
+
+.summary { background: var(--card); border: 1px solid var(--rule); border-left: 4px solid var(--accent); border-radius: 6px; padding: 18px 20px 6px; margin: 18px 0 0; }
+.foot { border-top: 1px solid var(--rule); margin-top: 56px; padding-top: 16px; font-size: 14px; color: var(--muted); }
+</style>
+</head>
+<body>
+<div class="wrap">
+
+<header class="doc">
+  <div class="eyebrow">Phase 3 · design, nothing built yet · 28 December 2026</div>
+  <h1>A plan longer than the look-ahead</h1>
+  <p class="lede col">The brain can hold two hinged poles upright once a hand has placed them there. Phase 3 gives it a second, slower loop whose job is to get them there from hanging, and to do it again after a fall.</p>
+  <p class="meta col">Third page of three. Phase 1, the single pole: <a href="https://claude.ai/artifact/KKuLzm7DyGWQ6aoqYQc1Aj">Pendulum cart bench</a>. Phase 2, two poles: <a href="https://claude.ai/artifact/4N3SLMmUd9qTdGkUKdv59c">Two-link pendulum: probing what the brain is missing</a>. The engineering plan with every gate is section 14 of the bench plan in the project repository (<span class="mono">docs/plans-and-designs/pendulum_cart_bench_plan.md</span>).</p>
+</header>
+
+<section class="col">
+<h2>Summary</h2>
+<div class="summary">
+<p>The brain on this rig chooses each command by imagining about a third of a second ahead. That is enough to keep two poles balanced. It is not enough to raise them from hanging, which takes about three seconds and begins by moving the cart the wrong way.</p>
+<p>We measured why. Started hanging, the brain throws the poles over the top within a minute and never catches them, because they arrive too fast for the cart to stop inside its rail. A controller that is given the equations does not catch a tumble either. It arranges a slow arrival, seconds beforehand. Our brain cannot see that far.</p>
+<p>The plan for phase 3 is not to lengthen the existing look-ahead. Its learned model cannot be trusted past a third of a second, and forcing one model to describe both swinging and holding damaged the holding. We will add a second loop above the first. The first, the <strong>holder</strong>, stays as it is. The second, the <strong>planner</strong>, works over seconds, and its goal is defined by the holder: bring the poles to a state the holder recognises and has done well from. An <strong>arbiter</strong> gives the cart to whichever loop expects to do better from where the poles are now.</p>
+<p>Nothing in this design tells the brain how to swing up. No arrival speed, hand-over angle or pumping rule is written. If it works, a slow arrival appears because fast arrivals are states the holder has learned to rate badly.</p>
+<p>The planner will be developed on the single pole first, where a short look-ahead is known to fail, a long one is known to succeed, and a run takes seconds. Then it moves to two poles. Nothing on this page has been built or measured yet; the page will be updated as each stage reports.</p>
+</div>
+</section>
+
+<section>
+<div class="col">
+<h2>Where the first two phases leave us</h2>
+</div>
+<div class="tbl">
+<table>
+<thead><tr><th>Phase</th><th>Rig</th><th>What the brain does</th><th>What it cannot do</th></tr></thead>
+<tbody>
+<tr><td>1</td><td>One pole</td><td>Learns the rig from a minute of random motion, swings the pole up from hanging in about 2 seconds and holds it; recovers from every knock-down</td><td>Swing up reliably with a short look-ahead: 3 of 20 brains never leave hanging</td></tr>
+<tr><td>2</td><td>Two hinged poles, placed upright by a hand after each fall</td><td>Learns to hold both from nothing. With the final two changes, ten newborn brains reach a typical hold of 45 seconds in their fourth hour, each brain at 29 seconds or more. A run of 20 brains for six hours is in progress</td><td>Raise the poles from hanging; recover once they have fallen</td></tr>
+<tr><td>3</td><td>Both, with no hand</td><td>Planned: raise the poles, hand them to the holder, repeat after a fall</td><td></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section>
+<div class="col">
+<h2>What the measurements say a plan must be</h2>
+<p>Each row is a result from the earlier phases. Together they rule out the obvious designs.</p>
+</div>
+<div class="tbl">
+<table>
+<thead><tr><th>Measured</th><th>What it rules out or requires</th></tr></thead>
+<tbody>
+<tr><td>The brain's learned model, run forward, is off by 4° after 0.4 seconds and 17° to 25° after one second</td><td>A plan cannot be a list of commands worked out in advance. It has to be a route through situations the brain knows, each with its own local way of acting</td></tr>
+<tr><td>From hanging, the poles pass through upright thousands of times and stay near it for a tenth of a second each time, with no improvement over 30 minutes</td><td>There is nothing to learn at the catch itself. What matters is decided seconds earlier</td></tr>
+<tr><td>A four-hour brain that had only ever been placed upright caught swinging poles once and held them 21.8 seconds</td><td>The holder can take a hand-over, when the poles arrive in a state it knows</td></tr>
+<tr><td>When one learned model had to describe both the swing and the hold, mature brains fell from holds of 6 seconds to 1.6 within twenty minutes. Kept from learning during the swing, they kept their 6 to 7 seconds</td><td>Swinging and holding need separate models, and the idle one must not learn from the other's motion</td></tr>
+<tr><td>The brain's memory can tell, one second ahead, whether a fall is coming. Adding that warning to the holder's own scoring made the holder worse</td><td>The memory's outlook is real information. It belongs to a separate loop as a goal, not inside the holder's scoring</td></tr>
+<tr><td>Imagined practice on noise-free readings taught the brain to push the cart harder and harder, until it fell more often</td><td>Any plan is judged on readings as noisy as the real ones</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<section>
+<div class="col">
+<h2>The design: two loops and an arbiter</h2>
+<div class="legend">
+  <span><i class="sw ln"></i> exists and measured</span>
+  <span><i class="sw pl"></i> planned, not built</span>
+  <span><i class="sw se"></i> senses and body</span>
+</div>
+</div>
+<figure>
+<div class="fig">
+<svg viewBox="0 0 900 350" role="img" aria-label="Two control loops read the same senses. The holder acts a third of a second ahead and already exists. The planner acts over seconds and is planned. The holder's outlook for a state is the planner's goal. An arbiter passes the command of whichever loop expects to do better to the cart.">
+  <defs>
+    <marker id="a1" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="currentColor"/></marker>
+    <marker id="a2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0 L10 5 L0 10 z" fill="var(--accent)"/></marker>
+  </defs>
+  <rect class="se" x="20" y="135" width="140" height="80" rx="5"/>
+  <text class="h" x="34" y="160">Senses</text>
+  <text class="s" x="34" y="180">motor step count,</text>
+  <text class="s" x="34" y="196">one encoder per pole</text>
+
+  <rect class="ln" x="240" y="30" width="280" height="100" rx="5"/>
+  <text class="h" x="256" y="56">The holder</text>
+  <text class="s" x="256" y="76">its own model and memory of the held rig</text>
+  <text class="s" x="256" y="93">acts a third of a second ahead</text>
+  <text class="s" x="256" y="110">knows which states it has done well from</text>
+
+  <rect class="pl" x="240" y="225" width="280" height="100" rx="5"/>
+  <text class="h" x="256" y="251">The planner</text>
+  <text class="s" x="256" y="271">its own model and memory of the swing</text>
+  <text class="s" x="256" y="288">a route through situations, over seconds</text>
+  <text class="s" x="256" y="305">a few candidate routes, re-scored every tick</text>
+
+  <rect class="pl" x="606" y="135" width="160" height="80" rx="5"/>
+  <text class="h" x="620" y="160">Arbiter</text>
+  <text class="s" x="620" y="180">gives the cart to the</text>
+  <text class="s" x="620" y="196">loop that expects better</text>
+
+  <rect class="se" x="810" y="145" width="70" height="60" rx="5"/>
+  <text class="h" x="826" y="180">Cart</text>
+
+  <path class="wire" d="M160 160 L200 160 L200 80 L240 80" marker-end="url(#a1)"/>
+  <path class="wire" d="M160 190 L200 190 L200 275 L240 275" marker-end="url(#a1)"/>
+  <path class="wire" d="M520 80 L685 80 L685 135" marker-end="url(#a1)"/>
+  <text class="s" x="536" y="72">command, and how well it expects to do</text>
+  <path class="wire" d="M520 275 L685 275 L685 215" marker-end="url(#a1)"/>
+  <text class="s" x="536" y="294">command, and how well it expects to do</text>
+  <path class="wire" d="M766 175 L810 175" marker-end="url(#a1)"/>
+
+  <path class="goal" d="M380 130 L380 225" marker-end="url(#a2)"/>
+  <text x="392" y="172" style="fill: var(--accent)">the holder's outlook for a state</text>
+  <text x="392" y="190" style="fill: var(--accent)">is the planner's goal</text>
+</svg>
+</div>
+<figcaption>Both loops read the same senses and each proposes a command. The arbiter passes one of them to the cart. The only link between the loops is the blue arrow: the planner aims for states the holder rates well.</figcaption>
+</figure>
+<div class="tbl">
+<table>
+<thead><tr><th></th><th>The holder <span class="pill ln">exists</span></th><th>The planner <span class="pill pl">planned</span></th></tr></thead>
+<tbody>
+<tr><td>Works out</td><td>How to keep the poles upright and still, a third of a second ahead</td><td>A route, over seconds, to a state the holder knows and rates well</td></tr>
+<tr><td>Its own model covers</td><td>The rig near upright</td><td>Hanging, the swings, and the approach to upright</td></tr>
+<tr><td>Predicts</td><td>The next sensor reading</td><td>The next situation on its route, and the holder's outlook where the route ends</td></tr>
+<tr><td>Is graded on</td><td>How far its next-reading prediction missed</td><td>Whether the situation it expected next is the one that came</td></tr>
+<tr><td>Tells the arbiter</td><td>How well it expects to do from the present state; low where it does not recognise the state</td><td>How good a state it expects its route to end in</td></tr>
+</tbody>
+</table>
+</div>
+<div class="col">
+<h3>Nothing is scripted</h3>
+<p>The planner is never told to raise the poles. Its goal is the holder's competence. A fast arrival at the top is a state the holder has seen end in a fall, or has never seen, so the planner scores it poorly. A slow, quiet arrival is one the holder scores well. If the design works, the planner discovers that moving the cart away first, then pumping, then easing in is the route that ends somewhere good.</p>
+<h3>The arbiter is earned, not set</h3>
+<p>No angle is written at which the cart changes hands. Each loop reports how well it expects to do from the present state, and the cart goes to the higher bid. The current owner keeps it until the other leads by a margin taken from how much the two bids normally differ, so the cart does not flick between them.</p>
+<h3>The hand-over should widen by itself</h3>
+<p>Each time the holder catches the poles at the edge of what it knows, it adds that state to its memory. The set of arrivals the planner may aim for then grows over the brain's life, without anyone widening it.</p>
+</div>
+</section>
+
+<section class="col">
+<h2>Three lessons carried from the walking robot</h2>
+<p>This project has run two controllers on one body before, on a four-legged walker. Each of these cost a failed run there.</p>
+<ul>
+  <li><strong>A loop that is not driving must not keep learning.</strong> Its regulators adjust to motion it did not cause, and the damage shows only when it gets the body back. Here, each loop learns in proportion to its share of the command.</li>
+  <li><strong>A hand-over starts from the body, not from the other loop's last command.</strong> A loop that inherits the outgoing command inherits its transient.</li>
+  <li><strong>An arbiter that looks right while only watching can trap itself once it acts.</strong> The first thing read in every run is how much of the time each loop had the cart, brain by brain.</li>
+</ul>
+</section>
+
+<section>
+<div class="col">
+<h2>Stages and what each must show</h2>
+<p>Each stage changes one thing, is off by default, and has its prediction written in the plan before it runs. Stages F0 to F4 are on one pole; F5 to F7 on two.</p>
+</div>
+<div class="tbl">
+<table>
+<thead><tr><th>Stage</th><th>What is added</th><th>What it must show</th><th>State</th></tr></thead>
+<tbody>
+<tr><td class="n">F0</td><td>The single-pole bench: the short-look-ahead brain as holder, the long-look-ahead brain as the known answer</td><td>The earlier single-pole results reproduce from today's code</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">F1</td><td>The holder's outlook, read only</td><td>It forecasts which arrivals at the top will be held, better than the base rate</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">F2</td><td>The planner, watching only; the holder keeps the cart</td><td>Its score rises along the swings a successful brain makes; its misses shrink with practice</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">F3</td><td>The arbiter</td><td>All 20 brains hold from hanging, within twice the known answer's 2.3 seconds; neither loop keeps the cart nearly all the time while the pole is down</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">F4</td><td>Taps and knock-downs</td><td>Recovery after every knock-down, as the long-look-ahead brain already manages</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">F5</td><td>Two poles: the phase 2 brain as holder, protected; the hand comes late after each fall; planner watching only</td><td>Six-hour brains keep their level while living through the swings</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">F6</td><td>Two poles: the arbiter, with the late hand</td><td>Catches lasting a second or more become more frequent over a life; holding is not made worse</td><td><span class="pill pl">planned</span></td></tr>
+<tr><td class="n">F7</td><td>Two poles, no hand at all</td><td>Time to the first hold from hanging; catches per fall; share of an hour spent held; recovery after a kick that drops the poles</td><td><span class="pill pl">planned</span></td></tr>
+</tbody>
+</table>
+</div>
+<div class="col">
+<h3>Measurements that can mislead</h3>
+<ul>
+  <li>Counting returns to upright rewards fast passes through it. We read how long each return lasts.</li>
+  <li>Time spent upright rewards a brain that tumbles through upright repeatedly. We read time spent upright and still.</li>
+  <li>Time to the first hold rewards a brain that holds once and never again. We read catches per fall and the share of an hour held.</li>
+  <li>A loop holding the cart for nearly all or nearly none of the time means the arbiter is stuck.</li>
+</ul>
+</div>
+</section>
+
+<section class="col">
+<h2>What this is expected to give, and what it is not</h2>
+<ul>
+  <li><strong>Recovery from large disturbances.</strong> Anything that drops the poles becomes recoverable, because the brain can raise them again. It also removes the hand, the largest support left in the phase 2 result.</li>
+  <li><strong>Not robustness to small pushes.</strong> That is the holder's own margin, and it is measured separately on the phase 2 brains.</li>
+  <li><strong>Not adaptation to a changed body.</strong> Phase 2 found that a brain moved to a different weight gets a head start and then stalls below what a fresh brain reaches. That question is parked behind this phase.</li>
+</ul>
+
+<h2>Claims we are not making</h2>
+<ul>
+  <li>Nothing here is built. Every row of the stage table is a plan, and several earlier attempts at a longer plan on this rig made the brain worse.</li>
+  <li>The single-pole swing-up already works with a long look-ahead. Stages F0 to F4 are a proving ground with a known answer, not a new capability.</li>
+  <li>On two poles, a controller given the true equations and the cart alone raises and holds them within five attempts in 16 of 20 runs. We do not expect the brain to do better than that reference.</li>
+  <li>The expectation of upright, still poles is given to the brain, as in both earlier phases. Everything needed to satisfy it is learned.</li>
+  <li>All of this is simulation.</li>
+</ul>
+
+<p class="foot">The rig, the brain's parts and the single-pole results are on <a href="https://claude.ai/artifact/KKuLzm7DyGWQ6aoqYQc1Aj">Pendulum cart bench</a>. How the two-pole holder was found and what limits it are on <a href="https://claude.ai/artifact/4N3SLMmUd9qTdGkUKdv59c">Two-link pendulum: probing what the brain is missing</a>. Gates, predictions and data tables are in section 14 of the bench plan named at the top.</p>
+</section>
+
+</div>
+</body>
+</html>
