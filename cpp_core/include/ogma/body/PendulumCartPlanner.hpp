@@ -1,0 +1,231 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// PendulumCartPlanner — the slow loop's vocabulary, graph and expected outlook (plan §14.7, stage F2).
+//
+// In stage F2 it is an instrument: it sends no command and nothing reads it.
+//
+//   situations   a real EPM of the planner's own over the state as the brain reads it, each reading over its spread
+//                from before the planner watched, frozen at its first watched tick.
+//   graph        a change of situation is one step.  A travelled edge keeps its count and the mean and spread of the
+//                command over the dwell that ended in it.  Given a situation and a command, each edge out is weighed
+//                by its count times the likelihood of the command under its record.
+//   goal         per situation, the mean of the holder's bid read while there.
+//   value        the larger of the holder's bid there and the best edge's expected value, `gamma` a step.
+//   route        the chain of best edges to a situation whose value is the holder's bid.
+//   rolled rule  (set_roll, off by default) per situation, a linear rule for the change of the state over `block` ticks
+//                given the state and the mean command; rolled over seconds on the commands that were sent, from the
+//                state `reach` ticks ago, and scored against what came.  A rule learns a step only once the step is
+//                `reach` ticks old, so no roll is scored by a rule that has seen its answer.
+//
+// Nothing here is specific to a pendulum: it reads a state vector, a command and another loop's bid.
+#pragma once
+
+#include <Eigen/Dense>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <memory>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+#include "ogma/InProcessBus.hpp"
+#include "ogma/Topics.hpp"
+#include "ogma/modules/EPM.hpp"
+
+#include "ogma/body/PendulumCartBrain.hpp"
+
+namespace ogma::body {
+
+class PendulumCartPlanner {
+public:
+    static constexpr int Z = 5;
+    // One scored step: taken before the step was learned.
+    struct Step { int64_t tick; float p_cmd, p_count; bool known, hit_cmd, hit_count, best; };
+    struct Route { int steps = 0; double ticks = 0, end = 0, value = 0; bool looped = false; };
+    // A rolled forecast at one horizon: the cosine of the angle against what came, beside the state held still.
+    struct Roll { double n = 0, se = 0, se_still = 0, sum_y = 0, sum_y2 = 0, abs_deg = 0, tp = 0, fp = 0, fn = 0, tn = 0, no_rule = 0;
+                  double skill_still() const { return se_still > 0 ? 1.0 - se / se_still : 0.0; }
+                  double skill_spread() const { const double var = n > 0 ? sum_y2 / n - (sum_y / n) * (sum_y / n) : 0; return var > 0 ? 1.0 - (se / n) / var : 0.0; } };
+    static constexpr int kHorizons = 4;
+    static constexpr int kHorizon[kHorizons] = {25, 50, 100, 150};
+
+    PendulumCartPlanner(double min_insertion_error, double gamma) : gamma_(gamma) {
+        epm_.set_id("epm_planner");
+        epm_.on_setup(&bus_, ogma::ParamMap{
+            {"modality_group", std::string("pcart")}, {"modality_name", std::string("planner")},
+            {"encoder_kind", std::string("identity")}, {"input_topic", std::string("obs.pcart.planner")},
+            {"projection_dim", int64_t{Z}}, {"subtract_descending_prediction", false},
+            {"baking_threshold", int64_t{50}}, {"min_insertion_error", min_insertion_error},
+            {"health_death_spares_baked", true},
+        });
+    }
+
+    // The rolled rule, off by default: block ticks a step.
+    void set_roll(int block) { block_ = std::max(0, block); if (block_ > 0) hist_.assign(kReach + block_ + 1, Hist{}); }
+    void set_late(bool late) { late_ = late; }
+    // moving: only rolls that start with the pole above 1 rad/s and find a rule at every step
+    Roll const& roll(int horizon, bool late, bool moving = false) const { return roll_[late ? 1 : 0][moving ? 1 : 0][horizon]; }
+
+    void spread_sample(const double* z) { if (frozen_) return; for (int i = 0; i < Z; ++i) ss_[i] += z[i] * z[i]; ++sn_; }
+
+    // One watched tick.  z: the state as the brain reads it.  u: the command sent, over the drive's range.
+    // bid: the holder's outlook for the present state; goal false while the holder is not the one acting (babble).
+    int observe(const double* z, double u, double bid, bool goal) {
+        if (!frozen_) { for (int i = 0; i < Z; ++i) scale_[i] = 1.0 / std::max(1e-9, std::sqrt(ss_[i] / std::max<int64_t>(1, sn_))); frozen_ = true; }
+        Eigen::VectorXf v(Z); for (int i = 0; i < Z; ++i) v(i) = static_cast<float>(z[i] * scale_[i]);
+        ++tick_;
+        bus_.begin_tick(tick_);
+        auto c = std::make_shared<ogma::ConsensusToken>(); c->tick_id = tick_; c->producer_id = "pcart"; c->fused_embedding = v;
+        bus_.publish("obs.pcart.planner", c);
+        epm_.tick(tick_);
+        bus_.end_tick();
+        auto tok = std::dynamic_pointer_cast<const ogma::RealityToken>(bus_.last_value("reality.pcart.planner"));
+        if (!tok) { node_ = -1; return -1; }
+        for (int id : tok->pruned_ids) forget(id);
+        node_ = tok->winner_id; nodes_n_ = tok->node_count;
+        if (node_ < 0) { last_ = -1; return -1; }
+        Node& n = nodes_[node_];
+        if (tok->winner_prototype.size() == Z) { for (int i = 0; i < Z; ++i) n.proto[i] = tok->winner_prototype(i); n.has_proto = true; }
+        if (block_ > 0) rolled(v, u);
+        if (goal) { n.gn += 1; n.g += (bid - n.g) / std::min(n.gn, 500.0); }
+        if (last_ >= 0 && node_ != last_ && dwell_n_ > 0 && nodes_.count(last_)) step(last_, node_, dwell_u_ / dwell_n_, dwell_n_);
+        if (node_ != last_) { dwell_u_ = 0; dwell_n_ = 0; }
+        dwell_u_ += u; dwell_n_ += 1; last_ = node_;
+        if (tick_ % 50 == 0) sweep();
+        return node_;
+    }
+
+    // A hand was on the rig: the step in progress is not one the command made.
+    void handled() { last_ = -1; dwell_u_ = 0; dwell_n_ = 0; ++epoch_; }
+
+    double value() const { return value_of(node_); }
+    double value_of(int node) const { auto it = nodes_.find(node); return it == nodes_.end() ? 0.0 : it->second.v; }
+    double goal_of(int node) const { auto it = nodes_.find(node); return it == nodes_.end() ? 0.0 : it->second.g; }
+    int situation() const { return node_; }
+    int nodes() const { return nodes_n_; }
+    int64_t tick() const { return tick_; }
+    int edges() const { int e = 0; for (auto const& kv : nodes_) e += static_cast<int>(kv.second.out.size()); return e; }
+    std::vector<Step> const& steps() const { return steps_; }
+
+    // The chain of best edges from a situation.
+    Route route(int from) const {
+        Route r; r.value = value_of(from); std::unordered_map<int, bool> seen; int at = from;
+        for (;;) {
+            auto it = nodes_.find(at); if (it == nodes_.end()) break;
+            r.end = it->second.g;
+            if (it->second.best < 0) break;
+            if (seen.count(at) || r.steps >= 500) { r.looped = true; break; }
+            seen[at] = true;
+            auto e = it->second.out.find(it->second.best); if (e == it->second.out.end()) break;
+            r.ticks += e->second.dwell; ++r.steps; at = it->second.best;
+        }
+        return r;
+    }
+
+private:
+    struct Edge { double n = 0, mu = 0, s2 = 0, dwell = 0; };
+    struct Node { double g = 0, gn = 0, v = 0; int best = -1; double un = 0, um = 0, us2 = 0; std::unordered_map<int, Edge> out;
+                  double proto[Z] = {}; bool has_proto = false; std::vector<PendulumCartRls> f; };
+    struct Hist { float z[Z] = {}; float u = 0; int node = -1; int64_t epoch = -1; };
+    static constexpr int kReach = 150;      // ticks: the longest roll scored, and how old a step is before it is learned
+
+    Hist& at(int64_t t) { return hist_[static_cast<size_t>(t % static_cast<int64_t>(hist_.size()))]; }
+    const Node* nearest(const double* s) const {
+        const Node* b = nullptr; double bd = 1e300;
+        for (auto const& kv : nodes_) { if (!kv.second.has_proto) continue; double d = 0; for (int i = 0; i < Z; ++i) { const double e = s[i] - kv.second.proto[i]; d += e * e; } if (d < bd) { bd = d; b = &kv.second; } }
+        return b;
+    }
+    double mean_u(int64_t from, int64_t to) { double m = 0; for (int64_t t = from + 1; t <= to; ++t) m += at(t).u; return m / static_cast<double>(to - from); }
+    void unit(double* s) const { const double sn = s[0] / scale_[0], cs = s[1] / scale_[1], r = std::max(1e-9, std::hypot(sn, cs)); s[0] = sn / r * scale_[0]; s[1] = cs / r * scale_[1]; }
+
+    void rolled(Eigen::VectorXf const& v, double u) {
+        Hist& h = at(tick_); for (int i = 0; i < Z; ++i) h.z[i] = v(i); h.u = static_cast<float>(u); h.node = node_; h.epoch = epoch_;
+        const int64_t t0 = tick_ - kReach;
+        if (t0 - block_ < 1) return;
+        // learn the step that is now `reach` ticks old
+        if (tick_ % block_ == 0) { Hist const& a = at(t0 - block_); Hist const& b = at(t0);
+            if (a.epoch == b.epoch && a.epoch >= 0 && a.node >= 0 && nodes_.count(a.node)) { Node& n = nodes_[a.node];
+                if (n.f.empty()) n.f.assign(Z, PendulumCartRls(Z + 2));
+                double x[Z + 2]; x[0] = 1.0; for (int i = 0; i < Z; ++i) x[i + 1] = a.z[i]; x[Z + 1] = mean_u(t0 - block_, t0);
+                for (int i = 0; i < Z; ++i) n.f[i].update(x, b.z[i] - a.z[i]); } }
+        // roll from the state `reach` ticks ago on the commands that were sent
+        if (tick_ % 25 != 0 || at(t0).epoch != epoch_ || at(t0).epoch < 0) return;
+        double s[Z]; for (int i = 0; i < Z; ++i) s[i] = at(t0).z[i];
+        const double c0 = at(t0).z[1] / scale_[1]; int k = 0; bool blind = false; const bool moving = std::abs(at(t0).z[2] / scale_[2]) >= 1.0;
+        for (int b = 1; b * block_ <= kReach && k < kHorizons; ++b) {
+            const Node* n = nearest(s);
+            if (n && !n->f.empty() && n->f[0].n >= 30.0) { double x[Z + 2]; x[0] = 1.0; for (int i = 0; i < Z; ++i) x[i + 1] = s[i]; x[Z + 1] = mean_u(t0 + (b - 1) * block_, t0 + b * block_);
+                double d[Z]; for (int i = 0; i < Z; ++i) d[i] = n->f[i].predict(x); for (int i = 0; i < Z; ++i) s[i] += d[i]; unit(s); }
+            else blind = true;
+            if (b * block_ >= kHorizon[k]) { Hist const& y = at(t0 + kHorizon[k]); for (int cat = 0; cat < 2; ++cat) { if (cat == 1 && (!moving || blind)) break; Roll& r = roll_[late_ ? 1 : 0][cat][k];
+                const double cy = y.z[1] / scale_[1], sy = y.z[0] / scale_[0], cp = s[1] / scale_[1], sp = s[0] / scale_[0];
+                const double ay = std::atan2(sy, cy), ap = std::atan2(sp, cp); double da = ap - ay; while (da > M_PI) da -= 2 * M_PI; while (da < -M_PI) da += 2 * M_PI;
+                const bool uy = std::abs(ay) < 10.0 * M_PI / 180.0, up = std::abs(ap) < 10.0 * M_PI / 180.0;
+                r.n += 1; r.se += (cp - cy) * (cp - cy); r.se_still += (c0 - cy) * (c0 - cy); r.sum_y += cy; r.sum_y2 += cy * cy; r.abs_deg += std::abs(da) * 180.0 / M_PI;
+                (uy ? (up ? r.tp : r.fn) : (up ? r.fp : r.tn)) += 1; r.no_rule += blind; } ++k; }
+        }
+    }
+
+
+    static constexpr double kYoung = 4.0;   // dwells an edge's own spread counts as, against the situation's pooled spread
+    static constexpr double kPrior = 1.0;   // one unseen outcome of no value, so a single lucky step is not a sure one
+
+    double var_of(Node const& a, Edge const& e) const {
+        const double pool = a.un > 1 ? a.us2 / a.un : 0.0;
+        return std::max(1e-6, (e.s2 + kYoung * pool) / (e.n + kYoung));
+    }
+    static double like(double u, double mu, double var) { return std::exp(-0.5 * (u - mu) * (u - mu) / var) / std::sqrt(var); }
+
+    // The expected value of sending u from a: every edge out weighed by count and by the command's likelihood.
+    double expect(Node const& a, double u) const {
+        double w = 0, s = 0;
+        for (auto const& kv : a.out) { const double l = kv.second.n * like(u, kv.second.mu, var_of(a, kv.second)); w += l; s += l * value_of(kv.first); }
+        const double pool = std::max(1e-6, a.un > 1 ? a.us2 / a.un : 0.0);
+        w += kPrior * like(u, a.um, pool);
+        return w > 0 ? s / w : 0.0;
+    }
+
+    void step(int from, int to, double u, int dwell) {
+        Node& a = nodes_[from];
+        // the forecast, before this step is learned
+        Step s{tick_, 0, 0, !a.out.empty(), false, false, a.best == to};
+        if (!a.out.empty()) {
+            double wc = 0, wn = 0, top_c = -1, top_n = -1; int arg_c = -1, arg_n = -1; double mine_c = 0, mine_n = 0;
+            for (auto const& kv : a.out) {
+                const double l = kv.second.n * like(u, kv.second.mu, var_of(a, kv.second));
+                wc += l; wn += kv.second.n;
+                if (l > top_c) { top_c = l; arg_c = kv.first; } if (kv.second.n > top_n) { top_n = kv.second.n; arg_n = kv.first; }
+                if (kv.first == to) { mine_c = l; mine_n = kv.second.n; }
+            }
+            s.p_cmd = static_cast<float>(wc > 0 ? mine_c / wc : 0); s.p_count = static_cast<float>(wn > 0 ? mine_n / wn : 0);
+            s.hit_cmd = arg_c == to; s.hit_count = arg_n == to;
+        }
+        steps_.push_back(s);
+        // learn
+        a.un += 1; { const double d = u - a.um; a.um += d / a.un; a.us2 += d * (u - a.um); }
+        Edge& e = a.out[to]; e.n += 1; { const double d = u - e.mu; e.mu += d / e.n; e.s2 += d * (u - e.mu); } e.dwell += (dwell - e.dwell) / e.n;
+    }
+
+    void sweep() {
+        for (int pass = 0; pass < 2; ++pass)
+            for (auto& kv : nodes_) {
+                Node& a = kv.second; double top = a.g; int arg = -1;
+                for (auto const& e : a.out) { const double q = gamma_ * expect(a, e.second.mu); if (q > top) { top = q; arg = e.first; } }
+                a.v = top; a.best = arg;
+            }
+    }
+
+    void forget(int id) { nodes_.erase(id); for (auto& kv : nodes_) { kv.second.out.erase(id); if (kv.second.best == id) kv.second.best = -1; } if (last_ == id) last_ = -1; }
+
+    double gamma_;
+    ogma::InProcessBus bus_; ogma::EPM epm_;
+    double ss_[Z] = {}, scale_[Z] = {1, 1, 1, 1, 1}; int64_t sn_ = 0; bool frozen_ = false;
+    int64_t tick_ = 0; int node_ = -1, last_ = -1, nodes_n_ = 0;
+    double dwell_u_ = 0; int dwell_n_ = 0;
+    std::unordered_map<int, Node> nodes_; std::vector<Step> steps_;
+    int block_ = 0; bool late_ = false; int64_t epoch_ = 0; std::vector<Hist> hist_; Roll roll_[2][2][kHorizons];
+};
+
+}  // namespace ogma::body

@@ -5474,3 +5474,160 @@ needs the planner to deliver arrivals before the holder can rate them, and the f
 ranking grows over a life. Not tried, and the natural next lever if the bid proves too slow: a rule shared
 across neighbouring situations, since the yardstick shows one form serves every arrival.
 
+
+### 14.7 Stage F2: the planner alone, in shadow (single pole; design and predictions written 2026-12-29 before any run)
+
+What is built (`PendulumCartPlanner.hpp`, bench `pendulum_cart_f2`; nothing in the brain, in `pendulum_cart_f1` or in
+`PendulumCartOutlook.hpp` changes, and the planner sends no command). The run is stage F1's: the 25-tick holder from
+hanging, `--knock 5 --mie 0.1`, the holder's outlook beside it.
+
+- **Vocabulary.** A real `ogma::EPM` of the planner's own over the same five readings (identity encoder; each
+  reading over its spread from the first half of the babble, frozen there).
+- **The graph.** A change of situation is one step of the planner's clock. Each travelled edge (from a situation to
+  the next) keeps how often it was taken and the mean and spread of the command over the dwell that ended in it.
+  This is the planner's model: given a situation and a command, the next situation is forecast as each edge's count
+  times the likelihood of that command under the edge's own record (the spread drawn toward the situation's pooled
+  spread while an edge is young; no command bins, no width written).
+- **The goal.** Per situation the planner keeps the mean of the holder's bid (the outlook with a rule per
+  situation, §14.6) read while there. This is the holder's outlook as the planner sees it.
+- **Expected outlook.** A situation's value is the larger of the holder's bid there and the best edge's expected
+  value: aim the edge's mean command, weigh every edge out of the situation by the forecast above, take the mean of
+  the destinations' values, times 0.97 a step (a named constant: without it a route that circles is worth as much
+  as one that arrives). Swept over the whole graph once a second.
+- **A route** is the chain of best edges from a situation to one where the holder's bid is the value.
+
+Scored, each forecast taken before the step that tests it is learned:
+
+1. **Next-situation miss.** The probability given to the situation that came, with the command and without it
+   (edge counts alone), and how often the first choice was right, by quarter of the life.
+2. **Expected outlook before an arrival.** The value 3, 2, 1 and 0 s before each arrival (those not straddling a
+   knock-down), for held and passed arrivals, and how well each ranks held over passed.
+3. **The route from hanging** at the end of the life: its length in situations and seconds and the value at its end.
+4. **Agreement.** The share of steps on which the driver took the planner's best edge, in the 2 s before held and
+   before passed arrivals.
+
+Arms: the 25-tick holder driving (the stage's subject); the 32-tick gated brain driving (§14.3's gate: its pumps
+are the known answer, the planner still only watching); and `--watch_babble 1`, the planner's graph also learning
+from the second half of the babble, where commands are varied.
+
+Predictions (hour lives, 20 brains):
+
+- First choice right rises from the first quarter to the last in both drivers; by the last quarter above 0.5.
+- The command adds little under either brain as driver (a brain's command is nearly a function of the state, so
+  within a situation it hardly varies): probability given to the situation that came up by under 10% relative.
+  With the babble watched it adds more. If the command adds nothing anywhere, the planner has no handle and stage
+  F3 needs the planner's own varied commands before it can choose; that is the main thing this stage can refute.
+- Under the 32-tick driver the mean value rises at each second toward a held arrival (3 s < 2 s < 1 s < 0 s).
+- Under the 25-tick holder, the value 1 s before an arrival ranks held over passed above 0.6 in the second half of
+  the life, below the value at the arrival itself (the arrival is decided earlier, but the planner's situations are
+  coarse); at the arrival, at least 0.75.
+- The route from hanging ends at a value above 0.5 in at least 15 of 20 brains under the 32-tick driver, and takes
+  between 1.5 and 6 s (the known answer's median is 2.3 s).
+
+**Result (2026-12-29; 20 brains, hour lives, first 60 s unwatched; runs in `~/xaq_pcart_runs/f2`, `a_*.out`).** The
+harness check: the holder's arrivals are stage F1's to the count (5100, 3935 held, 1165 passed), so the planner
+changed nothing it watched.
+
+| | 25-tick holder drives | 32-tick brain drives | 25-tick, babble watched | 32-tick, babble watched |
+|---|---|---|---|---|
+| situations / edges a brain | 116 / 1129 | 146 / 1886 | 121 / 1176 | 152 / 1964 |
+| first choice right, quarter 1 → 4, with the command | 0.48 → 0.46 | 0.45 → 0.44 | 0.47 → 0.45 | 0.46 → 0.43 |
+| the same by counts alone | 0.40 → 0.37 | 0.36 → 0.33 | 0.40 → 0.36 | 0.36 → 0.32 |
+| probability given to the situation that came, last quarter: with command / counts | 0.35 / 0.27 | 0.32 / 0.22 | 0.34 / 0.26 | 0.32 / 0.22 |
+| value ranks held over passed, second half: 3, 2, 1, 0 s before | 0.54, 0.58, 0.65, 0.80 | 0.68, 0.52, 0.55, 0.66 | 0.57, 0.60, 0.65, 0.81 | 0.64, 0.55, 0.58, 0.64 |
+| held arrivals: value rises at every second, brains | 9 of 17 | 8 of 15 | 12 of 17 | 7 of 15 |
+| route from hanging: median situations / seconds / bid at its end | 6 / 0.4 / 0.96 | 3 / 0.2 / 0.94 | 7 / 0.4 / 0.62 | 2 / 0.2 / 0.94 |
+| driver took the planner's best edge, last quarter | 0.06 | 0.01 | 0.06 | 0.01 |
+
+Against the predictions:
+
+- **The command is a handle: the prediction that it would add little is refuted, in the useful direction.** With the
+  command the probability given to the situation that came is 0.35 against 0.27 by counts (a third more), and the
+  command raises it in 20 of 20 brains under both drivers. The main risk this stage could find (a planner with no
+  handle) is not there. Watching the babble adds nothing to it.
+- **The forecast does not improve with practice: refuted.** First choice right starts at 0.48 and ends at 0.46. It
+  is not short of data (98% of steps leave a situation that already has edges; each situation has about ten). It is
+  the grain: at this size a situation holds states that go to different places, so the next situation is not
+  decided by the present one and the command. The gate "its next-situation miss falls with practice" is not met.
+- **The value sees an arrival coming, as predicted under the holder** (0.65 a second before, 0.80 at the arrival;
+  predicted above 0.6 and at least 0.75). Under the 32-tick driver almost every arrival is held (221 passed of 3440),
+  so its ranking says little, and the value rises at every second in only about half the brains: not met.
+- **The route is a shortcut: refuted.** The planner's best chain from hanging reaches a situation the holder rates
+  0.94 to 0.96 in 0.2 to 0.4 s; a real swing-up takes over 2 s. The chain strings together steps that are each
+  possible from somewhere inside a situation and not from where the state is. The driver takes the planner's best
+  edge on 1 to 6% of steps, so in shadow the claim is never tested. The value at hanging (0.65) is the planner's
+  optimism, not a forecast.
+
+What this says for the design: the handle and the goal work; the graph at this grain is not a model one can chain.
+Next, one lever: the grain of the planner's situations (`--plan_mie` 0.03 and 0.3 beside 0.1), with the route started
+from hanging and slow (the first runs took the situation most visited beyond 135 degrees at any speed, which can be a
+fast pass through the bottom). Prediction: finer situations raise first choice right above 0.55 and lengthen the
+route past 1 s; coarser ones lower both.
+
+**The grain (2026-12-29; `b_*.out`; the 25-tick holder drives).** `NULL`, and the knob is not the handle on the
+grain: `--plan_mie` 0.03, 0.1 and 0.3 give 118, 116 and 89 situations a brain. First choice right ends at 0.45, 0.46
+and 0.50; the route from hanging and slow is 5 to 6 situations and 0.3 to 0.4 s at every setting, and 0 of 20
+brains have a route between 1.5 and 6 s. The prediction (finer raises the forecast above 0.55 and lengthens the
+route past 1 s) is not tested, because the vocabulary did not get finer. With about 120 situations over five
+readings the graph is about five situations across, a step lasts about 3 ticks, and a chain of five steps crosses
+it. Re-use: a count graph may serve once situations are fine enough that a step is a fraction of a second of
+motion; the EPM setting that would give that grain has not been found.
+
+**The rule per situation, rolled (built 2026-12-29, `set_roll`, bench `--roll S`, off by default; with it off the
+bench's output is unchanged).** §14.2 said the planner's rules are local to the situation; the count graph above is
+a weakened slice of that. Per situation, a linear rule gives the change of the five readings over S ticks from the
+readings and the mean command. It is rolled for 3 s from the state 3 s ago, on the commands that were sent, the
+nearest situation's rule taken at each step (a situation with under 30 steps has no rule and the state is held
+there), the angle kept on the circle. A step is learned only once it is 3 s old, so no roll is scored by a rule
+that has seen its answer. Scored at 0.5, 1, 2 and 3 s: the angle error, the cosine against the state held still
+and against the cosine's own spread, and upright called against upright found; for all rolls, and for rolls that
+start with the pole above 1 rad/s and find a rule at every step (the all-rolls score is blind: most of a life is
+spent held or hanging still, where holding the state still is right).
+
+Prediction (hour lives, rolls that start moving): the rolled rule removes more than half of the cosine's spread at
+0.5 s and at 1 s, and less than a quarter at 3 s (the single rule of §13.7 rolled 0.3 s on two links; a rule per
+situation on one pole should do better, and a 3 s roll is 30 steps of compounding). The planner needs about 2 s:
+above a quarter at 2 s is the mark for building stage F3 on rolled rules.
+
+**Result, the rolled rule (2026-12-29; 20 brains, hour lives; `c_*.out`; second half of each life).**
+
+Rolls that start with the pole above 1 rad/s and find a rule at every step:
+
+| arm | | 0.5 s | 1 s | 2 s | 3 s |
+|---|---|---|---|---|---|
+| holder drives, 5 ticks a step | rolls | 3554 | 1744 | 544 | 221 |
+| | mean angle error, degrees | 3.6 | 5.4 | 7.1 | 12.1 |
+| | cosine's spread removed | 0.99 | 0.95 | 0.92 | 0.79 |
+| | error removed against the state held still | 0.98 | 0.86 | 0.73 | 0.53 |
+| holder drives, 10 ticks a step | angle error / spread removed | 14.8 / 0.92 | 9.4 / 0.89 | 11.9 / 0.85 | 14.4 / 0.79 |
+| holder drives, babble watched | angle error / spread removed | 3.8 / 0.99 | 5.2 / 0.97 | 4.0 / 0.99 | 4.8 / 0.98 |
+| 32-tick brain drives | angle error / spread removed | 3.5 / 0.99 | 4.8 / 0.99 | 7.8 / 0.97 | 9.8 / 0.96 |
+
+All rolls (about 60,600 per arm and half): a rule is missing somewhere on the way in 0.30, 0.41, 0.54 and 0.61 of
+rolls at the four horizons under the holder (0.40 to 0.91 under the 32-tick brain); the cosine's spread removed is
+0.85, 0.83, 0.70, 0.56, and against the state held still 0.25, 0.18, 0.26, 0.26.
+
+- **Where the rules exist they roll for seconds: the prediction is exceeded.** Predicted under a quarter of the
+  spread removed at 3 s; measured 0.79, with a mean angle error of 12 degrees after 30 chained steps, 7 degrees at
+  the 2 s the planner needs. The mark for building stage F3 on rolled rules (a quarter at 2 s) is met by a wide
+  margin. Five ticks a step is better than ten. Watching the babble helps at 2 and 3 s (angle error 4 to 5 degrees).
+- **Coverage is the limit, and the score above is a selected one.** A roll counts only if every situation it
+  passes has a rule (30 steps learned), which is 221 of the 3 s rolls in half a life against 3554 at half a second;
+  rolls through well-visited situations are the easier ones, and brains with few of them drop out of the per-brain
+  count (the spread removed is above zero in 17 of 20 brains at 0.5 and 1 s, 13 at 2 s, 7 at 3 s). Whether a rule
+  rolls as well through rarely-visited situations is not shown.
+- Under the 32-tick driver the score against the state held still is low or negative at 2 and 3 s: nearly all its
+  rolls end upright and held, where holding still is right, so that comparison says little there.
+
+**Stage F2 verdict: `PARTIAL`.** Of the gate's two clauses: the planner's expected outlook does see an arrival
+coming under the holder (0.65 a second before, 0.80 at the arrival); the next-situation miss of the count graph
+does not fall with practice. What the stage establishes for F3: the command is a handle (20 of 20 brains); the
+count graph cannot be chained (its routes are shortcuts, `REGRESSION` as a model, re-use above); a rule per
+situation can be rolled 2 to 3 s where it exists. The planner for F3 is therefore rolled rules graded by the
+holder's bid at the roll's end, and not a path of best edges.
+
+Next lever, one: coverage. A situation without a rule borrows the nearest situation's that has one (the two-link
+memory's `recall_inherit`, §13.2), scored on the same table with the "rule at every step" condition dropped.
+Prediction: the missing share at 3 s falls from 0.61 to under 0.2 and the spread removed over rolls that start
+moving stays above 0.5 at 2 s. Then stage F3: the planner rolls a few command tracks from the present state, grades
+each by the holder's bid where it ends, and bids the best against the holder.
