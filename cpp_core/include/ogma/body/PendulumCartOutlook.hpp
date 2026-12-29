@@ -68,7 +68,11 @@ public:
             const double base = e.probe ? probe_base_ : base_;
             s.n += 1; s.se += (e.pred - y) * (e.pred - y); s.se_base += (base - y) * (base - y); s.sum_y += y;
             if (y >= 0.8) { s.hi_n += 1; s.hi_o += e.pred; } else { s.lo_n += 1; s.lo_o += e.pred; }
-            if (e.probe) { probe_base_ += (y - probe_base_) / std::min<double>(++probe_n_, 2000.0); }
+            if (e.probe) {
+                probe_base_ += (y - probe_base_) / std::min<double>(++probe_n_, 2000.0);
+                pairs_.push_back({e.tag, e.pred, y});
+                if (arrival_own_ && alive_.count(e.node)) { Node& n = nodes_[e.node]; n.went_a += 1; n.oa += (y - n.oa) / std::min(n.went_a, 500.0); if (local_) { n.ra.d = Z + 1; n.ra.update(e.x, y); } }
+            }
             else {
                 base_ += (y - base_) / std::min<double>(++base_n_, 20000.0);
                 if (alive_.count(e.node)) { Node& n = nodes_[e.node]; n.went += 1; n.o += (y - n.o) / std::min(n.went, 500.0); if (local_) { n.r.d = Z + 1; n.r.update(e.x, y); } }
@@ -97,7 +101,20 @@ public:
     void handled() { open_.clear(); last_ = -1; }
 
     // Mark the present tick for a separate score (an arrival, say).  Probes do not teach the situations.
-    void probe() { if (node_ >= 0) push(true); }
+    void probe(int tag = 0) { if (node_ >= 0) push(true, tag); }
+
+    // Step (b) of plan 14.6, off by default: a situation keeps a second number, what followed the marked entries into
+    // it, and a marked entry is forecast from that number (drawn toward the marked entries' own base rate).
+    void set_arrival_own(bool on) { arrival_own_ = on; }
+    double forecast_marked() const {
+        if (!arrival_own_) return outlook();
+        auto it = nodes_.find(node_); if (it == nodes_.end()) return probe_base_;
+        if (local_ && it->second.went_a >= 4.0 * (Z + 1)) return std::min(1.0, std::max(0.0, it->second.ra.predict(x_)));   // the situation's own rule over its arrivals
+        return (it->second.oa * it->second.went_a + probe_base_ * prior_a_) / (it->second.went_a + prior_a_);
+    }
+    void set_arrival_prior(double k) { prior_a_ = std::max(0.0, k); }
+    struct Pair { int tag; double pred, y; };
+    std::vector<Pair> const& probe_pairs() const { return pairs_; }       // every scored marked entry: the forecast and what followed
 
     // The present situation's outlook, drawn toward the base rate while it has few entries.
     double outlook() const { return outlook_of(node_); }
@@ -113,18 +130,19 @@ public:
     int nodes() const { return nodes_n_; }
     double tle() const { return tle_; }
     int situation() const { return node_; }
+    double spread(int i) const { return 1.0 / scale_[i]; }                 // the spread each reading is divided by
 
 private:
-    struct Node { double went = 0, o = 0; PendulumCartRls r{Z + 1}; };
-    struct Open { int64_t tick, cum; int node; double pred; bool probe; double x[Z + 1]; };
-    void push(bool probe) { Open e{tick_, cum_up_, node_, outlook(), probe, {}}; for (int i = 0; i <= Z; ++i) e.x[i] = x_[i]; open_.push_back(e); }
+    struct Node { double went = 0, o = 0, went_a = 0, oa = 0; PendulumCartRls r{Z + 1}, ra{Z + 1}; };
+    struct Open { int64_t tick, cum; int node; double pred; bool probe; double x[Z + 1]; int tag; };
+    void push(bool probe, int tag = 0) { Open e{tick_, cum_up_, node_, probe ? forecast_marked() : outlook(), probe, {}, tag}; for (int i = 0; i <= Z; ++i) e.x[i] = x_[i]; open_.push_back(e); }
     int within_; bool angle_only_, local_; double x_[Z + 1] = {};
     ogma::InProcessBus bus_; ogma::EPM epm_;
     double ss_[Z] = {}, scale_[Z] = {1, 1, 1, 1, 1}; int64_t sn_ = 0; bool frozen_ = false;
     int64_t tick_ = 0, cum_up_ = 0; int node_ = -1, last_ = -1, nodes_n_ = 0; double tle_ = 0;
     double base_ = 0, probe_base_ = 0; int64_t base_n_ = 0, probe_n_ = 0;
     std::deque<Open> open_; std::unordered_map<int, Node> nodes_; std::unordered_map<int, bool> alive_;
-    Score all_, probe_;
+    Score all_, probe_; bool arrival_own_ = false; double prior_a_ = 10.0; std::vector<Pair> pairs_;
 };
 
 }  // namespace ogma::body

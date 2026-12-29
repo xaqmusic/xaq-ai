@@ -4094,6 +4094,88 @@ hours and is at the cap in most brains by five. What it does not yet carry is th
 mid-life with recovery read; that is the one run left on these saved brains. Not claimed: that every brain
 reaches the cap (six of 20 have not at six hours, and their curves are level, not rising).
 
+*In flight, predicted before it ran: the disturbance test on the 20 six-hour brains* (the (d) test owed above;
+`best20`'s saved brains resumed for one hour each, same flags, worlds none of them met (seed + 5000), three
+arms: `b20_ctl` the unchanged rig; `b20_tap` a tap of 0.3 rad/s on both links every 5 s of a stretch, the tap of
+stage D8; `b20_d45` disturbance 0.45 in place of 0.3. The bench prints every stretch with `D2_HOLDS=1`, an
+instrument, so a tap's outcome can be read: a stretch that ends within 1.5 s after a multiple of 5 s counts as
+lost to that tap, and the unchanged arm gives the rate at which stretches end in the same windows with no tap.)
+Predictions. *Unchanged:* mean stretch 38 to 48 s and at least 11 of 20 brains with a last-third typical value
+at the cap, as in the last hours of the life. *Taps:* at least four taps in five are survived (the stretch runs
+on past 1.5 s after the tap), against fewer than one window in 20 ending a stretch on the unchanged rig; mean
+stretch 12 to 25 s from the first quarter hour, the last quarter hour within a fifth of the first, no brain
+under 3 s. Stage D8's brains (9 s on the unchanged rig) kept two thirds of their level under this tap and did
+not learn from it; the same is expected here. *Disturbance 0.45:* mean stretch 8 to 14 s in the first quarter
+hour (the 14 four-hour brains kept a fifth, 6.6 of 33.5 s), the last quarter hour not under the first and less
+than a fifth above it. What would count against the hold: fewer than half the taps survived, or a brain that
+falls to under 3 s and stays there.
+
+Result (2026-12-28; `b20_ctl`, `b20_tap` on the second machine, `b20_d45` on the first; 20 brains, one hour
+each; every stretch read from the `HOLD` lines).
+
+| arm | mean stretch by quarter hour | typical stretch, first and last quarter | last-third typical value per brain | the rules' ask; cart at its limit |
+|---|---|---|---|---|
+| unchanged | 42.2, 40.7, 39.9, 37.7 s | 58.7, 42.2 s | 9 of 20 at the cap, lowest 12.7 s | 1.5 to 2.2; 0.06 to 0.21 of ticks |
+| tap of 0.3 rad/s every 5 s | 14.0, 12.9, 11.9, 12.1 s | 10.6, 10.2 s | 5.6 to 18.4 s | 1.5 to 2.4; 0.07 to 0.22 |
+| disturbance 0.45 | 4.3, 3.5, 3.4, 3.4 s | 3.2, 2.3 s | 1.4 to 6.2 s, ten brains under 2.5 s | 1.5 to 3.3; 0.10 to 0.30 |
+
+Taps: of 13 136 taps met, 4 614 ended the stretch within 1.5 s: 0.65 survived. On the unchanged rig 0.02 of the
+same windows end a stretch.
+
+Against the predictions.
+- *Unchanged: narrowly failed.* The mean is in the range written for three quarters and a hair under it in the
+  fourth (37.7 against 38); nine brains are at the cap where at least 11 were predicted. The mean slides
+  through the hour; the continuation below asks whether that goes on.
+- *Taps: half held.* The level is as written (12 to 14 s, the last quarter within a fifth of the first, no brain
+  under 3 s). Survival is not: two taps in three, where four in five were predicted. A tap ends a stretch 17
+  times as often as the same window does with no tap, and the brains learn nothing about the taps in an hour,
+  as stage D8's brains did not. The brains keep a third of their level (stage D8's kept two thirds of a level
+  five times lower: 6.3 of 9 s).
+- *Disturbance 0.45: failed, and on the side that counts against the hold.* The brains start at 4.3 s, a tenth
+  of the unchanged level where a fifth to a third was written, slide to 3.4 s and half of them end under 2.5 s.
+  The lever landed (the estimate's gain moved from 0.73 to 0.81 and stays consistent, the upper link's rate
+  error rises from 0.06 to 0.08 rad/s). The four-hour brains without today's second correction kept 6.6 s on
+  this rig and climbed to 7.7 s; these, seven times better at 0.3, are worse at 0.45. The ask climbs past the
+  2.7 at which stretches shorten in several brains (up to 3.3) and the cart is at its limit on up to 0.30 of
+  ticks: the growth of the ask that the second correction stopped at 0.3 returns at 0.45.
+
+Verdict for the (d) test: `PARTIAL`. Recovery from a sudden event is shown at two taps in three, with no
+collapse and no learning. The hold is fitted to the roughness it was raised in: half as much again leaves a
+tenth of it, and an hour of life there does not win any back. Claimed: 20 newborn brains learn to hold two
+links to the cap in the world they are raised in. Not claimed: a margin against a rougher world. Not yet
+tried, and what would say whether this is a property of the brain or of its upbringing: 20 newborns raised at
+0.45 from birth (the newborns raised under taps in stage D8 ended where tapped veterans did), and a slower
+return to 0.3 after the hour at 0.45, to read whether the hour cost anything.
+
+*Predicted before it ran: back to the world they were raised in* (`b20_back`: `b20_d45`'s saved brains, one
+hour at disturbance 0.3, worlds seed + 7000; the recovery half of the test). Prediction: the hour at 0.45 cost
+little, mean stretch 25 to 40 s in the first quarter hour and at least 35 s in the last; the brains whose ask
+passed 2.7 come back slowest. A mean under 20 s in the last quarter would say a rougher hour damages the
+memory and does not only exceed it.
+
+Result (2026-12-28; `b20_back`, 20 brains, one hour): mean stretch by quarter hour 23.4, 25.5, 26.8, 28.1 s
+(typical 15.8, 18.8, 20.0, 21.8 s); six brains at the cap in the last third, the lowest at 7.4 s; the ask back
+to 1.5 to 2.3 in every brain (it had reached 2.1 to 3.3 at 0.45). The prediction failed in size and held in
+direction: the first quarter is just under the range written (23.4 against 25) and the last is 28 s where at
+least 35 was written, above the 20 s that would have said damage without return. The rough hour cost about a
+third of the level (28 against 38 to 42 s on the unchanged arm) and the brains win it back at about 1.6 s a
+quarter hour, rising in every quarter. So the (d) test reads: a rougher world exceeds the hold and moves the
+memory; returned to their own world the brains recover, slowly, as they learned. Verdict unchanged, `PARTIAL`,
+with the recovery half now shown in direction and not yet to the full level (one hour).
+
+*Added while the third arm ran, predicted before it ran: the unchanged arm carried two hours further*
+(`b20_ctl2`, from `b20_ctl`'s saved brains, worlds seed + 7000). The unchanged arm's mean stretch read 42.2,
+40.7, 39.9, 37.7 s by quarter hour, a slide of about three standard errors after six level half hours in the
+life. Prediction: it is the new worlds and chance, and the mean over the next two hours sits between 36 and
+44 s with no half hour under 34 s. A mean that goes on down below 34 s would say the brains decline in their
+seventh to ninth hour, and the claim of a level curve would stop at six hours.
+
+Result (2026-12-28; `b20_ctl2`, 20 brains, hours eight and nine of their lives): the prediction held. Mean
+stretch by half hour 38.3, 39.6, 41.2, 42.0 s, typical 44.5, 48.3, 53.9, 53.4 s; 11 of 20 brains at the cap in
+the last third and the lowest at 30.1 s (24.4 s at six hours); the ask 1.6 to 2.2. The slide in the seventh
+hour does not go on. Over nine hours the mean sits between 38 and 44 s from hour three and the weakest brain
+rises.
+
 *In flight, predicted before it ran: a second world seed* (`life_i2w`: six newborns, four hours, the same flags,
 `--world_seed 1000`, so each brain meets a world no first-seed brain met). Prediction: the same shape, every
 brain improving through the life and the typical stretch above 15 s at four hours. A brain that stalls below 5 s
@@ -5288,4 +5370,107 @@ brain's own acting life and not from the babble; (b) the outcome learned separat
 the upright band, so an arrival is forecast from arrivals. The mark for either is the readings' own 0.9. This
 also says what the planner's goal looks like in the holder's terms before any planner exists: bring the pole to
 upright with the cart slow and near the middle.
+
+**Stage F1, the two changes (2026-12-28, written before the runs).** Both are options of the instrument, off by
+default; with both off the bench reproduces the table above to the digit (0.705, -0.472; ranking 0.712). The
+bench now prints the ranking itself, and the yardstick beside it: the three readings at the arrival (pole rate,
+cart place, cart rate, each over its median) summed rank held over passed at 0.94, the cart's rate alone 0.91.
+All four arms below run 660 s acting with the first 60 s unscored (`--warm 60`), so each is scored on the same
+ticks.
+
+- *(a) Spreads from the acting life* (`--spread acting`: the spread of each reading over the first 60 acting
+  seconds, in place of the babble's). The bench prints both sets of spreads; if the acting spreads of the cart's
+  place and rate are within a factor of 1.5 of the babble's the lever changes nothing and the diagnosis above
+  was wrong (`TAUTOLOGY`). Prediction: they are at least twice as fine, the ranking at arrivals rises from 0.71
+  to at least 0.80, and the error removed at arrivals stays below zero, because a situation's number is still
+  learned over every entry.
+- *(b) Arrivals learned on their own* (`--arrival_own 1`: a situation keeps a second number, what followed the
+  arrivals into it, drawn toward the arrivals' base rate with a prior of 10; an arrival is forecast from it).
+  Prediction: the error removed at arrivals turns positive, above 0.1, and the ranking reaches 0.80 in the
+  second half of each life. The risk is thin data: about 50 arrivals a brain spread over the situations met at
+  an arrival, so most numbers sit near the base rate; the forecast then removes about nothing and ranks no
+  better than before.
+- *Both.* If each helps, together at least 0.85 and the error removed above 0.2. The mark for the gate stays
+  the readings' own 0.9.
+
+Result (2026-12-28; `~/xaq_pcart_runs/f1/g_*.out`; 20 brains, 829 arrivals, 652 held, 177 passed).
+
+| arm | situations a brain | all entries: error removed | arrivals: error removed | ranks held over passed | second half of each life |
+|---|---|---|---|---|---|
+| neither (same ticks) | 64 | 0.695 | -0.29 | 0.70 | 0.75 |
+| (a) spreads from the acting life | 110 | 0.661 | -0.53 | 0.71 | 0.76 |
+| (b) arrivals learned on their own | 64 | 0.695 | 0.00 | 0.57 | 0.63 |
+| both | 110 | 0.661 | 0.00 | 0.58 | 0.64 |
+| yardstick: the three readings summed | | | | 0.94 | 0.93 |
+
+- *(a)* The lever is live and is not a tautology: the acting spreads are 3.5 times finer for the cart's place
+  (0.045 against 0.156 m), 2.6 times for its rate (0.23 against 0.60 m/s) and 5 times for the pole's rate, and
+  the brain earns 110 situations in place of 64. The prediction failed all the same: the ranking at arrivals
+  does not move (0.70 to 0.71). `NULL` in this context (600 s lives, about 50 arrivals a brain). The medians of
+  held and passed arrivals now sit one to three spreads apart, so they do fall in different situations; finer
+  situations were not what was missing.
+- *(b)* The risk written beforehand is what happened. The forecast is the arrival base rate to three places
+  (error removed 0.00), and it ranks worse than the diluted number did. With about 50 arrivals a brain spread
+  over the situations met at an arrival and a prior of 10, no situation's arrival number leaves the base rate.
+  `NULL` in this context, for the same reason: thin data.
+- *What the two say together.* The three readings rank at 0.94 with no learning at all because one monotone
+  form (slower and nearer is better) is shared by every arrival of every brain. A table with a number per
+  situation has to earn each cell from its own visits, and 50 arrivals a life do not fill the cells; making the
+  cells finer (a) or giving arrivals cells of their own (b) both spend the same 50 arrivals more thinly.
+
+*Predicted before it runs: a life six times as long* (the same four arms at 3660 s, about 300 arrivals a brain;
+`h_*.out`). If thin data is the reason, the second-half ranking rises with the length of the life: arm (b) from
+0.63 to above 0.75 and its error removed above 0.05; the diluted number of the first arm moves little (it is not
+short of entries, it is diluted). If (b) stays near 0.6 at six times the arrivals, thin data is not the reason
+and the per-situation table is the wrong form for this forecast.
+
+Result (2026-12-28; `h_*.out`; 20 brains, an hour each, 5100 arrivals, 3935 held, 1165 passed; second half of
+each life).
+
+| arm | arrivals: error removed, one number / a rule per situation | ranks held over passed, one number / a rule |
+|---|---|---|
+| neither | 0.03 / 0.11 | 0.83 / 0.86 |
+| (a) spreads from the acting life | -0.37 / -0.05 | 0.83 / 0.88 |
+| (b) arrivals learned on their own | 0.11 / (not built for the rule) | 0.80 |
+| both | 0.10 | 0.80 |
+| yardstick: the three readings summed | | 0.96 |
+
+The prediction held: arm (b) goes from 0.63 to 0.80 with six times the arrivals and its error removed from 0.00
+to 0.11. Thin data was the reason. The part of the prediction that failed is that the first arm would move
+little: every arm rises with the length of the life, the diluted number from 0.75 to 0.83 and the rule per
+situation from 0.75 to 0.86 (0.88 on the finer situations of (a)). So the outlook is a learned thing with a
+slow curve of its own, about 300 arrivals a brain to get from 0.7 to the mid 0.8s, and the levers' first
+verdicts were verdicts on ten-minute lives. Where each stands at an hour: (a) gives the best ordering and the
+worst sizes (its numbers rank well and sit far from what followed); (b) gives the best sizes and orders a
+little worse than the diluted number, which has ten times the entries behind it. None reaches the mark of 0.9.
+
+*Predicted before it runs: (b) with the rule* (`i_*.out`: the situation's rule fitted over its arrivals once it
+has 24 of them; an hour, with and without (a)). It joins what each half did best. Prediction: second-half
+ranking at least 0.88 and error removed at least 0.2. If it does no better than (b) alone, 24 arrivals a
+situation are still too few for six weights and the arrival forecast is left as the number of (b).
+
+Result (2026-12-28; `i_*.out`, the same 5100 arrivals).
+
+| arrivals forecast by the situation's rule over its own arrivals | error removed | ranks held over passed, second half of each life |
+|---|---|---|
+| (b) with the rule, spreads from the babble | 0.20 | 0.87 |
+| (b) with the rule, spreads from the acting life (a) | 0.14 | 0.83 |
+
+The size held (0.20 against a mark of 0.2) and the ordering fell a hair short (0.87 against 0.88). It is the
+best forecast of the stage on both counts taken together: the diluted rule orders as well (0.86) and removes
+half as much error (0.11). The finer situations of (a) hurt here, because they spread the same arrivals over
+more situations and fewer of them reach the 24 a rule needs.
+
+**Verdict for stage F1, revised.** The holder's outlook at an arrival is a learned forecast with a slow curve:
+at ten minutes of life it ranks held over passed at 0.7 and removes none of the base rate's error; at an hour,
+learned from arrivals with a rule per situation, 0.87 and a fifth of the error. The mark of 0.9 (the brain's own
+cart rate, read with no learning) is not reached at an hour and the curve had not levelled. `PARTIAL`, close:
+the gate of §14.3 is met in size and nearly in order, in mature brains only. Per lever: (a) spreads from the
+acting life, `NULL` at ten minutes and a small cost with (b) at an hour; kept off; retry if a later stage finds
+situations near upright too coarse for the planner's goal. (b) arrivals learned on their own, `NULL` at ten
+minutes, `WORKING` at an hour with the rule; this is the form the holder's bid takes in stage F3. What this
+costs stage F3: a newborn holder's bid says little for its first several hundred arrivals, so the arbiter
+needs the planner to deliver arrivals before the holder can rate them, and the first read of F3 is how the bid's
+ranking grows over a life. Not tried, and the natural next lever if the bid proves too slow: a rule shared
+across neighbouring situations, since the yardstick shows one form serves every arrival.
 

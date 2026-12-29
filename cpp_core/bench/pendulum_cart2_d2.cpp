@@ -216,6 +216,8 @@ int main(int argc, char** argv) {
         seed_late.push_back(quantile(o.late, 0.5));
         capped += o.capped; up += o.up / c.seeds; effort += o.effort / c.seeds; err += o.err / c.seeds; rs += o.rate_scale / c.seeds;
     }
+    // An instrument: with D2_HOLDS set, every finished stretch, for reading what a tap did to it (plan 13.2).
+    if (std::getenv("D2_HOLDS")) for (int s = 0; s < c.seeds; ++s) for (auto const& e : outs[s].ends) std::fprintf(stderr, "HOLD %d %.2f %.2f\n", c.seed_list[s], e.first, e.second);
     if (per_seed) for (int s = 0; s < c.seeds; ++s) {
         auto const& o = outs[s];
         if (c.o.rate_filter || c.rate_err) std::fprintf(stderr, "seed %2d  rate against the true rate, rad/s rms: acting side %.3f %.3f, encoder %.3f %.3f; against the true change over the tick: acting side %.3f %.3f, encoder %.3f %.3f\n", c.seed_list[s], o.rerr[0], o.rerr[1], o.rerr[2], o.rerr[3], o.rerr[4], o.rerr[5], o.rerr[6], o.rerr[7]);
