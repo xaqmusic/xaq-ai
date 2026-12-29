@@ -12,6 +12,8 @@
 //   goal         per situation, the mean of the holder's bid read while there.
 //   value        the larger of the holder's bid there and the best edge's expected value, `gamma` a step.
 //   route        the chain of best edges to a situation whose value is the holder's bid.
+//   worth        per situation, what the holder's bid went on to be after the planner was there: a running average over
+//                the following `kWorth` ticks, learned at each change of situation from the one entered.  A record, read only.
 //   rolled rule  (set_roll, off by default) per situation, a linear rule for the change of the state over `block` ticks
 //                given the state and the mean command; rolled over seconds on the commands that were sent, from the
 //                state `reach` ticks ago, and scored against what came.  A rule learns a step only once the step is
@@ -64,8 +66,12 @@ public:
 
     // The rolled rule, off by default: block ticks a step.
     void set_roll(int block) { block_ = std::max(0, block); if (block_ > 0) hist_.assign(kReach + block_ + 1, Hist{}); }
+    // Off by default: a roll passing a situation with no rule takes the rule of the nearest situation that has one.
+    void set_borrow(bool on) { borrow_ = on; }
     void set_late(bool late) { late_ = late; }
-    // moving: only rolls that start with the pole above 1 rad/s and find a rule at every step
+    // moving: only rolls that start with the pole above 1 rad/s, find a rule at every step, and whose real pole stays
+    // beyond 45 degrees of upright up to the scored time (near upright any replay of sent commands diverges, the true
+    // model's included: the commands steadied the real pole, not the rolled one)
     Roll const& roll(int horizon, bool late, bool moving = false) const { return roll_[late ? 1 : 0][moving ? 1 : 0][horizon]; }
 
     void spread_sample(const double* z) { if (frozen_) return; for (int i = 0; i < Z; ++i) ss_[i] += z[i] * z[i]; ++sn_; }
@@ -90,6 +96,14 @@ public:
         if (tok->winner_prototype.size() == Z) { for (int i = 0; i < Z; ++i) n.proto[i] = tok->winner_prototype(i); n.has_proto = true; }
         if (block_ > 0) rolled(v, u);
         if (goal) { n.gn += 1; n.g += (bid - n.g) / std::min(n.gn, 500.0); }
+        // worth: on leaving a situation, it learns from the mean bid over the stay and the worth of the situation entered,
+        // the stay's length setting how much each counts (a stay of `kWorth` ticks leaves about a third to what comes after)
+        if (goal && prev_ >= 0 && prev_ != node_ && stay_n_ > 0) { auto it = nodes_.find(prev_); if (it != nodes_.end()) { Node& a = it->second; a.wn += 1;
+            const double keep = std::pow(1.0 - 1.0 / kWorth, stay_n_);
+            a.w += ((1.0 - keep) * stay_bid_ / stay_n_ + keep * n.w - a.w) / std::min(a.wn, 100.0); } }
+        if (!goal || prev_ != node_) { stay_bid_ = 0; stay_n_ = 0; }
+        if (goal) { stay_bid_ += bid; stay_n_ += 1; }
+        prev_ = goal ? node_ : -1;
         if (last_ >= 0 && node_ != last_ && dwell_n_ > 0 && nodes_.count(last_)) step(last_, node_, dwell_u_ / dwell_n_, dwell_n_);
         if (node_ != last_) { dwell_u_ = 0; dwell_n_ = 0; }
         dwell_u_ += u; dwell_n_ += 1; last_ = node_;
@@ -98,10 +112,12 @@ public:
     }
 
     // A hand was on the rig: the step in progress is not one the command made.
-    void handled() { last_ = -1; dwell_u_ = 0; dwell_n_ = 0; ++epoch_; }
+    void handled() { last_ = -1; dwell_u_ = 0; dwell_n_ = 0; ++epoch_; prev_ = -1; stay_bid_ = 0; stay_n_ = 0; }
 
     double value() const { return value_of(node_); }
     double value_of(int node) const { auto it = nodes_.find(node); return it == nodes_.end() ? 0.0 : it->second.v; }
+    double worth() const { return worth_of(node_); }
+    double worth_of(int node) const { auto it = nodes_.find(node); return it == nodes_.end() ? 0.0 : it->second.w; }
     double goal_of(int node) const { auto it = nodes_.find(node); return it == nodes_.end() ? 0.0 : it->second.g; }
     int situation() const { return node_; }
     int nodes() const { return nodes_n_; }
@@ -126,15 +142,15 @@ public:
 
 private:
     struct Edge { double n = 0, mu = 0, s2 = 0, dwell = 0; };
-    struct Node { double g = 0, gn = 0, v = 0; int best = -1; double un = 0, um = 0, us2 = 0; std::unordered_map<int, Edge> out;
+    struct Node { double g = 0, gn = 0, v = 0, w = 0, wn = 0; int best = -1; double un = 0, um = 0, us2 = 0; std::unordered_map<int, Edge> out;
                   double proto[Z] = {}; bool has_proto = false; std::vector<PendulumCartRls> f; };
     struct Hist { float z[Z] = {}; float u = 0; int node = -1; int64_t epoch = -1; };
     static constexpr int kReach = 150;      // ticks: the longest roll scored, and how old a step is before it is learned
 
     Hist& at(int64_t t) { return hist_[static_cast<size_t>(t % static_cast<int64_t>(hist_.size()))]; }
-    const Node* nearest(const double* s) const {
+    const Node* nearest(const double* s, bool ruled = false) const {
         const Node* b = nullptr; double bd = 1e300;
-        for (auto const& kv : nodes_) { if (!kv.second.has_proto) continue; double d = 0; for (int i = 0; i < Z; ++i) { const double e = s[i] - kv.second.proto[i]; d += e * e; } if (d < bd) { bd = d; b = &kv.second; } }
+        for (auto const& kv : nodes_) { if (!kv.second.has_proto) continue; if (ruled && (kv.second.f.empty() || kv.second.f[0].n < 30.0)) continue; double d = 0; for (int i = 0; i < Z; ++i) { const double e = s[i] - kv.second.proto[i]; d += e * e; } if (d < bd) { bd = d; b = &kv.second; } }
         return b;
     }
     double mean_u(int64_t from, int64_t to) { double m = 0; for (int64_t t = from + 1; t <= to; ++t) m += at(t).u; return m / static_cast<double>(to - from); }
@@ -153,13 +169,14 @@ private:
         // roll from the state `reach` ticks ago on the commands that were sent
         if (tick_ % 25 != 0 || at(t0).epoch != epoch_ || at(t0).epoch < 0) return;
         double s[Z]; for (int i = 0; i < Z; ++i) s[i] = at(t0).z[i];
-        const double c0 = at(t0).z[1] / scale_[1]; int k = 0; bool blind = false; const bool moving = std::abs(at(t0).z[2] / scale_[2]) >= 1.0;
+        const double c0 = at(t0).z[1] / scale_[1]; int k = 0; bool blind = false, away = at(t0).z[1] / scale_[1] <= 0.7071; const bool moving = std::abs(at(t0).z[2] / scale_[2]) >= 1.0;
         for (int b = 1; b * block_ <= kReach && k < kHorizons; ++b) {
-            const Node* n = nearest(s);
+            const Node* n = nearest(s, borrow_);
             if (n && !n->f.empty() && n->f[0].n >= 30.0) { double x[Z + 2]; x[0] = 1.0; for (int i = 0; i < Z; ++i) x[i + 1] = s[i]; x[Z + 1] = mean_u(t0 + (b - 1) * block_, t0 + b * block_);
                 double d[Z]; for (int i = 0; i < Z; ++i) d[i] = n->f[i].predict(x); for (int i = 0; i < Z; ++i) s[i] += d[i]; unit(s); }
             else blind = true;
-            if (b * block_ >= kHorizon[k]) { Hist const& y = at(t0 + kHorizon[k]); for (int cat = 0; cat < 2; ++cat) { if (cat == 1 && (!moving || blind)) break; Roll& r = roll_[late_ ? 1 : 0][cat][k];
+            for (int j = (b - 1) * block_ + 1; j <= b * block_; ++j) if (at(t0 + j).z[1] / scale_[1] > 0.7071) away = false;
+            if (b * block_ >= kHorizon[k]) { Hist const& y = at(t0 + kHorizon[k]); for (int cat = 0; cat < 2; ++cat) { if (cat == 1 && (!moving || blind || !away)) break; Roll& r = roll_[late_ ? 1 : 0][cat][k];
                 const double cy = y.z[1] / scale_[1], sy = y.z[0] / scale_[0], cp = s[1] / scale_[1], sp = s[0] / scale_[0];
                 const double ay = std::atan2(sy, cy), ap = std::atan2(sp, cp); double da = ap - ay; while (da > M_PI) da -= 2 * M_PI; while (da < -M_PI) da += 2 * M_PI;
                 const bool uy = std::abs(ay) < 10.0 * M_PI / 180.0, up = std::abs(ap) < 10.0 * M_PI / 180.0;
@@ -169,6 +186,7 @@ private:
     }
 
 
+    static constexpr double kWorth = 100.0; // ticks: the worth's averaging time, the holder's own outlook window
     static constexpr double kYoung = 4.0;   // dwells an edge's own spread counts as, against the situation's pooled spread
     static constexpr double kPrior = 1.0;   // one unseen outcome of no value, so a single lucky step is not a sure one
 
@@ -225,7 +243,8 @@ private:
     int64_t tick_ = 0; int node_ = -1, last_ = -1, nodes_n_ = 0;
     double dwell_u_ = 0; int dwell_n_ = 0;
     std::unordered_map<int, Node> nodes_; std::vector<Step> steps_;
-    int block_ = 0; bool late_ = false; int64_t epoch_ = 0; std::vector<Hist> hist_; Roll roll_[2][2][kHorizons];
+    int prev_ = -1; double stay_bid_ = 0; int stay_n_ = 0;
+    int block_ = 0; bool late_ = false, borrow_ = false; int64_t epoch_ = 0; std::vector<Hist> hist_; Roll roll_[2][2][kHorizons];
 };
 
 }  // namespace ogma::body

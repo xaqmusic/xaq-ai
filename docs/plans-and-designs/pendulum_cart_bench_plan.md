@@ -5631,3 +5631,96 @@ memory's `recall_inherit`, §13.2), scored on the same table with the "rule at e
 Prediction: the missing share at 3 s falls from 0.61 to under 0.2 and the spread removed over rolls that start
 moving stays above 0.5 at 2 s. Then stage F3: the planner rolls a few command tracks from the present state, grades
 each by the holder's bid where it ends, and bids the best against the holder.
+
+**Coverage: borrowed rules, and what the replay test can and cannot say (2026-12-29; `d_*.out`, `e_*.out`, `f_*.out`;
+`--borrow 1`, off by default; with it off the bench's output is identical to `c_h25_r5.out`).**
+
+First reading, the prediction refuted. With every roll that starts moving counted (12,001 in the second half; a
+rule missing on none), the mean angle error is 9.7, 33, 59 and 73 degrees at 0.5, 1, 2 and 3 s. The 7 degrees at
+2 s above was the selected set, as its caveat allowed.
+
+The yardstick that explains it (an instrument: the true model without the room's pushes, started from the brain's
+own reading 3 s earlier and given the commands that were sent). On the same rolls it is off by 7.7, 42, 66 and 78
+degrees. Checked on a rig with no pushes at all: 8, 46, 67, 77. Near upright any replay of recorded commands
+diverges, the true model's included, because a reading error of a tenth of a degree grows about three-hundred-fold
+in a second there and the commands were steadying the real pole, not the replayed one. The replay score is blind
+near upright. (The selected set scored well there because a rule fitted while the holder holds has the holder's
+correction folded into it: it forecasts "the holder keeps it", which is the closed loop and not the rig.)
+
+The fair test: rolls that start above 1 rad/s, scored only while the real pole has stayed beyond 45 degrees of
+upright, which is the part of the swing the planner would own. Second half of each life, mean angle error in
+degrees (rolls):
+
+| | 0.5 s | 1 s | 2 s | 3 s |
+|---|---|---|---|---|
+| true model without the pushes (the room's floor) | 2.6 (6505) | 4.8 (4626) | 9.8 (2044) | 14.2 (977) |
+| planner's rules, borrowed where missing | 6.2 (6472) | 12.1 (4584) | 18.1 (2038) | 24.0 (990) |
+| the same, first half of the life | 14.7 | 22.9 | 30.4 | 35.8 |
+| the same, babble watched | 6.2 | 11.7 | 19.7 | 23.9 |
+| planner's own rules only (a rule at every step) | 2.4 (2749) | 3.7 (1368) | 4.8 (373) | 5.5 (127) |
+
+- **Through the swing the planner's rules roll to 18 degrees at 2 s, about twice the room's own floor** (10
+  degrees: the random pushes alone move the pole that far from any forecast). The cosine's spread removed at 2 s is
+  0.40 (the mark was 0.5: not met); against the state held still 0.58.
+- **The rolled forecast improves with practice**: 30 degrees at 2 s in the first half hour, 18 in the second. This
+  is the clause of the gate the count graph failed.
+- **Borrowing gives full coverage at a cost**: no roll lacks a rule, and the error is three to four times that of
+  rolls through situations with rules of their own. The rules of rarely visited situations are the weak part.
+  Watching the babble does not change it.
+- Corrected reading of the earlier table: its 3 s figures mixed in time near upright. Away from upright, rules of
+  their own are off by 5 degrees at 2 and 3 s, on the few rolls that have them throughout.
+
+**Stage F2, verdict unchanged: `PARTIAL`, and sufficient to build on.** The planner has a handle, a goal it can see
+a second ahead, and a model that rolls through the swing to within twice the room's floor and gets better with
+practice. Two things carried into F3: a plan is graded on rolls only as far as the edge of the holder's region
+(past it the holder's bid is the forecast, not the roll); and the planner's own commands will visit the swing far
+more than the holder's do, so the rarely visited situations should fill in once it has the cart.
+
+### 14.8 Stage F3: the planner with the cart, and the arbiter (single pole; design 2026-12-29, written before any build)
+
+What F2 changes in §14.2's design. A plan is not a path of best edges; it is a short list of command tracks, each
+rolled forward by the planner's rules from the present state and graded where it ends. Two parts are needed that
+F2 did not have.
+
+- **A grade with a slope far from upright.** The holder's bid is near zero over the whole swing, so a 2 s roll
+  from hanging ends where every candidate scores alike. The count graph's value had a slope but was the planner's
+  optimism (routes of 0.3 s). The replacement is the planner's **worth** of a situation: what the holder's bid
+  went on to be after the planner was there, in fact, as a running average over the following seconds (learned
+  tick by tick from the situation that came next; the averaging time is the holder's own outlook window, 2 s). It
+  is a record, not a chain of best cases, so it cannot invent a shortcut; and it follows whoever is driving, so it
+  rises as the plans improve. A track's grade is the worth of the situation nearest its rolled end.
+- **The tracks.** A handful of command tracks, each a command per tenth of a second over 2 s, carried from step to
+  step, shifted forward, the worst replaced by a varied copy of the best or by a random one. Each is rolled as far
+  as the edge of the holder's region or 2 s. The planner sends the first command of the best track and bids its
+  grade. The random tracks are also the planner's own varied commands, which the swing's rarely visited situations
+  need (§14.7).
+
+The arbiter as in §14.2: each loop bids, the owner keeps the cart until the other leads by a margin taken from the
+running spread of the difference. The holder's bid is its outlook (§14.6). The single-pole brain's rule is one rule
+over the whole circle and keeps learning from all motion, as it does in phase 1; the protection of an idle
+loop's learning is for the two-link holder (F5).
+
+**First, in shadow (one lever, `worth`, read only):** does the worth see an arrival coming better than the count
+graph's value did (0.54, 0.58, 0.65, 0.80 at 3, 2, 1, 0 s before, second half of an hour)? Prediction: the worth
+ranks held over passed at 0.6 or more at 2 s before and 0.7 or more at 1 s before; and at hanging and slow it is
+above the holder's bid there in the brains that swing up and near zero in the three that never leave hanging (a
+record cannot promise what has never happened, which is the limit the random tracks are there to break).
+
+**Result, the worth in shadow (2026-12-29; `h_h25.out`; 20 brains, hour lives, the 25-tick holder drives; every
+other line of the bench's output identical to the run without it).** Learned at each change of situation from the
+mean bid over the stay and the worth of the situation entered. (A first form that learned every tick moved a
+hundredth as fast as intended while the pole stayed in one situation and read near zero everywhere; `g_h25.out`.)
+
+| ranks held over passed, second half | 3 s before | 2 s | 1 s | at the arrival |
+|---|---|---|---|---|
+| count graph's value (§14.7) | 0.54 | 0.58 | 0.65 | 0.80 |
+| worth | 0.58 | 0.58 | 0.68 | 0.75 |
+
+- The prediction (0.6 at 2 s, 0.7 at 1 s) is narrowly not met: 0.58 and 0.68. The worth sees an arrival coming
+  about as well as the count graph's value did, and not better.
+- At hanging and slow it behaves as predicted: 0.05 to 0.18 in the brains that swing up, where the holder's own
+  bid is 0.00 to 0.11, and 0.00 to 0.02 in the brains that rarely or never leave hanging. So it has a slope from
+  hanging toward upright where the holder's bid has none, and it promises nothing that has not happened.
+- Verdict: `PARTIAL`, kept as the grade of a rolled track's end for stage F3. Its limit is on record before the
+  build: in a brain that has never been upright the worth is flat, and only the planner's random tracks can
+  change that.
