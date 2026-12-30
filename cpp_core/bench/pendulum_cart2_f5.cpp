@@ -46,6 +46,7 @@ using Planner2 = PendulumCartPlannerT<8, 2>;
 
 struct Cfg { std::string resume; int seeds = 20, jobs = 16, arb = 0, tracks = 16, roll = 5, within = 100, world = 7000; bool tie = false, accrue = false, per_seed = false, near = false, rest = false, gentle = false; int track = 20;
              double seconds = 1800, warm = 60, knock = 5, wait = 20, catch_s = 0.5, hand_until = -1, mie = 0.1, plan_mie = 0.1, disturbance = 0.3, kick = 0, shadow = 300, bar = -1; int guard = 0;
+             bool search = false; int s_hold = 0, s_model = 0, s_grade = 0, s_step = 0, s_cands = 48; double s_thr = 50, s_lead = 0;
              bool release = false, freeze = false; double success = 3, limit = 8, step = 1.1, level0 = 2; };
 
 struct Out {
@@ -98,6 +99,42 @@ Out run(Cfg const& c, int seed) {
         if (c.freeze && !s.reload_brain(file)) { std::fprintf(stderr, "seed %d: the brain file could not be read again\n", seed); std::exit(3); }
         const double t1 = std::max(-M_PI, std::min(M_PI, level * lot.normal())), t2 = std::max(-M_PI, std::min(M_PI, level * lot.normal()));
         s.release(t1, t2); rel_age = 0; rel_far = false; rel_open = true; rel_third = third; rel_wide = std::max(std::fabs(t1), std::fabs(t2)); };
+    // §14.11: the search.  True parts read the rig and its equations: instruments, never the brain's.
+    constexpr int SB = 5, SNB = 10, SH = 75;
+    struct Cand { int k = 0; double u[SNB] = {}; double cost = 0, bid = 0; };
+    PendulumCart2Reference ref(p); PendulumCart2Params pm = p; pm.disturbance = 0.0; PendulumCartRng srn(555 + seed);
+    PendulumCartArbiter judge2; judge2.tie_to_planner = true; judge2.accrue = true;
+    Cand sbest; double s_u = 0; bool s_drive = false; double zs[8] = {};
+    auto wrapa = [](double a) { return std::remainder(a, 2.0 * M_PI); };
+    auto true_worth = [&](double th1, double th2, double w1, double w2, double x, double v, int ticks, uint64_t hits) {
+        PendulumCart2 m(pm); m.reset(th1, th2, w1, w2, x, v);
+        for (int i = 0; i < ticks; ++i) { auto const& t = m.truth(); m.step(ref.command(wrapa(t.theta1), wrapa(t.theta2), t.omega1, t.omega2, t.x, t.v)); }
+        auto const& t = m.truth(); const double q[6] = {wrapa(t.theta1), wrapa(t.theta2), t.omega1, t.omega2, t.x, t.v};
+        double cst = 0; for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) cst += q[i] * ref.cost_to_go(i, j) * q[j];
+        return cst + 1e3 * static_cast<double>(m.stop_hits() + hits); };
+    auto s_eval = [&](Cand& cd) {
+        double h[6]; uint64_t hits = 0;                                    // the hand-over state: both angles from upright, both rates, the cart's place and rate
+        if (c.s_model == 0) { PendulumCart2 m(pm); auto const& t = s.rig().truth(); m.reset(t.theta1, t.theta2, t.omega1, t.omega2, t.x, t.v);
+            for (int i = 0; i < cd.k * SB; ++i) m.step(cd.u[i / SB]);
+            auto const& e = m.truth(); h[0] = e.theta1; h[1] = e.theta2; h[2] = e.omega1; h[3] = e.omega2; h[4] = e.x; h[5] = e.v; hits = m.stop_hits(); }
+        else { double q[8]; for (int i = 0; i < 8; ++i) q[i] = zs[i] * plan.scale(i);
+            for (int b = 0; b < cd.k; ++b) if (!plan.rule_step(q, cd.u[b] / p.accel_max)) { cd.cost = 1e12; cd.bid = 0; return; }
+            for (int i = 0; i < 8; ++i) q[i] /= plan.scale(i);
+            h[0] = std::atan2(q[0], q[1]); h[1] = std::atan2(q[2], q[3]); h[2] = q[4]; h[3] = q[5]; h[4] = q[6]; h[5] = q[7]; }
+        const double zz[8] = {std::sin(h[0]), std::cos(h[0]), std::sin(h[1]), std::cos(h[1]), h[2], h[3], h[4], h[5]};
+        cd.bid = rule.outlook_at(zz);
+        cd.cost = c.s_grade == 0 ? true_worth(h[0], h[1], h[2], h[3], h[4], h[5], SH - cd.k * SB, hits) : -cd.bid; };
+    auto s_search = [&](bool free_only) {
+        Cand keep = sbest; if (keep.k > 0) { for (int i = 0; i + 1 < SNB; ++i) keep.u[i] = keep.u[i + 1]; --keep.k; } s_eval(keep);
+        Cand now; s_eval(now); if (now.cost <= keep.cost) keep = now;
+        (void)free_only;
+        for (int round = 0; round < 2; ++round) { Cand rb = keep;
+            for (int i = 0; i < c.s_cands; ++i) { Cand x = keep;
+                if (round == 0 || i % 2) { x.k = 1 + static_cast<int>(srn.uniform() * SNB); for (int b = 0; b < SNB; ++b) x.u[b] = (srn.uniform() < 0.5 ? (srn.uniform() < 0.5 ? -1.0 : 1.0) : 2.0 * srn.uniform() - 1.0) * p.accel_max; }
+                else { if (x.k == 0) x.k = 1 + static_cast<int>(srn.uniform() * 3); for (int b = 0; b < SNB; ++b) x.u[b] = std::max(-p.accel_max, std::min(p.accel_max, x.u[b] + 4.0 * srn.normal())); }
+                s_eval(x); if (x.cost < rb.cost) rb = x; }
+            keep = rb; }
+        sbest = keep; };
     const size_t holds0 = s.holds().size(), swings0 = s.swings().size();
     Out r; bool was_far = true; int64_t ups = 0; size_t seen_swings = swings0; int ret_run = 0;
     std::vector<float> bidp(TR, 0.0f), bidh(TR, 0.0f); std::vector<char> sw(TR, 0);
@@ -109,7 +146,7 @@ Out run(Cfg const& c, int seed) {
             if (won || lost) { ++r.rel[rel_third]; r.lvl[rel_third].push_back(level * 180.0 / M_PI);
                 if (won) { ++r.rel_ok[rel_third]; r.rel_far_ok[rel_third] += rel_far; r.widest[rel_third] = std::max(r.widest[rel_third], rel_wide * 180.0 / M_PI); }
                 level = std::max(0.5 * M_PI / 180.0, std::min(M_PI, won ? level * c.step : level / c.step)); }
-            if (!rel_open || won || lost) { let_go(th); rule.handled(); plan.handled(); was_far = false; }
+            if (!rel_open || won || lost) { let_go(th); rule.handled(); plan.handled(); was_far = false; sbest = Cand{}; s_drive = false; }
             ++rel_age; if (!s.held()) rel_far = true;
         }
         if (!s.held()) kicks_done = 0;
@@ -126,6 +163,18 @@ Out run(Cfg const& c, int seed) {
         const int was = owner, said = judge.decide(rule.outlook(), pl.bid);
         owner = t < static_cast<int>(c.shadow * hz) ? 0 : c.arb == 1 ? said : c.arb == 2 ? (swing ? 1 : 0) : 0;
         if (owner == 1) s.drive_next(pl.u * p.accel_max);
+        if (c.release && c.s_lead > 0 && rel_age <= static_cast<int64_t>(c.s_lead * hz)) { auto const& tr = s.rig().truth(); s.drive_next(ref.command(wrapa(tr.theta1), wrapa(tr.theta2), tr.omega1, tr.omega2, tr.x, tr.v)); owner = 1; }
+        if (c.search && t >= static_cast<int>(c.shadow * hz)) {
+            if (t % SB == 0) { for (int i = 0; i < 8; ++i) zs[i] = z[i];
+                bool may = true;
+                if (c.s_step == 0) { auto const& tr = s.rig().truth(); may = true_worth(tr.theta1, tr.theta2, tr.omega1, tr.omega2, tr.x, tr.v, SH, 0) >= c.s_thr; }
+                if (!may) { sbest = Cand{}; s_drive = false; }
+                else { s_search(false);
+                    if (c.s_step == 1) may = judge2.decide(rule.outlook(), sbest.bid) == 1;
+                    s_drive = may && sbest.k > 0; s_u = s_drive ? sbest.u[0] : 0.0; } }
+            if (s_drive) { s.drive_next(s_u); owner = 1; }
+            else if (c.s_hold == 1) { auto const& tr = s.rig().truth(); s.drive_next(ref.command(wrapa(tr.theta1), wrapa(tr.theta2), tr.omega1, tr.omega2, tr.x, tr.v)); }
+        }
         r.hand_overs += owner != was;
         if (swing) { r.swing_ticks += 1; r.swing_planner += owner; } else { r.held_ticks += 1; r.held_planner += owner; }
         bidp[t] = static_cast<float>(pl.bid); bidh[t] = static_cast<float>(rule.outlook()); sw[t] = swing;
@@ -168,6 +217,14 @@ int main(int argc, char** argv) {
         else if (a == "--wait") c.wait = std::atof(val());
         else if (a == "--bar") c.bar = std::atof(val());        // an instrument: placed starts are counted as held at this age, not the knock's
         else if (a == "--catch") c.catch_s = std::atof(val());
+        else if (a == "--search") c.search = std::atoi(val()) != 0;     // §14.11: free blocks, then the holder; each part true (0, an instrument) or learned (1)
+        else if (a == "--s_hold") c.s_hold = std::atoi(val());           // an instrument: 1 = the true regulator in the holder's place whenever the search does not drive
+        else if (a == "--s_lead") c.s_lead = std::atof(val());           // an instrument: the true regulator has the cart for this many seconds after each release, then the holder
+        else if (a == "--s_model") c.s_model = std::atoi(val());
+        else if (a == "--s_grade") c.s_grade = std::atoi(val());
+        else if (a == "--s_step") c.s_step = std::atoi(val());
+        else if (a == "--s_cands") c.s_cands = std::atoi(val());
+        else if (a == "--s_thr") c.s_thr = std::atof(val());
         else if (a == "--release") c.release = std::atoi(val()) != 0;   // §14.10: a life of releases at a level set by the brain's own recoveries
         else if (a == "--freeze") c.freeze = std::atoi(val()) != 0;     // a lever: the holder is read back from its file at every release
         else if (a == "--success") c.success = std::atof(val());

@@ -18,6 +18,7 @@
 #include <Eigen/Dense>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 #include <deque>
@@ -89,10 +90,11 @@ public:
         bus_.end_tick();
         auto tok = std::dynamic_pointer_cast<const ogma::RealityToken>(bus_.last_value("reality.pcart.outlook"));
         if (!tok) { node_ = -1; return -1; }
-        for (int id : tok->pruned_ids) { alive_.erase(id); nodes_.erase(id); }
+        for (int id : tok->pruned_ids) { alive_.erase(id); nodes_.erase(id); proto_.erase(id); }
         node_ = tok->winner_id; nodes_n_ = tok->node_count; tle_ = tok->tle;
         if (node_ >= 0) {
             alive_[node_] = true;
+            if (tok->winner_prototype.size() == Z) { auto& pr = proto_[node_]; for (int i = 0; i < Z; ++i) pr[i] = tok->winner_prototype(i); }
             x_[0] = 1.0; for (int i = 0; i < Z; ++i) x_[i + 1] = v(i);
             if (node_ != last_) push(false);
         }
@@ -127,6 +129,16 @@ public:
         if (!local_ || it->second.went < 4.0 * (Z + 1)) return flat;           // a rule needs a few entries per weight
         return std::min(1.0, std::max(0.0, it->second.r.predict(x_)));
     }
+    // Plan 14.11 (read-only): the outlook for a state that is not the present one, from the nearest situation.
+    double outlook_at(const double* z) const {
+        double v[Z + 1]; v[0] = 1.0; for (int i = 0; i < Z; ++i) v[i + 1] = (angle_only_ && i >= 2) ? 0.0 : z[i] * scale_[i];
+        int best = -1; double bd = 1e300;
+        for (auto const& kv : proto_) { double d = 0; for (int i = 0; i < Z; ++i) { const double e = v[i + 1] - kv.second[i]; d += e * e; } if (d < bd) { bd = d; best = kv.first; } }
+        auto it = nodes_.find(best); if (it == nodes_.end()) return base_;
+        const double flat = (it->second.o * it->second.went + base_ * 10.0) / (it->second.went + 10.0);
+        if (!local_ || it->second.went < 4.0 * (Z + 1)) return flat;
+        return std::min(1.0, std::max(0.0, it->second.r.predict(v)));
+    }
     Score const& score_all() const { return all_; }
     Score const& score_probe() const { return probe_; }
     double base() const { return base_; }
@@ -145,6 +157,7 @@ private:
     int64_t tick_ = 0, cum_up_ = 0; int node_ = -1, last_ = -1, nodes_n_ = 0; double tle_ = 0;
     double base_ = 0, probe_base_ = 0; int64_t base_n_ = 0, probe_n_ = 0;
     std::deque<Open> open_; std::unordered_map<int, Node> nodes_; std::unordered_map<int, bool> alive_;
+    std::unordered_map<int, std::array<double, Z>> proto_;
     Score all_, probe_; bool arrival_own_ = false; double prior_a_ = 10.0; std::vector<Pair> pairs_;
 };
 using PendulumCartOutlook = PendulumCartOutlookT<5>;

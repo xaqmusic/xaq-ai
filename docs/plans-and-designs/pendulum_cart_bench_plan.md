@@ -6226,3 +6226,110 @@ holder's outlook is low.
 (a) true model, the holder's learned outlook as the worth; (b) the planner's learned rules as the model, true
 worth; (c) both learned, with the yardstick's hand-over rule (planner acts only when the holder's prospect is
 bad). The first that falls to the regulator's edge names the part to work on.
+
+### 14.11 Stage F6c: the true-model search with its parts swapped for learned ones, one at a time (design and predictions written 2026-12-30 before any run)
+
+§14.10 ended with an instrument that works (a search through the true model that hands the links to a regulator)
+and a brain that does not. This stage puts the instrument into the bench beside the finished holder and replaces
+one true part at a time. Everything true here is an instrument and a scaffold, named as such; no arm with a true
+part is a result about the brain. The purpose is to name the part that is missing.
+
+**The form (`--search 1`, default off; the bench is unchanged without it).** Every 5 ticks, on the release
+staircase of §14.10 with the holder frozen:
+
+- *A candidate* is k blocks of free commands (k from 0 to 10, a block 0.1 s), after which the holder has the
+  cart. k = 0 is "the holder now".
+- *The model* carries the present state through the free blocks to the hand-over state.
+  True (`--s_model 0`): the rig's equations without the room's pushes. Learned (`--s_model 1`): the planner's own
+  per-situation rules, as §14.7 built them.
+- *The grade* is the worth of the hand-over state. True (`--s_grade 0`): the linear regulator rolled from that
+  state through the true equations to 1.5 s from now, and its own cost-to-go there (the regulator stands in for
+  the holder, which §14.10 found at the regulator's edge). Learned (`--s_grade 1`): the holder's outlook
+  (§14.6) for that state, read from the nearest of the outlook's own situations.
+- *The step-in rule* says when the search may take the cart. True (`--s_step 0`): only when the regulator rolled
+  from the present state ends badly (cost-to-go over 50, the instrument's own constant; 5 to 500 gave the same
+  picture in §14.10). Learned (`--s_step 1`): the arbiter of §14.8 with accrual and the tie rule, the holder
+  bidding its outlook now and the planner the outlook of its chosen hand-over state.
+- The search: the last best plan shifted, the holder-now plan, then two rounds of 48 candidates (random, and
+  varied copies of the best).
+
+**Arms** (20 six-hour brains, 1800 s, the holder alone for the first 300 s, `--guard 3 --release 1 --freeze 1`):
+all true; learned grade only; learned model only; learned step-in only; all three learned. The reference is the
+holder alone at 5.2° (§14.10).
+
+**Read-outs.** The level in the last third; releases recovered after a link passed 45°; the search's share of the
+ticks. *Blind spots:* the level can rise by a hand-over the holder then loses after the 3 s bar, so the share of
+the life read upright and slow is read beside it; a search that takes the cart all the time and balances by
+itself would score with a true model, so its share of the held ticks is read.
+
+**Predictions.**
+
+1. *All true:* the level in the last third is 15° or more (three times the holder alone). If it stays at 5°, the
+   finished holder does not take the hand-overs a regulator takes, and the holder is the part to work on.
+2. *Learned grade only:* between the holder alone and the all-true arm, nearer the holder (under 10°): the
+   outlook is one record per situation and has only seen losses outside 10°.
+3. *Learned model only:* at the holder's edge (under 1.5 times it): the rules had no skill on fast motion in
+   §14.9.
+4. *Learned step-in only:* half the all-true level or more: with a true grade behind it the planner's bid leads
+   exactly when the holder is about to lose.
+5. *All learned:* at the holder's edge.
+
+**Built (2026-12-30).** `--search 1` with `--s_model`, `--s_grade`, `--s_step` (0 true, 1 learned), and two
+further instruments added while reading the first result: `--s_hold 1` (the true regulator in the holder's place
+whenever the search does not drive) and `--s_lead T` (the true regulator has the cart for T seconds after each
+release, then the holder). Read-only accessors: `PendulumCartPlannerT::rule_step`, `scale`;
+`PendulumCartOutlookT::outlook_at` (the outlook keeps each situation's prototype). With `--search 0` the bench
+prints the same bytes as before on two arms (arbiter by bids; release with a frozen holder; 2 brains, 120 s).
+
+**Short matrix (4 six-hour brains, 600 s, the holder alone for the first 60 s, `--guard 3 --release 1 --freeze 1`;
+a signal).** The level in the last third, median over brains (range):
+
+| holder | model | grade | step-in | level (°) | past 45° and recovered, by third | search's share of held ticks |
+|---|---|---|---|---|---|---|
+| regulator | true | true | true | 38 (18–75), rising | 44 / 59 / 53 | 0.03–0.05 |
+| regulator | learned | true | true | 8.4 (6.3–8.4) | 0 / 0 / 4 | 0.05–0.06 |
+| regulator | true | learned | true | 9.2 (5.7–9.2) | 2 / 4 / 5 | 0.04–0.05 |
+| regulator | true | true | learned | 6.3 (4.7–6.3) | 1 / 7 / 5 | 0.18–0.23 |
+| regulator | learned | learned | learned | 0.5: no release recovered after the first third | 0 | 0.30–0.50 |
+| brain | true | true | true | 6.3 (4.7–6.3) | 2 / 1 / 1 | 0.05–0.06 |
+| brain | true | learned | true | 5.7 (4.3–6.3) | 0 | 0.05 |
+| brain | true | learned | learned | 0.5: none recovered | 0 | 0.32–0.45 |
+| brain | learned | learned | learned | 0.5: none recovered | 0 | 0.32–0.44 |
+
+References on the same staircase: the regulator alone 7 to 8°, the brain alone about 5° (§14.10).
+
+**The hand-over itself (`--s_lead`, no search; 4 brains, 600 s).** The regulator drives for T seconds after each
+release, then the brain: level 5.2° at T = 0 and 7.6° at T = 0.2, 0.5, 1 and 2 s. One clean hand-over from the
+regulator to the brain works, and it lifts the brain to the regulator's own edge.
+
+**Against the predictions** (short matrix only; the powered arms were not run, because the differences are five-
+fold): (1) failed: all true with the brain as holder stays at the brain's edge, though the same search with the
+regulator as holder reaches 38°; (2) met in kind (learned grade under 10°), with either holder; (3) met; (4)
+failed: the learned step-in rule brings the instrument back to the edge; (5) worse than predicted: the all-learned
+arm destroys the hold.
+
+**Reading.**
+
+- *The form works in the bench* when all four parts are true (wiring checked by the regulator-holder arm).
+- *Each learned part alone is enough to lose the gain.* None of the three can be named as the single missing one.
+- *The brain keeps a hand-over from rest and loses the ones the search prepares.* The search's grade is the
+  regulator's prospect, so it hands over anywhere inside the regulator's reach; the brain's reach is narrower at
+  rest (5° against 7.6°) and has never been measured with the links and cart moving. The true grade used here is
+  therefore not true for the brain: it is the worth of the state to another holder.
+- *Learned grade with learned step-in is an absorbing fault.* The search maximises the outlook over states it can
+  roll to, the outlook's per-situation rule is read outside the states it was fitted on, the bid is high, the
+  arbiter gives the search a third to a half of the held ticks, and no release is recovered again. This is the
+  arrangement nearest to what the brain runs (§14.9), there with weaker search.
+
+**Verdicts (signals, n = 4, one world).** The two-loop form with true parts in the bench: `WORKING` (instrument).
+Planner's rules as the model of free blocks: `NULL` in this form. Holder's outlook as the grade of a hand-over
+state: `NULL` with a true step-in, `REGRESSION` with the arbiter. Arbiter by bids as the step-in rule: `NULL`
+with a true grade. The finished brain as the taker of prepared hand-overs: `NULL`. *Re-use context:* each was
+tested as a single swap against a regulator's worth; the brain-holder rows need a worth that is the brain's own
+before they say anything about the planner.
+
+**What to look at next (not built).** (a) Why the rules fail on the free blocks: their error on the commands the
+search sends, by how often the situations passed had been visited. (b) The outlook read outside its support: a
+grade that falls back to the record's base rate away from the situations it was fitted on, which is also the
+fix for the absorbing fault. (c) The brain's reach with motion: releases with rates and a moving cart, to map
+where it holds, so a hand-over can be graded by the brain's own prospect.

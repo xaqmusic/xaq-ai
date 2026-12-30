@@ -85,6 +85,16 @@ public:
     // other loop's own running command size, say).  A drawn command is normal with this spread; the leader's noise scales with it.
     void set_scale(double a) { amp_ = std::max(0.0, a); }
     double resolution2() const { return q2_; }
+    // Plan 14.11 (read-only): one block of the rules on a state already divided by the spreads; false where no situation
+    // has a rule or the step is not finite.  scale(i): what reading i is multiplied by.
+    bool rule_step(double* s, double u) const {
+        const Node* n = nearest(s, true); if (!n) return false;
+        double x[Z + 2]; x[0] = 1.0; for (int i = 0; i < Z; ++i) x[i + 1] = s[i]; x[Z + 1] = u;
+        double d[Z]; for (int i = 0; i < Z; ++i) d[i] = n->f[i].predict(x);
+        for (int i = 0; i < Z; ++i) { s[i] += d[i]; if (!std::isfinite(s[i])) return false; }
+        unit(s); return true;
+    }
+    double scale(int i) const { return scale_[i]; }
     // moving: only rolls that start with the pole above 1 rad/s, find a rule at every step, and whose real pole stays
     // beyond 45 degrees of upright up to the scored time (near upright any replay of sent commands diverges, the true
     // model's included: the commands steadied the real pole, not the rolled one)
