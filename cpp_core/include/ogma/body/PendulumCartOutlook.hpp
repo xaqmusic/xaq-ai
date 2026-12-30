@@ -34,15 +34,18 @@
 
 namespace ogma::body {
 
-class PendulumCartOutlook {
+// ZN: how many readings make the state (5 on the single pole; 8 on two links, plan 14.9).
+template <int ZN>
+class PendulumCartOutlookT {
 public:
-    static constexpr int Z = 5;
+    static constexpr int Z = ZN;
     struct Score { double n = 0, se = 0, se_base = 0, sum_y = 0, hi_n = 0, hi_o = 0, lo_n = 0, lo_o = 0;
                    double skill() const { return se_base > 0 ? 1.0 - se / se_base : 0.0; } };
 
     // local: per situation, a linear rule of where the state sat inside it at the entry (as the two-link memory keeps a
     // rule per situation), in place of one number.
-    PendulumCartOutlook(double min_insertion_error, int within, bool angle_only = false, bool local = false) : within_(std::max(1, within)), angle_only_(angle_only), local_(local) {
+    PendulumCartOutlookT(double min_insertion_error, int within, bool angle_only = false, bool local = false) : within_(std::max(1, within)), angle_only_(angle_only), local_(local) {
+        for (double& v : scale_) v = 1.0;
         epm_.set_id("epm_outlook");
         epm_.on_setup(&bus_, ogma::ParamMap{
             {"modality_group", std::string("pcart")}, {"modality_name", std::string("outlook")},
@@ -138,11 +141,12 @@ private:
     void push(bool probe, int tag = 0) { Open e{tick_, cum_up_, node_, probe ? forecast_marked() : outlook(), probe, {}, tag}; for (int i = 0; i <= Z; ++i) e.x[i] = x_[i]; open_.push_back(e); }
     int within_; bool angle_only_, local_; double x_[Z + 1] = {};
     ogma::InProcessBus bus_; ogma::EPM epm_;
-    double ss_[Z] = {}, scale_[Z] = {1, 1, 1, 1, 1}; int64_t sn_ = 0; bool frozen_ = false;
+    double ss_[Z] = {}, scale_[Z]; int64_t sn_ = 0; bool frozen_ = false;
     int64_t tick_ = 0, cum_up_ = 0; int node_ = -1, last_ = -1, nodes_n_ = 0; double tle_ = 0;
     double base_ = 0, probe_base_ = 0; int64_t base_n_ = 0, probe_n_ = 0;
     std::deque<Open> open_; std::unordered_map<int, Node> nodes_; std::unordered_map<int, bool> alive_;
     Score all_, probe_; bool arrival_own_ = false; double prior_a_ = 10.0; std::vector<Pair> pairs_;
 };
+using PendulumCartOutlook = PendulumCartOutlookT<5>;
 
 }  // namespace ogma::body

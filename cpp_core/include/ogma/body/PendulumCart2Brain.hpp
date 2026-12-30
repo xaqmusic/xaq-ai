@@ -468,6 +468,14 @@ public:
     double filter_consistency() const { return fnu_; }     // recent mean of correction squared over its expected value (1 when the variances are right)
     double edge1() const { return edge1_; }
     double edge2() const { return edge2_; }      // mean size of the difference
+    // Plan 14.9: the state as the brain reads it (lean, fold, their rates, the cart's place and rate), for another loop.
+    void read(double* z) const { state_now(z); }
+    // Plan 14.9: another loop had the cart.  The estimates were kept up; what was planned or imagined before is dropped.
+    // A lever (§14.9), off unless called: what the swing does to two running sizes is not carried into the next hold.
+    // parts 1: the rule's recent error (it sizes the noise of the imagined attempts); 2: the estimate's own variances.
+    void swing_keep(int parts) { kept_parts_ = parts; kept_err_ = err_ms_; for (int j = 0; j < 2; ++j) { kept_qv_[j] = fqv_[j]; kept_P_[j] = f3P_[j]; } }
+    void swing_restore() { if (kept_parts_ & 1) err_ms_ = kept_err_; if (kept_parts_ & 2) for (int j = 0; j < 2; ++j) { fqv_[j] = kept_qv_[j]; f3P_[j] = kept_P_[j]; } kept_parts_ = 0; }
+    void resume() { probe_flush(); pend_.clear(); std::fill(best_.begin(), best_.end(), 0.0); if (recall_) recall_->handled(); }
 
 private:
     double clamp(double u) const { return std::max(-umax_, std::min(umax_, u)); }
@@ -833,6 +841,7 @@ private:
     double q1_ = M_PI, q2_ = M_PI, x_ = 0, c1_ = 0, c2_ = 0, dx_ = 0, acc_ = 0, e1_ = 0, e2_ = 0;
     double raw_[6] = {M_PI, M_PI, 0, 0, 0, 0}, fq_[2] = {M_PI, M_PI}, fc_[2] = {0, 0}, fP_[2][3] = {{0, 0, 0}, {0, 0, 0}}, fqv_[2] = {1e-8, 1e-8}, fnu_ = 1.0, fgain_ = 0.0, rz_[2] = {M_PI, M_PI}, f3P_[2] = {0, 0}; bool fok_ = false; uint64_t im_seed_ = 0;   // rate_filter
     double err_ms_ = 0, own_w2_ = 0, last_cost_ = 0, cand_mean_ = 0;
+    int kept_parts_ = 0; double kept_err_ = 0, kept_qv_[2] = {0, 0}, kept_P_[2] = {0, 0};
     std::vector<double> best_, plan1_, plan2_;
     double vw_[VD] = {}, vP_[VD][VD], vn_ = 0, verr_ms_ = 0, vmean_ = 0, plan_tail_ = 0;
     std::vector<Step> trail_;
@@ -965,6 +974,28 @@ public:
     void set_late_hand(double stretches) { late_hand_ = stretches; }   // before configure()
     // An instrument (§13.9): what goes on learning while the hand waits.  Bit 0: the prediction rule.  Bit 1: the memory.
     void set_late_learn(int mask) { late_learn_ = mask; }
+    // Plan 14.9 (phase 3 on two links), off unless called before configure().  The life: a held stretch runs from a
+    // placing or a catch until a link passes 45 degrees; then the links swing, the brain acting by the look-ahead alone
+    // and learning nothing (the protection of 13.9, an instrument), until the brain has read both links upright and slow
+    // for catch_ticks (a catch: the held stretch starts again, with no hand) or wait_ticks have passed (the hand places
+    // them, a scaffold).  wait_ticks < 0: the hand never comes.
+    void set_phase3(int catch_ticks, int64_t wait_ticks) { p3_ = true; p3_catch_ = std::max(1, catch_ticks); p3_wait_ = wait_ticks; }
+    void set_phase3_wait(int64_t wait_ticks) { p3_wait_ = wait_ticks; }
+    void set_phase3_guard(int parts) { p3_guard_ = parts; }             // a lever, 0 = off: see PendulumCart2Brain::swing_keep
+    // Another loop's command for the next tick: the brain does not choose and its rule does not learn from that tick.
+    void drive_next(double u) { over_ = true; over_u_ = u; }
+    // A hand lets the links hang (the knock of stage F3).  capped: the held stretch it ends is closed as unfallen.
+    void hang() { if (p3_held_) { holds_.push_back({age_ * p_.tick_dt, ticks_ * p_.tick_dt, true}); p3_from_.push_back(p3_caught_); brain_.ended(false); }
+        rig_.reset(M_PI, M_PI); prev_ = rig_.observe(); brain_.handled(); brain_.observe(prev_.steps, prev_.encoder1, prev_.encoder2, 0.0, false);
+        if (p3_guard_ && p3_held_) brain_.swing_keep(p3_guard_);
+        p3_held_ = false; swing_ = true; swing_left_ = p3_wait_; p3_up_ = 0; age_ = 0; p3_swing_age_ = 0; }
+    bool held() const { return p3_held_; }
+    bool caught() const { return p3_caught_; }                           // the held stretch in progress began with a catch
+    int64_t swing_age() const { return p3_swing_age_; }
+    struct Swing { double seconds, ended_at; bool caught; };            // each swing: how long, and whether a catch ended it (else the hand)
+    std::vector<Swing> const& swings() const { return p3_swings_; }
+    std::vector<char> const& hold_from_catch() const { return p3_from_; }   // per finished held stretch: 1 if it began with a catch
+    bool reads_up() const { double z[6]; brain_.read(z); return std::abs(z[0]) < kBand && std::abs(std::remainder(z[0] + z[1], 2.0 * M_PI)) < kBand && std::abs(z[2]) < 1.0 && std::abs(z[2] + z[3]) < 1.0; }
     double swing_share() const { return act_ticks_ > 0 ? static_cast<double>(swing_ticks_) / act_ticks_ : 0.0; }
     struct HangBin { double height = 0, top = -1; int64_t n = 0, up = 0, above = 0; };   // height: (cos th1 + cos th2) / 2, -1 hanging, +1 upright
     std::vector<HangBin> const& hang_bins() const { return hang_; }    // one per 10 s of acting
@@ -1002,7 +1033,10 @@ public:
                                          brain_.act_c(0) - m1, brain_.act_c(1) - m2, brain_.raw_c(0) - m1, brain_.raw_c(1) - m2};
                     if (age_ >= 5) { for (int k = 0; k < 8; ++k) rerr_[k] += d[k] * d[k]; ++rerr_n_; }
                 }
-                u = still_ ? 0.0 : brain_.choose(); break; }
+                if (p3_) brain_.set_recall_pause(swing_);
+                if (over_) { u = over_u_; p3_muted_ = true; }
+                else { if (p3_muted_) { brain_.resume(); p3_muted_ = false; } u = still_ ? 0.0 : brain_.choose(); }
+                break; }
             case PendulumCart2Driver::ModelSearch: u = model_search(); break;
             default: break;
         }
@@ -1010,7 +1044,8 @@ public:
         prev_ = rig_.observe();
         rig_.step(u);
         const auto ob = rig_.observe();
-        const bool learn = (babbling() || !o_.freeze) && !(swing_ && !(late_learn_ & 1));
+        const bool learn = (babbling() || !o_.freeze) && !(swing_ && !(late_learn_ & 1)) && !(p3_ && (swing_ || over_));
+        over_ = false;
         if (truth_z_ == 1) { const auto t = rig_.truth(); brain_.set_truth_z(t.theta1, t.theta2, std::remainder(t.theta1 - s.theta1, 2.0 * M_PI), std::remainder(t.theta2 - s.theta2, 2.0 * M_PI)); }
         else if (truth_z_ > 1) coarse_z(false);
         brain_.observe(ob.steps, ob.encoder1, ob.encoder2, u, learn);
@@ -1020,6 +1055,22 @@ public:
         const double l1 = std::abs(wrap_pi(rig_.truth().theta1)), l2 = std::abs(wrap_pi(rig_.truth().theta2));
         const bool was_babbling = babbling();
         if (babble_left_ > 0) --babble_left_;
+        if (p3_) {
+            ++act_ticks_; su_ += u * u; if (std::fabs(u) >= 0.999 * p_.accel_max) ++sat_ticks_;
+            if (l1 < kBand && l2 < kBand) ++up_ticks_;
+            const bool in = l1 < kFall && l2 < kFall;
+            if (p3_held_) {
+                if (!in) { holds_.push_back({age_ * p_.tick_dt, ticks_ * p_.tick_dt, false}); p3_from_.push_back(p3_caught_); ++falls_; brain_.ended(true); if (p3_guard_) brain_.swing_keep(p3_guard_);
+                           p3_held_ = false; swing_ = true; swing_left_ = p3_wait_; p3_up_ = 0; p3_swing_age_ = 0; }
+            } else {
+                ++p3_swing_age_; ++swing_ticks_;
+                p3_up_ = reads_up() ? p3_up_ + 1 : 0;
+                if (swing_left_ > 0) --swing_left_;
+                if (p3_up_ >= p3_catch_) { p3_swings_.push_back({p3_swing_age_ * p_.tick_dt, ticks_ * p_.tick_dt, true}); p3_held_ = true; p3_caught_ = true; swing_ = false; age_ = p3_up_; brain_.resume(); if (p3_guard_) brain_.swing_restore(); }
+                else if (swing_left_ == 0 && !in) { p3_swings_.push_back({p3_swing_age_ * p_.tick_dt, ticks_ * p_.tick_dt, false}); p3_held_ = true; p3_caught_ = false; swing_ = false; place(); if (p3_guard_) brain_.swing_restore(); }
+            }
+            return u;
+        }
         if (no_hand_) {
             if (!was_babbling) {
                 ++act_ticks_; su_ += u * u; if (std::fabs(u) >= 0.999 * p_.accel_max) ++sat_ticks_;
@@ -1197,6 +1248,8 @@ private:
     bool no_hand_ = false; std::vector<HangBin> hang_; int64_t in_ticks_ = 0;
     double late_hand_ = 0, typ_ticks_ = 0; int late_learn_ = 3; int64_t typ_n_ = 0, swing_left_ = 0, ret_ticks_ = 0, swing_ticks_ = 0; bool swing_ = false; std::vector<Hold> returns_;
     uint64_t hash_ = 0; std::vector<Hold> holds_; std::vector<double> ms_best_;
+    bool p3_ = false, p3_held_ = true, p3_caught_ = false, p3_muted_ = false, over_ = false; double over_u_ = 0; int p3_catch_ = 25, p3_up_ = 0, p3_guard_ = 0; int64_t p3_wait_ = 1000, p3_swing_age_ = 0;
+    std::vector<Swing> p3_swings_; std::vector<char> p3_from_;
     double sur_sum_ = 0, sur_mean_ = 0, sur_var_ = 0, sur_zlast_ = 0; int64_t sur_n_ = 0; int sur_k_ = 0, sur_run_ = 0; std::vector<double> sur_at_, sur_back_, sur_share_, mod_sum_; std::vector<int> mod_run_; double mod_ratio_ = 0;
 };
 

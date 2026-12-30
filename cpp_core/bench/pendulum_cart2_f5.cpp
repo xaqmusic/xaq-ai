@@ -1,0 +1,221 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+//
+// Pendulum cart with two links, stages F5 to F7 (plan §14.9): the two loops of stage F3 on the two-link rig.
+//
+// The holder is a saved phase 2 brain (--resume DIR, brain_<seed>.bin, the flags of `best20`).  The life: 60 s of
+// random commands from hanging (the holder muted; the planner's and the outlook's spreads are read here), then the
+// links hang and the cycle starts.  A held stretch (from a placing or a catch) runs until a link passes 45 degrees or,
+// with --knock S, until it is S seconds old, when a hand lets the links hang.  Then the links swing until the brain
+// has read both upright and slow for --catch seconds (a catch, no hand) or --wait seconds have passed (the hand places
+// them: the late hand of §13.9, a scaffold).  --hand_until T: after T seconds the hand no longer places.
+// --kick W: the knock is a push of W rad/s on both links (the sign drawn) every S seconds of a held stretch, in place
+// of the hang, so the swing starts from a fall.  --shadow T: for the first T seconds the holder keeps the cart whatever
+// the arbiter says, so the two records are not empty when it starts to be obeyed.  --near 1: the planner grades a
+// rolled state by nearness to every situation's worth (PendulumCartPlanner::set_near).  --gentle 1: no random commands
+// at the start (the holder alone lives the cycle for --warm seconds and the spreads are read there), and the planner
+// draws its tracks at the size of the holder's own commands while it holds (PendulumCartPlanner::set_scale).
+// While the links swing the holder acts by its look-ahead alone and learns nothing (§13.9's protection, an instrument).
+//
+//   --arb 0  the holder has the cart throughout; the planner watches and plans (stage F5)
+//   --arb 1  the arbiter of stage F3, by the two bids (stage F6)
+//   --arb 2  the planner has the cart whenever the links swing (a control)
+//
+//   pendulum_cart2_f5 --resume DIR [--seeds 20] [--seconds 1800] [--warm 60] [--knock 5] [--wait 20] [--catch 0.5]
+//                     [--hand_until -1] [--kick 0] [--near 0|1] [--track 20] [--rest 0|1] [--gentle 0|1] [--shadow 300] [--arb 0|1|2] [--tie 0|1] [--accrue 0|1] [--tracks 16] [--roll 5]
+//                     [--mie 0.1] [--plan_mie 0.1] [--within 100] [--disturbance 0.3] [--world_seed 7000] [--jobs 16] [--per-seed]
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "ogma/body/PendulumCart2Brain.hpp"
+#include "ogma/body/PendulumCartOutlook.hpp"
+#include "ogma/body/PendulumCartPlanner.hpp"
+
+using namespace ogma::body;
+
+namespace {
+using Outlook2 = PendulumCartOutlookT<8>;
+using Planner2 = PendulumCartPlannerT<8, 2>;
+
+struct Cfg { std::string resume; int seeds = 20, jobs = 16, arb = 0, tracks = 16, roll = 5, within = 100, world = 7000; bool tie = false, accrue = false, per_seed = false, near = false, rest = false, gentle = false; int track = 20;
+             double seconds = 1800, warm = 60, knock = 5, wait = 20, catch_s = 0.5, hand_until = -1, mie = 0.1, plan_mie = 0.1, disturbance = 0.3, kick = 0, shadow = 300, bar = -1; int guard = 0; };
+
+struct Out {
+    double up = 0, wall = 0, rule_err = 0; int nodes_plan = 0, nodes_out = 0;
+    double swing_ticks = 0, swing_planner = 0, held_ticks = 0, held_planner = 0, hand_overs = 0, minutes = 0;
+    // by third of the life: placed starts and how many reached the knock; catch starts and how many reached it; swings and catches
+    int placed[3] = {}, placed_ok[3] = {}, caught[3] = {}, caught_ok[3] = {}, swings[3] = {}, catches[3] = {}, ret05[3] = {}, ret1[3] = {};
+    std::vector<double> to_catch, caught_len; double longest_ret = 0;
+    int met = 0, kept = 0;                                                  // held stretches that met the first push, and those still held 1.5 s after it
+    int arr[3] = {}, arr_slow[3] = {}; std::vector<double> arr_speed[3];   // arrivals, those with both links under 2 rad/s, and the faster link's rate at each
+    Outlook2::Score hold; Planner2::Roll roll[2][Planner2::kHorizons];
+    double bn = 0, sb = 0, sy = 0, sbb = 0, syy = 0, sby = 0;
+};
+
+Out run(Cfg const& c, int seed) {
+    const auto t_start = std::chrono::steady_clock::now();
+    PendulumCart2Params p; p.disturbance = c.disturbance;
+    const int hz = static_cast<int>(std::lround(1.0 / p.tick_dt)), TW = static_cast<int>(c.warm * hz), TR = static_cast<int>(c.seconds * hz);
+    PendulumCart2BrainOptions o; o.recall = true; o.recall_credit = 2; o.recall_imagine_block = 1; o.recall_miss_sent = 2; o.recall_inherit = 2; o.rate_filter = 3; o.imagine_noise = 1;
+    PendulumCart2Session s; s.set_phase3(std::max(1, static_cast<int>(c.catch_s * hz)), -1); s.set_phase3_guard(c.guard);
+    s.configure(p, driver2_from_name("brain"), static_cast<uint64_t>(seed + c.world), o, 0, 2.0, 1e9);
+    if (!s.load_brain(c.resume + "/brain_" + std::to_string(seed) + ".bin")) { std::fprintf(stderr, "seed %d: no brain file to resume from, or one made with other options\n", seed); std::exit(3); }
+    Outlook2 rule(c.mie, c.within, false, true);
+    Planner2 plan(c.plan_mie, 0.97); plan.set_roll(c.roll); plan.set_borrow(true); plan.set_tracks(c.tracks, static_cast<uint64_t>(seed)); plan.set_near(c.near); plan.set_track_len(c.track); plan.set_rest_track(c.rest);
+    PendulumCartArbiter judge; judge.tie_to_planner = c.tie; judge.accrue = c.accrue;
+    PendulumCartRandom rnd(900 + seed, p.accel_max); PendulumCartRng coin(4100 + seed + c.world); int kicks_done = 0;
+    double a1 = 0, a2 = 0; int owner = 0;
+    auto read = [&](double* z) { double b[6]; s.brain().read(b); a1 = b[0]; a2 = std::remainder(b[0] + b[1], 2.0 * M_PI);
+        z[0] = std::sin(a1); z[1] = std::cos(a1); z[2] = std::sin(a2); z[3] = std::cos(a2); z[4] = b[2]; z[5] = b[2] + b[3]; z[6] = b[4]; z[7] = b[5]; };
+    // random commands from hanging, the holder muted
+    const int64_t wait = c.wait < 0 ? -1 : static_cast<int64_t>(c.wait * hz);
+    double eff = 0, eff_n = 0;                         // the holder's own running command size while it holds
+    if (c.gentle) {                                    // no random commands: the holder alone lives the cycle, and the spreads are read there
+        s.set_phase3_wait(wait); s.hang(); int kd = 0;
+        for (int t = 0; t < TW; ++t) {
+            if (!s.held()) kd = 0;
+            if (c.knock > 0 && s.held() && s.age_seconds() >= c.knock * (kd + 1)) { if (c.kick > 0) { const double sg = coin.uniform() < 0.5 ? -1.0 : 1.0; s.tap(sg * c.kick, sg * c.kick); ++kd; } else s.hang(); }
+            const bool held = s.held(); s.tick(); double z[8]; read(z); rule.spread_sample(z); plan.spread_sample(z);
+            if (held) { const double u = s.last_command() / p.accel_max; eff_n += 1; eff += (u * u - eff) / std::min(eff_n, 5000.0); } }
+    } else {
+        s.hang();
+        for (int t = 0; t < TW; ++t) { s.drive_next(rnd.next()); s.tick(); double z[8]; read(z); rule.spread_sample(z); plan.spread_sample(z); }
+    }
+    s.set_phase3_wait(wait); s.hang();
+    const size_t holds0 = s.holds().size(), swings0 = s.swings().size();
+    Out r; bool was_far = true; int64_t ups = 0; size_t seen_swings = swings0; int ret_run = 0;
+    std::vector<float> bidp(TR, 0.0f), bidh(TR, 0.0f); std::vector<char> sw(TR, 0);
+    for (int t = 0; t < TR; ++t) {
+        if (c.hand_until >= 0 && t == static_cast<int>(c.hand_until * hz)) s.set_phase3_wait(-1);
+        if (!s.held()) kicks_done = 0;
+        if (c.knock > 0 && s.held() && s.age_seconds() >= c.knock * (kicks_done + 1)) {
+            if (c.kick > 0) { const double sg = coin.uniform() < 0.5 ? -1.0 : 1.0; s.tap(sg * c.kick, sg * c.kick); ++kicks_done; }
+            else { s.hang(); rule.handled(); plan.handled(); was_far = true; } }
+        double z[8]; read(z);
+        const bool up = s.reads_up(); ups += up;
+        const bool swing = !s.held(), in45 = std::abs(a1) < M_PI / 4 && std::abs(a2) < M_PI / 4;
+        rule.observe(z, up);
+        plan.observe(z, s.last_command() / p.accel_max, rule.outlook(), true);
+        if (c.gentle) { if (!swing && owner == 0 && t > 0) { const double u = s.last_command() / p.accel_max; eff_n += 1; eff += (u * u - eff) / std::min(eff_n, 5000.0); } plan.set_scale(std::sqrt(eff)); }
+        const Planner2::Plan pl = plan.plan(z);
+        const int was = owner, said = judge.decide(rule.outlook(), pl.bid);
+        owner = t < static_cast<int>(c.shadow * hz) ? 0 : c.arb == 1 ? said : c.arb == 2 ? (swing ? 1 : 0) : 0;
+        if (owner == 1) s.drive_next(pl.u * p.accel_max);
+        r.hand_overs += owner != was;
+        if (swing) { r.swing_ticks += 1; r.swing_planner += owner; } else { r.held_ticks += 1; r.held_planner += owner; }
+        bidp[t] = static_cast<float>(pl.bid); bidh[t] = static_cast<float>(rule.outlook()); sw[t] = swing;
+        const int third = std::min(2, 3 * t / TR);
+        // returns: both links read within 45 degrees while the links swing, by how long
+        if (swing && in45) ++ret_run; else { if (ret_run > 0) { const double sec = static_cast<double>(ret_run) / hz; r.ret05[third] += sec >= 0.5; r.ret1[third] += sec >= 1.0; r.longest_ret = std::max(r.longest_ret, sec); } ret_run = 0; }
+        if (!in45) was_far = true;
+        else if (was_far && std::abs(a1) < 10.0 * M_PI / 180.0 && std::abs(a2) < 10.0 * M_PI / 180.0) { was_far = false; rule.probe(0);
+            const double sp = std::max(std::abs(z[4]), std::abs(z[5])); ++r.arr[third]; r.arr_slow[third] += sp < 2.0; r.arr_speed[third].push_back(sp); }
+        s.tick();
+        if (s.swings().size() > seen_swings) { seen_swings = s.swings().size(); if (!s.swings().back().caught) { rule.handled(); plan.handled(); was_far = false; } }
+    }
+    const double t0 = (TW) * p.tick_dt;
+    auto third_of = [&](double at) { return std::max(0, std::min(2, static_cast<int>(3.0 * (at - t0) / c.seconds))); };
+    for (size_t i = holds0; i < s.holds().size(); ++i) { auto const& h = s.holds()[i]; const int k = third_of(h.ended_at); const bool from_catch = s.hold_from_catch()[i] != 0;
+        if (c.kick > 0 && h.seconds >= c.knock) { ++r.met; r.kept += h.seconds >= c.knock + 1.5; }
+        if (from_catch) { ++r.caught[k]; r.caught_ok[k] += h.seconds >= c.knock; r.caught_len.push_back(h.seconds); } else { ++r.placed[k]; r.placed_ok[k] += h.seconds >= (c.bar > 0 ? c.bar : c.knock); } }
+    for (size_t i = swings0; i < s.swings().size(); ++i) { auto const& w = s.swings()[i]; const int k = third_of(w.ended_at); ++r.swings[k]; if (w.caught) { ++r.catches[k]; r.to_catch.push_back(w.seconds); } }
+    { double run_sum = 0; const int W = c.within; for (int t = TR - 1; t >= 0; --t) { run_sum += bidh[t]; if (t + W + 1 <= TR - 1) run_sum -= bidh[t + W + 1];
+        if (t + W < TR && sw[t] && 2 * t >= TR) { const double y = (run_sum - bidh[t]) / W, b = bidp[t]; r.bn += 1; r.sb += b; r.sy += y; r.sbb += b * b; r.syy += y * y; r.sby += b * y; } } }
+    for (int m = 0; m < 2; ++m) for (int k = 0; k < Planner2::kHorizons; ++k) r.roll[m][k] = plan.roll(k, false, m == 1);
+    r.up = static_cast<double>(ups) / TR; r.hold = rule.score_probe(); r.minutes = TR / (60.0 * hz); r.nodes_plan = plan.nodes(); r.nodes_out = rule.nodes();
+    r.rule_err = s.brain().error_rms() * 180.0 / M_PI;
+    r.wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
+    return r;
+}
+double med(std::vector<double> v) { if (v.empty()) return -1; std::sort(v.begin(), v.end()); return v[v.size() / 2]; }
+}  // namespace
+
+int main(int argc, char** argv) {
+    Cfg c;
+    for (int i = 1; i < argc; ++i) {
+        const std::string a = argv[i];
+        auto val = [&]() { return i + 1 < argc ? argv[++i] : "0"; };
+        if (a == "--resume") c.resume = val();
+        else if (a == "--seeds") c.seeds = std::atoi(val());
+        else if (a == "--seconds") c.seconds = std::atof(val());
+        else if (a == "--warm") c.warm = std::atof(val());
+        else if (a == "--knock") c.knock = std::atof(val());
+        else if (a == "--wait") c.wait = std::atof(val());
+        else if (a == "--bar") c.bar = std::atof(val());        // an instrument: placed starts are counted as held at this age, not the knock's
+        else if (a == "--catch") c.catch_s = std::atof(val());
+        else if (a == "--guard") c.guard = std::atoi(val());     // a lever: 1 the rule's recent error, 2 the estimate's variances, 3 both are put back when a swing ends
+        else if (a == "--hand_until") c.hand_until = std::atof(val());
+        else if (a == "--gentle") c.gentle = std::atoi(val()) != 0;
+        else if (a == "--track") c.track = std::atoi(val());
+        else if (a == "--rest") c.rest = std::atoi(val()) != 0;
+        else if (a == "--near") c.near = std::atoi(val()) != 0;
+        else if (a == "--kick") c.kick = std::atof(val());
+        else if (a == "--shadow") c.shadow = std::atof(val());
+        else if (a == "--arb") c.arb = std::atoi(val());
+        else if (a == "--tie") c.tie = std::atoi(val()) != 0;
+        else if (a == "--accrue") c.accrue = std::atoi(val()) != 0;
+        else if (a == "--tracks") c.tracks = std::atoi(val());
+        else if (a == "--roll") c.roll = std::atoi(val());
+        else if (a == "--mie") c.mie = std::atof(val());
+        else if (a == "--plan_mie") c.plan_mie = std::atof(val());
+        else if (a == "--within") c.within = std::atoi(val());
+        else if (a == "--disturbance") c.disturbance = std::atof(val());
+        else if (a == "--world_seed") c.world = std::atoi(val());
+        else if (a == "--jobs") c.jobs = std::atoi(val());
+        else if (a == "--per-seed") c.per_seed = true;
+    }
+    if (c.resume.empty()) { std::fprintf(stderr, "--resume DIR is needed: the holder is a saved brain\n"); return 2; }
+    std::printf("PENDULUM CART, TWO LINKS, STAGES F5 TO F7: the two loops.  %d saved brains from %s, %.0f s of random commands from hanging, then %.0f s; disturbance %.2f\n", c.seeds, c.resume.c_str(), c.warm, c.seconds, c.disturbance);
+    if (c.kick > 0) std::printf("  the knock is a push of %.1f rad/s on both links, and the hang is not used; for the first %.0f s the holder keeps the cart\n", c.kick, c.shadow);
+    else std::printf("  for the first %.0f s the holder keeps the cart\n", c.shadow);
+    std::printf("  a held stretch is knocked at %.0f s; a swing ends at a catch (read upright and slow for %.1f s) or when the hand places the links after %.0f s%s\n", c.knock, c.catch_s, c.wait,
+                c.hand_until >= 0 ? " (the hand stops part way: see --hand_until)" : "");
+    std::printf("  planner: %d tracks, %d ticks a step.  arbiter %d (0 the holder throughout, 1 by bids, 2 the planner whenever the links swing), tie %d, accrue %d, worth by nearness %d, commands a track %d, a track that sends nothing %d, commands drawn at the holder's own size and no random start %d\n", c.tracks, c.roll, c.arb, c.tie, c.accrue, c.near, c.track, c.rest, c.gentle);
+    std::vector<Out> out(c.seeds); int next = 0; std::mutex m; std::vector<std::thread> th;
+    for (int j = 0; j < std::max(1, c.jobs); ++j) th.emplace_back([&]() { for (;;) { int sd; { std::lock_guard<std::mutex> g(m); if (next >= c.seeds) return; sd = next++; } out[sd] = run(c, sd); } });
+    for (auto& t : th) t.join();
+
+    int placed[3] = {}, placed_ok[3] = {}, caught[3] = {}, caught_ok[3] = {}, swings[3] = {}, catches[3] = {}, ret05[3] = {}, ret1[3] = {}; double up = 0, longest = 0; std::vector<double> to_catch, clen; Outlook2::Score H;
+    int brains_catch = 0, brains_hold = 0; std::vector<double> sh_swing, sh_held;
+    for (auto const& r : out) { up += r.up; longest = std::max(longest, r.longest_ret); int cc = 0, ck = 0;
+        for (int k = 0; k < 3; ++k) { placed[k] += r.placed[k]; placed_ok[k] += r.placed_ok[k]; caught[k] += r.caught[k]; caught_ok[k] += r.caught_ok[k]; swings[k] += r.swings[k]; catches[k] += r.catches[k]; ret05[k] += r.ret05[k]; ret1[k] += r.ret1[k]; cc += r.catches[k]; ck += r.caught_ok[k]; }
+        brains_catch += cc > 0; brains_hold += ck > 0;
+        to_catch.insert(to_catch.end(), r.to_catch.begin(), r.to_catch.end()); clen.insert(clen.end(), r.caught_len.begin(), r.caught_len.end());
+        H.n += r.hold.n; H.se += r.hold.se; H.se_base += r.hold.se_base; H.hi_n += r.hold.hi_n; H.lo_n += r.hold.lo_n; H.hi_o += r.hold.hi_o; H.lo_o += r.hold.lo_o;
+        sh_swing.push_back(r.swing_ticks > 0 ? r.swing_planner / r.swing_ticks : 0); sh_held.push_back(r.held_ticks > 0 ? r.held_planner / r.held_ticks : 0); }
+    auto three = [](const char* name, const int* a, const int* b) { std::printf("  %s, by third of the life:", name); for (int k = 0; k < 3; ++k) { if (b) std::printf("  %d of %d (%.3f)", a[k], b[k], b[k] ? static_cast<double>(a[k]) / b[k] : 0.0); else std::printf("  %d", a[k]); } std::printf("\n"); };
+    std::printf("\n  both links read upright and slow %.3f of the time\n", up / c.seeds);
+    three("placed starts held to the knock", placed_ok, placed);
+    three("swings ended by a catch (the rest by the hand)", catches, swings);
+    three("catches held to the knock", caught_ok, caught);
+    std::printf("  brains with a catch: %d of %d; with a catch held to the knock: %d.  From the start of a swing to its catch: median %.1f s (%zu).  A stretch begun by a catch: median %.1f s (%zu)\n", brains_catch, c.seeds, brains_hold, med(to_catch), to_catch.size(), med(clen), clen.size());
+    three("returns within 45 degrees of 0.5 s or more while swinging", ret05, nullptr);
+    three("returns of 1 s or more", ret1, nullptr);
+    std::printf("  longest return %.1f s\n", longest);
+    if (c.kick > 0) { int met = 0, kept = 0, all = 0; for (auto const& r : out) { met += r.met; kept += r.kept; all += r.met > 0 && r.kept * 2 >= r.met; }
+        std::printf("  held stretches that met the first push of %.1f rad/s: %d; still held 1.5 s after it: %d (%.3f); brains that keep half or more: %d of %d\n", c.kick, met, kept, met ? static_cast<double>(kept) / met : 0.0, all, c.seeds); }
+    { int arr[3] = {}, slow[3] = {}; std::vector<double> sp[3]; for (auto const& r : out) for (int k = 0; k < 3; ++k) { arr[k] += r.arr[k]; slow[k] += r.arr_slow[k]; sp[k].insert(sp[k].end(), r.arr_speed[k].begin(), r.arr_speed[k].end()); }
+      three("arrivals with both links under 2 rad/s, of all arrivals", slow, arr);
+      std::printf("  the faster link's rate at an arrival, median by third: %.1f  %.1f  %.1f rad/s\n", med(sp[0]), med(sp[1]), med(sp[2])); }
+    std::printf("  arrivals (both within 10 degrees, having been beyond 45): %.0f, of which the 2 s after were upright for 0.8 or more: %.0f; the outlook's forecast for those %.3f, for the rest %.3f; skill against the base rate %.3f\n", H.n, H.hi_n, H.hi_n ? H.hi_o / H.hi_n : 0, H.lo_n ? H.lo_o / H.lo_n : 0, H.skill());
+    { std::sort(sh_swing.begin(), sh_swing.end()); std::sort(sh_held.begin(), sh_held.end());
+      std::printf("  the planner's share of the swing, by brain, sorted:"); for (double v : sh_swing) std::printf(" %.2f", v);
+      std::printf("\n  the planner's share of the held time, by brain, sorted:"); for (double v : sh_held) std::printf(" %.2f", v); std::printf("\n"); }
+    { double bn = 0, sb = 0, sy = 0, sbb = 0, syy = 0, sby = 0; for (auto const& r : out) { bn += r.bn; sb += r.sb; sy += r.sy; sbb += r.sbb; syy += r.syy; sby += r.sby; }
+      const double mb = bn ? sb / bn : 0, my = bn ? sy / bn : 0, vb = bn ? sbb / bn - mb * mb : 0, vy = bn ? syy / bn - my * my : 0, cr = (vb > 0 && vy > 0) ? (sby / bn - mb * my) / std::sqrt(vb * vy) : 0;
+      std::printf("  the planner's bid while the links swing, second half: mean %.3f; the holder's bid over the 2 s after: mean %.3f; correlation %.3f\n", mb, my, cr); }
+    std::printf("  the planner's rolled rule on the commands sent, against the state held still (1 = exact, 0 = no better), all rolls / rolls that start moving and stay away from upright:\n");
+    for (int k = 0; k < Planner2::kHorizons; ++k) { Planner2::Roll t[2]; for (int mm = 0; mm < 2; ++mm) for (auto const& r : out) { auto const& q = r.roll[mm][k]; t[mm].n += q.n; t[mm].se += q.se; t[mm].se_still += q.se_still; t[mm].abs_deg += q.abs_deg; }
+        std::printf("    %.1f s ahead: %.3f (%.0f rolls, %.0f degrees off) / %.3f (%.0f rolls, %.0f degrees off)\n", Planner2::kHorizon[k] / 50.0, t[0].skill_still(), t[0].n, t[0].n ? t[0].abs_deg / t[0].n : 0, t[1].skill_still(), t[1].n, t[1].n ? t[1].abs_deg / t[1].n : 0); }
+    if (c.per_seed) for (int sd = 0; sd < c.seeds; ++sd) { auto const& r = out[sd]; int pl = 0, po = 0, sw = 0, ca = 0, co = 0, cn = 0; for (int k = 0; k < 3; ++k) { pl += r.placed[k]; po += r.placed_ok[k]; sw += r.swings[k]; ca += r.catches[k]; co += r.caught_ok[k]; cn += r.caught[k]; }
+        std::printf("    seed %2d: upright %.3f, placed held %d of %d, swings %d, catches %d (by third %d %d %d), catches held %d of %d, median to a catch %.1f s, planner's share of the swing %.2f, of the held time %.2f, hand-overs a minute %.1f, situations %d (planner) %d (outlook), rule error %.3f deg, %.0f s of wall time\n",
+                    sd, r.up, po, pl, sw, ca, r.catches[0], r.catches[1], r.catches[2], co, cn, med(r.to_catch), r.swing_ticks > 0 ? r.swing_planner / r.swing_ticks : 0, r.held_ticks > 0 ? r.held_planner / r.held_ticks : 0, r.hand_overs / std::max(1e-9, r.minutes), r.nodes_plan, r.nodes_out, r.rule_err, r.wall); }
+    return 0;
+}

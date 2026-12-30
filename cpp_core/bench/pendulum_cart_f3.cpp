@@ -10,7 +10,7 @@
 //
 //   pendulum_cart_f3 [--seeds 20] [--seconds 3660] [--warm 60] [--babble 60] [--disturbance 0.3] [--horizon 25]
 //                    [--rate everywhere|up] [--within 100] [--mie 0.1] [--plan_mie 0.1] [--knock 5] [--arb 0|1|2]
-//                    [--tracks 16] [--roll 5] [--tie 0|1] [--accrue 0|1] [--jobs 8] [--per-seed]
+//                    [--tracks 16] [--roll 5] [--tie 0|1] [--accrue 0|1] [--near 0|1] [--jobs 8] [--per-seed]
 
 #include <algorithm>
 #include <cmath>
@@ -38,13 +38,13 @@ struct Out {
     double hn = 0, h_hold = 0, h_plan = 0, h_margin = 0, h_lead = 0;   // while hanging and slow (beyond 135 degrees, under 1 rad/s): the two bids, the margin, the share of ticks the planner's bid leads by it
 };
 
-Out run(int seed, double seconds, double warm_s, double babble, double disturbance, PendulumCartBrainOptions o, int within, double mie, double plan_mie, double knock, int arb, int tracks, int roll, bool tie, bool accrue) {
+Out run(int seed, double seconds, double warm_s, double babble, double disturbance, PendulumCartBrainOptions o, int within, double mie, double plan_mie, double knock, int arb, int tracks, int roll, bool tie, bool accrue, bool near) {
     PendulumCartParams p; p.disturbance = disturbance;
     const int hz = static_cast<int>(std::lround(1.0 / p.tick_dt)), TB = static_cast<int>(babble * hz), TR = static_cast<int>(seconds * hz);
     PendulumCartBrainSession bs; bs.configure(p, static_cast<uint64_t>(seed), o);
     bs.begin(TB, false, PendulumCartDriver::Brain, PendulumCartController::Rest, true);
     PendulumCartOutlook rule(mie, within, false, true);
-    PendulumCartPlanner plan(plan_mie, 0.97); plan.set_roll(roll); plan.set_borrow(true); plan.set_tracks(tracks, static_cast<uint64_t>(seed));
+    PendulumCartPlanner plan(plan_mie, 0.97); plan.set_roll(roll); plan.set_borrow(true); plan.set_tracks(tracks, static_cast<uint64_t>(seed)); plan.set_near(near);
     PendulumCartArbiter judge; judge.tie_to_planner = tie; judge.accrue = accrue;
     auto read = [&](double* z) { auto const& b = bs.brain(); z[0] = std::sin(b.theta()); z[1] = std::cos(b.theta()); z[2] = b.rate(); z[3] = b.x(); z[4] = b.v(); };
     auto cmd = [&]() { return bs.brain().sent() / p.accel_max; };
@@ -83,7 +83,7 @@ double med(std::vector<double> v) { if (v.empty()) return -1; std::sort(v.begin(
 
 int main(int argc, char** argv) {
     int seeds = 20, within = 100, jobs = 8, arb = 0, tracks = 16, roll = 5; double seconds = 3660, warm = 60, babble = 60, disturbance = 0.3, mie = 0.1, plan_mie = 0.1, knock = 5;
-    PendulumCartBrainOptions o; bool per_seed = false, tie = false, accrue = false;
+    PendulumCartBrainOptions o; bool per_seed = false, tie = false, accrue = false, near = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto val = [&]() { return i + 1 < argc ? argv[++i] : "0"; };
@@ -100,6 +100,7 @@ int main(int argc, char** argv) {
         else if (a == "--knock") knock = std::atof(val());
         else if (a == "--arb") arb = std::atoi(val());
         else if (a == "--accrue") accrue = std::atoi(val()) != 0;
+        else if (a == "--near") near = std::atoi(val()) != 0;
         else if (a == "--tie") tie = std::atoi(val()) != 0;
         else if (a == "--tracks") tracks = std::atoi(val());
         else if (a == "--roll") roll = std::atoi(val());
@@ -110,7 +111,7 @@ int main(int argc, char** argv) {
     std::printf("  holder: horizon %d ticks, stillness asked %s; hung again after %.0f s upright.  planner: %d tracks, %d ticks a step.  arbiter %d (0 the holder alone, 1 by bids, 2 the planner whenever the pole is beyond 45 degrees)\n",
                 o.horizon, o.rate_up_only ? "only as far as the pole is up" : "everywhere", knock, tracks, roll, arb);
     std::vector<Out> out(seeds); int next = 0; std::mutex m; std::vector<std::thread> th;
-    for (int j = 0; j < std::max(1, jobs); ++j) th.emplace_back([&]() { for (;;) { int s; { std::lock_guard<std::mutex> g(m); if (next >= seeds) return; s = next++; } out[s] = run(s, seconds, warm, babble, disturbance, o, within, mie, plan_mie, knock, arb, tracks, roll, tie, accrue); } });
+    for (int j = 0; j < std::max(1, jobs); ++j) th.emplace_back([&]() { for (;;) { int s; { std::lock_guard<std::mutex> g(m); if (next >= seeds) return; s = next++; } out[s] = run(s, seconds, warm, babble, disturbance, o, within, mie, plan_mie, knock, arb, tracks, roll, tie, accrue, near); } });
     for (auto& t : th) t.join();
 
     double up = 0, knocks = 0, late = 0; PendulumCartOutlook::Score H; std::vector<double> all, alll, firsts, shares; int held_any = 0, stuck = 0;

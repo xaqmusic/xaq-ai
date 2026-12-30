@@ -40,9 +40,12 @@
 
 namespace ogma::body {
 
-class PendulumCartPlanner {
+// ZN readings make the state; the first 2 * PN of them are PN pairs of sine and cosine, and reading 2 * PN is the first
+// angle's rate (5 and 1 on the single pole; 8 and 2 on two links, plan 14.9).
+template <int ZN, int PN>
+class PendulumCartPlannerT {
 public:
-    static constexpr int Z = 5;
+    static constexpr int Z = ZN, PAIRS = PN;
     // One scored step: taken before the step was learned.
     struct Step { int64_t tick; float p_cmd, p_count; bool known, hit_cmd, hit_count, best; };
     struct Route { int steps = 0; double ticks = 0, end = 0, value = 0; bool looped = false; };
@@ -53,7 +56,8 @@ public:
     static constexpr int kHorizons = 4;
     static constexpr int kHorizon[kHorizons] = {25, 50, 100, 150};
 
-    PendulumCartPlanner(double min_insertion_error, double gamma) : gamma_(gamma) {
+    PendulumCartPlannerT(double min_insertion_error, double gamma) : gamma_(gamma) {
+        for (double& v : scale_) v = 1.0;
         epm_.set_id("epm_planner");
         epm_.on_setup(&bus_, ogma::ParamMap{
             {"modality_group", std::string("pcart")}, {"modality_name", std::string("planner")},
@@ -69,6 +73,18 @@ public:
     // Off by default: a roll passing a situation with no rule takes the rule of the nearest situation that has one.
     void set_borrow(bool on) { borrow_ = on; }
     void set_late(bool late) { late_ = late; }
+    // Plan 14.9, off by default: a rolled state is graded by nearness to every situation's worth and not by the worth of
+    // the single nearest one: the largest of worth / (1 + d^2 / q^2), d the distance to the situation and q^2 the map's own
+    // mean squared quantisation error.  At a situation it is that situation's worth; far from all it still has a slope.
+    void set_near(bool on) { near_ = on; }
+    // Plan 14.9, both off by default.  A track of fewer commands than kTrack (the rules' own reach).  One candidate track
+    // that sends nothing, renewed at every replanning.
+    void set_track_len(int n) { len_ = std::max(1, std::min(static_cast<int>(kTrack), n)); }
+    void set_rest_track(bool on) { rest_ = on; }
+    // Plan 14.9, off while 0: the size of the commands a new track is drawn at, as a share of the drive's range (the
+    // other loop's own running command size, say).  A drawn command is normal with this spread; the leader's noise scales with it.
+    void set_scale(double a) { amp_ = std::max(0.0, a); }
+    double resolution2() const { return q2_; }
     // moving: only rolls that start with the pole above 1 rad/s, find a rule at every step, and whose real pole stays
     // beyond 45 degrees of upright up to the scored time (near upright any replay of sent commands diverges, the true
     // model's included: the commands steadied the real pole, not the rolled one)
@@ -83,10 +99,11 @@ public:
         if (block_ <= 0 || tracks_.empty() || !frozen_) return {};
         if (plan_wait_++ % block_ != 0) return {tracks_[0].u[0], tracks_[0].grade};
         const int K = static_cast<int>(tracks_.size());
-        for (auto& t : tracks_) { for (int b = 0; b + 1 < kTrack; ++b) t.u[b] = t.u[b + 1]; }
+        for (auto& t : tracks_) { for (int b = 0; b + 1 < len_; ++b) t.u[b] = t.u[b + 1]; }
         for (int k = K / 2; k < K; ++k) { Track& t = tracks_[k];
-            if (k < K / 2 + K / 4) { const double sd = k % 2 ? 0.1 : 0.4; for (int b = 0; b < kTrack; ++b) t.u[b] = std::max(-1.0, std::min(1.0, tracks_[0].u[b] + sd * rng_.normal())); }
+            if (k < K / 2 + K / 4) { const double sd = (k % 2 ? 0.1 : 0.4) * (amp_ > 0 ? amp_ * std::sqrt(3.0) : 1.0); for (int b = 0; b < len_; ++b) t.u[b] = std::max(-1.0, std::min(1.0, tracks_[0].u[b] + sd * rng_.normal())); }
             else random_track(t); }
+        if (rest_ && K > 1) for (int b = 0; b < len_; ++b) tracks_[K - 1].u[b] = 0.0;
         double s0[Z]; for (int i = 0; i < Z; ++i) s0[i] = z[i] * scale_[i];
         for (auto& t : tracks_) t.grade = grade(t, s0);
         for (int k = K - 1; k > 0; --k) std::swap(tracks_[k], tracks_[static_cast<int>(rng_.uniform() * (k + 1))]);   // equal grades: the leader is drawn, not inherited
@@ -113,7 +130,8 @@ public:
         node_ = tok->winner_id; nodes_n_ = tok->node_count;
         if (node_ < 0) { last_ = -1; return -1; }
         Node& n = nodes_[node_];
-        if (tok->winner_prototype.size() == Z) { for (int i = 0; i < Z; ++i) n.proto[i] = tok->winner_prototype(i); n.has_proto = true; }
+        if (tok->winner_prototype.size() == Z) { for (int i = 0; i < Z; ++i) n.proto[i] = tok->winner_prototype(i); n.has_proto = true;
+            if (near_) { double d2 = 0; for (int i = 0; i < Z; ++i) { const double e = v(i) - n.proto[i]; d2 += e * e; } q2n_ += 1; q2_ += (d2 - q2_) / std::min(q2n_, 5000.0); } }
         if (block_ > 0) rolled(v, u);
         if (goal) { n.gn += 1; n.g += (bid - n.g) / std::min(n.gn, 500.0); }
         // worth: on leaving a situation, it learns from the mean bid over the stay and the worth of the situation entered,
@@ -174,7 +192,7 @@ private:
         return b;
     }
     double mean_u(int64_t from, int64_t to) { double m = 0; for (int64_t t = from + 1; t <= to; ++t) m += at(t).u; return m / static_cast<double>(to - from); }
-    void unit(double* s) const { const double sn = s[0] / scale_[0], cs = s[1] / scale_[1], r = std::max(1e-9, std::hypot(sn, cs)); s[0] = sn / r * scale_[0]; s[1] = cs / r * scale_[1]; }
+    void unit(double* s) const { for (int p = 0; p < PAIRS; ++p) { const int a = 2 * p, b = a + 1; const double sn = s[a] / scale_[a], cs = s[b] / scale_[b], r = std::max(1e-9, std::hypot(sn, cs)); s[a] = sn / r * scale_[a]; s[b] = cs / r * scale_[b]; } }
 
     void rolled(Eigen::VectorXf const& v, double u) {
         Hist& h = at(tick_); for (int i = 0; i < Z; ++i) h.z[i] = v(i); h.u = static_cast<float>(u); h.node = node_; h.epoch = epoch_;
@@ -189,18 +207,23 @@ private:
         // roll from the state `reach` ticks ago on the commands that were sent
         if (tick_ % 25 != 0 || at(t0).epoch != epoch_ || at(t0).epoch < 0) return;
         double s[Z]; for (int i = 0; i < Z; ++i) s[i] = at(t0).z[i];
-        const double c0 = at(t0).z[1] / scale_[1]; int k = 0; bool blind = false, away = at(t0).z[1] / scale_[1] <= 0.7071; const bool moving = std::abs(at(t0).z[2] / scale_[2]) >= 1.0;
+        auto cosp = [&](const float* z, int p) { return static_cast<double>(z[2 * p + 1]) / scale_[2 * p + 1]; };
+        auto all_in = [&](const float* z) { for (int p = 0; p < PAIRS; ++p) if (cosp(z, p) <= 0.7071) return false; return true; };
+        double c0[PAIRS]; for (int p = 0; p < PAIRS; ++p) c0[p] = cosp(at(t0).z, p);
+        int k = 0; bool blind = false, away = !all_in(at(t0).z); const bool moving = std::abs(at(t0).z[2 * PAIRS] / scale_[2 * PAIRS]) >= 1.0;
         for (int b = 1; b * block_ <= kReach && k < kHorizons; ++b) {
             const Node* n = nearest(s, borrow_);
             if (n && !n->f.empty() && n->f[0].n >= 30.0) { double x[Z + 2]; x[0] = 1.0; for (int i = 0; i < Z; ++i) x[i + 1] = s[i]; x[Z + 1] = mean_u(t0 + (b - 1) * block_, t0 + b * block_);
                 double d[Z]; for (int i = 0; i < Z; ++i) d[i] = n->f[i].predict(x); for (int i = 0; i < Z; ++i) s[i] += d[i]; unit(s); }
             else blind = true;
-            for (int j = (b - 1) * block_ + 1; j <= b * block_; ++j) if (at(t0 + j).z[1] / scale_[1] > 0.7071) away = false;
+            for (int j = (b - 1) * block_ + 1; j <= b * block_; ++j) if (all_in(at(t0 + j).z)) away = false;
             if (b * block_ >= kHorizon[k]) { Hist const& y = at(t0 + kHorizon[k]); for (int cat = 0; cat < 2; ++cat) { if (cat == 1 && (!moving || blind || !away)) break; Roll& r = roll_[late_ ? 1 : 0][cat][k];
-                const double cy = y.z[1] / scale_[1], sy = y.z[0] / scale_[0], cp = s[1] / scale_[1], sp = s[0] / scale_[0];
-                const double ay = std::atan2(sy, cy), ap = std::atan2(sp, cp); double da = ap - ay; while (da > M_PI) da -= 2 * M_PI; while (da < -M_PI) da += 2 * M_PI;
-                const bool uy = std::abs(ay) < 10.0 * M_PI / 180.0, up = std::abs(ap) < 10.0 * M_PI / 180.0;
-                r.n += 1; r.se += (cp - cy) * (cp - cy); r.se_still += (c0 - cy) * (c0 - cy); r.sum_y += cy; r.sum_y2 += cy * cy; r.abs_deg += std::abs(da) * 180.0 / M_PI;
+                bool uy = true, up = true; r.n += 1;
+                for (int p = 0; p < PAIRS; ++p) { const int ia = 2 * p, ib = ia + 1;
+                    const double cy = y.z[ib] / scale_[ib], sy = y.z[ia] / scale_[ia], cp = s[ib] / scale_[ib], sp = s[ia] / scale_[ia];
+                    const double ay = std::atan2(sy, cy), ap = std::atan2(sp, cp); double da = ap - ay; while (da > M_PI) da -= 2 * M_PI; while (da < -M_PI) da += 2 * M_PI;
+                    uy = uy && std::abs(ay) < 10.0 * M_PI / 180.0; up = up && std::abs(ap) < 10.0 * M_PI / 180.0;
+                    r.se += (cp - cy) * (cp - cy); r.se_still += (c0[p] - cy) * (c0[p] - cy); r.sum_y += cy; r.sum_y2 += cy * cy; r.abs_deg += std::abs(da) * 180.0 / M_PI / PAIRS; }
                 (uy ? (up ? r.tp : r.fn) : (up ? r.fp : r.tn)) += 1; r.no_rule += blind; } ++k; }
         }
     }
@@ -208,20 +231,28 @@ private:
 
     struct Track { double u[kTrack] = {}; double grade = 0; };
     // a random track: commands held over stretches of random length
-    void random_track(Track& t) { int b = 0; while (b < kTrack) { const double u = 2.0 * rng_.uniform() - 1.0; int len = 1 + static_cast<int>(rng_.uniform() * kTrack); while (len-- > 0 && b < kTrack) t.u[b++] = u; } }
+    void random_track(Track& t) { int b = 0; while (b < len_) { const double u = amp_ > 0 ? std::max(-1.0, std::min(1.0, amp_ * rng_.normal())) : 2.0 * rng_.uniform() - 1.0; int len = 1 + static_cast<int>(rng_.uniform() * len_); while (len-- > 0 && b < len_) t.u[b++] = u; } }
     // The best worth a track reaches, lowered by the time to get there at the worth's own averaging rate.
     double grade(Track const& t, const double* s0) const {
         double s[Z]; for (int i = 0; i < Z; ++i) s[i] = s0[i];
         const double keep = std::pow(1.0 - 1.0 / kWorth, block_); double k = 1.0, best = 0.0;
-        for (int b = 0; b < kTrack; ++b) {
+        for (int b = 0; b < len_; ++b) {
             const Node* n = nearest(s, true); if (!n) break;
             double x[Z + 2]; x[0] = 1.0; for (int i = 0; i < Z; ++i) x[i + 1] = s[i]; x[Z + 1] = t.u[b];
             double d[Z]; for (int i = 0; i < Z; ++i) d[i] = n->f[i].predict(x);
             bool ok = true; for (int i = 0; i < Z; ++i) { s[i] += d[i]; ok = ok && std::isfinite(s[i]); }
             if (!ok) break;
             unit(s); k *= keep;
-            const Node* e = nearest(s); if (e) best = std::max(best, k * e->w);
+            if (near_) best = std::max(best, k * worth_near(s));
+            else { const Node* e = nearest(s); if (e) best = std::max(best, k * e->w); }
         }
+        return best;
+    }
+
+    double worth_near(const double* s) const {
+        double best = 0; const double q2 = std::max(1e-12, q2_);
+        for (auto const& kv : nodes_) { if (!kv.second.has_proto || kv.second.w <= 0) continue; double d = 0; for (int i = 0; i < Z; ++i) { const double e = s[i] - kv.second.proto[i]; d += e * e; }
+            best = std::max(best, kv.second.w / (1.0 + d / q2)); }
         return best;
     }
 
@@ -278,14 +309,16 @@ private:
 
     double gamma_;
     ogma::InProcessBus bus_; ogma::EPM epm_;
-    double ss_[Z] = {}, scale_[Z] = {1, 1, 1, 1, 1}; int64_t sn_ = 0; bool frozen_ = false;
+    double ss_[Z] = {}, scale_[Z]; int64_t sn_ = 0; bool frozen_ = false;
     int64_t tick_ = 0; int node_ = -1, last_ = -1, nodes_n_ = 0;
     double dwell_u_ = 0; int dwell_n_ = 0;
     std::unordered_map<int, Node> nodes_; std::vector<Step> steps_;
     int prev_ = -1; double stay_bid_ = 0; int stay_n_ = 0;
     std::vector<Track> tracks_; PendulumCartRng rng_; int64_t plan_wait_ = 0;
+    bool near_ = false, rest_ = false; double q2_ = 0, q2n_ = 0; int len_ = kTrack; double amp_ = 0;
     int block_ = 0; bool late_ = false, borrow_ = false; int64_t epoch_ = 0; std::vector<Hist> hist_; Roll roll_[2][2][kHorizons];
 };
+using PendulumCartPlanner = PendulumCartPlannerT<5, 1>;
 
 // The arbiter of plan 14.8: the owner keeps the cart until the other's bid leads by one running spread of the difference.
 struct PendulumCartArbiter {

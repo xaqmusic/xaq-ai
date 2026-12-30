@@ -5934,3 +5934,192 @@ passed third can be brought down (the planner's grade says nothing about how the
 records); two links.
 
 Levers of the stage and their state: `--arb 1` on; `--tie 1` on; `--accrue 1` on; all default off in the bench.
+
+### 14.9 Stages F5 and F6: the two loops on two links (design, short tests and predictions written 2026-12-29 before the powered run)
+
+**Order changed by the operator, 2026-12-29.** Stage F4 (taps and knock-downs on the single pole) is skipped as a
+gate: stage F3 already let the pole hang after every 5 s hold, so each brain made hundreds of recoveries from
+hanging, and the perturbation test belongs on two links (F7).
+
+**What was built** (`pendulum_cart2_f5`; `PendulumCart2Session::set_phase3`, `drive_next`, `hang`;
+`PendulumCart2Brain::read`, `resume`; the outlook and the planner made to take any number of readings,
+`PendulumCartOutlookT<8>` and `PendulumCartPlannerT<8, 2>`). All of it is off unless called. Checked with it off:
+the stage F2 and F3 benches and the two-link bench (`pendulum_cart2_d2` with `best20`'s flags, 4 seeds) give output
+identical to the builds before.
+
+- **The holder** is a saved six-hour brain of `best20` (§13.2), resumed in a world it has not met (seed + 7000).
+- **The life.** A held stretch runs from a placing or a catch until a link passes 45°, or until it is 5 s old, when
+  a hand lets the links hang (`--knock 5`, stage F3's knock). The links then swing until the brain has read both
+  links within 10° and under 1 rad/s for half a second (a catch: the held stretch starts again, no hand), or until
+  20 s have passed, when the hand places them (`--wait 20`; the late hand of §13.9, a scaffold). `--kick W` replaces
+  the hang by a push of W rad/s on both links, so that the swing starts from a fall.
+- **The protection of §13.9, an instrument.** While the links swing, the holder acts by its look-ahead alone, its
+  memory sees nothing and its rule learns nothing. While the planner has the cart the holder does not choose at all
+  and its rule does not learn from that tick; when it gets the cart back, what it had planned or imagined is dropped
+  and its estimates, which were kept up, stand (a hand-over starts from the body).
+- **The planner and the outlook** read the state as the brain reads it, eight readings: sine and cosine of each
+  link's angle, the two rates, the cart's place and rate, each over its own spread from 60 s of random commands
+  from hanging (holder muted). "Upright" for the outlook is the catch's own condition.
+- **The arbiter** is stage F3's, with `--tie` and `--accrue`. For the first 300 s the holder keeps the cart whatever
+  the arbiter says (`--shadow`), so that neither record is empty when it starts to be obeyed: the outlook here is
+  newborn although the holder is six hours old, and in a first test without this the planner took the cart during
+  the first holds (placed starts held to 5 s: 4 of 12 in the first third of a 4-minute life, 12 of 13 in the last).
+- **Arms.** `--arb 0`: the holder has the cart throughout and the planner watches (stage F5). `--arb 1`: by bids
+  (stage F6). `--arb 2`: the planner has the cart whenever the links swing (a control).
+- **Read-outs.** Placed starts held to the knock (the holder's level; `b20_ctl` had 92% of stretches past 5 s);
+  swings ended by a catch; catches held to the knock; returns within 45° by length; arrivals (both links within
+  10° having been beyond 45°) and the faster link's rate at each, since a catch needs a slow arrival and a count
+  of arrivals is blind to speed; each loop's share of the swing and of the held time; the planner's rolled rule
+  against the state held still, at 0.5, 1, 2 and 3 s.
+
+**Short tests before the powered run (4 to 6 brains, 4 to 10 minutes each; signals).**
+
+| arm | arrivals | faster link's rate at an arrival (median, by third) | catches | planner's rule 0.5 s ahead (1 exact, 0 no better than the state held still) |
+|---|---|---|---|---|
+| holder throughout, hang (4 brains, 4 min) | 0 | none | 0 | 0.37 |
+| holder throughout, push of 2 rad/s (4 brains, 10 min) | 14 | 6.3, 4.7, 4.2 rad/s | 0 (2 returns of 1 s, longest 1.6 s) | 0.47 |
+| planner whenever the links swing, hang (6 brains, 7 min) | 201 | 22.8, 16.8, 19.6 rad/s | 0 | not read |
+| planner whenever the links swing, push (4 brains, 10 min) | 426 | 25.8, 19.8, 14.9 rad/s | 0 | 0.05 |
+| by bids, hang (4 brains, 10 min) | 2 | 3.7, 0.9 rad/s | 0 | 0.50 (planner's share of the swing 0.00 to 0.04) |
+
+- **The rate readings are right.** Checked against the rig: under random commands from hanging the links' true
+  rates are 9.8 and 12.9 rad/s rms (largest 43 rad/s), and the brain's reading is within 1.2 and 1.5 rad/s rms.
+- **The planner's random tracks whirl this rig.** Its arrivals come at 15 to 25 rad/s; the catch asks for under
+  1 rad/s. The holder's own look-ahead after a push arrives at 4 to 6 rad/s.
+- **The planner's rule does not forecast the motion the planner makes.** On the holder's motion it removes half the
+  error of the state held still at 0.5 s (0.47 to 0.50) and nothing at 1 s. On its own motion it removes nothing at
+  0.5 s (0.02 to 0.06, 60° off). A link at 20 rad/s turns 2 rad in one 5-tick step, and a rule that is linear in
+  the readings inside a situation cannot follow that. So the planner's grades are noise, its leader is a random
+  track, and random tracks whirl the links: the planner makes the motion it cannot predict.
+- **Four changes to the planner were tried on 4 brains each, with the planner always in the swing, and none moved
+  it** (each off by default, single-pole output identical with them off): `--near 1` (a rolled state graded by
+  nearness to every situation's worth, the largest of worth / (1 + d²/q²) with q² the map's own quantisation error,
+  so that an empty record still has a slope); `--track 5` and `--track 3` (tracks as short as the rule's reach);
+  `--rest 1` (one candidate track that sends nothing); `--gentle 1` (no random start, and tracks drawn at the size
+  of the holder's own commands while it holds). Arrivals stay at 12 to 26 rad/s and the rule's skill at 0.5 s stays
+  under 0.06 in every one. These are signals at n = 4 and 10 minutes, recorded so they are not tried again blind.
+
+**Predictions for the powered run** (`p_arb0`, `p_arb1`, `p_arb2`, `p_arb0_kick`; 20 brains, 30 minutes after the
+random start, no added lever; written after the short tests above and before any powered output).
+
+1. *The holder keeps its level in every arm:* placed starts held to 5 s at 0.85 or more in each third, with no
+   fall across thirds (stage F5's gate: the damage of §13.9 does not return).
+2. *No arm produces catches.* Fewer than 1 swing in 100 ends in a catch in any arm; a brain with five catches
+   would be a surprise worth stopping for.
+3. *By bids, the planner does not get the cart:* its share of the swing under 0.1 in at least 15 of 20 brains.
+   It has earned no worth (no lived route ends in a hold), and the holder's bid in the swing is drawn toward a base
+   rate that the hand's placings raise.
+4. *The control is worse than the holder alone on the graded measure:* arrivals several times as many and at
+   more than twice the rate.
+5. *The planner's rule with 30 minutes of the holder's motion (`p_arb0`):* above 0.4 at 0.5 s, under 0.25 at 1 s,
+   at or under 0 at 2 s. A value above 0.3 at 2 s would say the rule only needed more life, and would reopen the
+   command tracks.
+6. *After a push the holder's look-ahead returns more than after a hang:* more returns of half a second in
+   `p_arb0_kick` than in `p_arb0`, a handful of a second or more, none held to 5 s.
+
+**Result of the powered run (2026-12-29 to 12-30; 20 saved brains, 30 minutes each, world seed 7000, one world seed:
+a signal at full brain count, not a finding).**
+
+| | holder throughout | by bids | planner always in the swing | holder, push of 2 rad/s |
+|---|---|---|---|---|
+| placed starts held 5 s, by third | 0.91 / 0.81 / 0.72 | 0.91 / 0.79 / 0.67 | 0.91 / 0.81 / 0.62 | 0.90 / 0.86 / 0.67 |
+| swings ended by a catch | 0 of 1462 | 4 of 1466 | 0 of 1466 | 3 of 1452 |
+| catches held 5 s | 0 | 2 | 0 | 1 |
+| returns of 0.5 s / of 1 s | 21 / 0 | 54 / 7 | 8 / 0 | 47 / 9 |
+| faster link at an arrival, median by third (rad/s) | 4.5 / 4.7 / 4.1 | 6.2 / 10.1 / 11.7 | 17.9 / 17.1 / 16.9 | 4.3 / 4.2 / 4.6 |
+| planner's share of the swing, by brain | 0 | 0.19 to 0.60 | 0.83 | 0 |
+| planner's rule at 0.5 / 1 / 2 / 3 s | 0.66 / 0.35 / 0.24 / 0.04 | 0.28 / 0.00 / -0.07 / -0.13 | 0.05 / -0.05 / -0.11 / -0.14 | 0.59 / 0.11 / -0.04 / 0.00 |
+
+Against the predictions:
+
+1. *The holder keeps its level:* **failed, in every arm, including the one where the planner never has the cart.**
+   The short tests ran 4 to 10 minutes and could not show a fall that takes 20.
+2. *No catches:* met. Seven catches in about 5,800 swings, three held to 5 s.
+3. *By bids the planner does not get the cart:* failed. It had 0.19 to 0.60 of the swing in every brain. The
+   holder's bid in the swing fell with the holder (below), and the planner's arrivals are faster than the holder's.
+4. *The control is worse than the holder alone:* met (17 rad/s at an arrival against 4.5).
+5. *The rule on the holder's motion:* 0.66 / 0.35 / 0.24, better than predicted at 0.5 s and 1 s, under the 0.3 at
+   2 s that would have reopened the command tracks. On the planner's own motion it stays at nothing.
+6. *A push returns more than a hang:* met.
+
+**Why the holder fell: the swing reaches the hold through a running size that was not paused** (controls, holder
+throughout, 20 brains, 30 minutes; `--bar 5` counts a placed start as held at 5 s whatever the knock).
+
+| life | placed starts held 5 s, by third |
+|---|---|
+| 5 s stretches, 20 s swings (`p_arb0`) | 0.91 / 0.81 / 0.72 |
+| 5 s stretches, no swing (`--wait 0`) | 0.94 / 0.95 / 0.95 |
+| 60 s stretches, no swing (`--knock 60 --wait 0`) | 0.95 / 0.91 / 0.97 |
+| 60 s stretches, 20 s swings (`--knock 60`) | 0.82 / 0.57 / 0.41 |
+
+The short stretches are not the cause; the swing is. With the rule not learning and the memory paused, two running
+sizes in `PendulumCart2Brain::observe` still follow the swing: the rule's recent error (`err_ms_`, a window of 500
+ticks), which sizes the noise of the imagined attempts (`--imagine_noise 1`), and the estimate's two variances
+(`fqv_`, `f3P_`), which grow in the swing and come back at 1 % a tick. After each placing the holder imagines for
+about 10 s with noise the size of the swing's error, and those imagined attempts are credited to the memory, so the
+damage adds up. Lever `--guard` (`set_phase3_guard`; off by default, output identical with it off): both sizes are
+kept when a swing begins and put back when it ends. Bit 1 the rule's recent error, bit 2 the estimate's variances.
+
+| guard (holder throughout, 5 s stretches, 20 s swings) | placed starts held 5 s, by third |
+|---|---|
+| off (`p_arb0`) | 0.91 / 0.81 / 0.72 |
+| 1, the rule's recent error | 0.93 / 0.93 / 0.93 |
+| 2, the estimate's variances | 0.91 / 0.82 / 0.74 |
+| 3, both | 0.96 / 0.95 / 0.95 |
+
+Verdict on the guard: `WORKING` in this context (a signal: 20 brains, one world seed, loud and flat across thirds).
+The rule's recent error carries the cumulative damage; the variances alone do nothing to the trend and add two
+points of level on top of the first. With both, the level equals the life with no swing. Stage F5's gate is met
+with `--guard 3`, and every later two-link run carries it. The principle (for the doctrine): pausing a learner
+means pausing every running size its learning reads, not only its weights; the same fault as §13.9's, one layer
+down. Whether the §13.9 late-hand numbers carried the same fault is not re-measured here.
+
+**The arbiter arms again with the guard on** (`--guard 3`; 20 brains, 30 minutes; the first run's arbiter arms were
+measured on a falling holder).
+
+| `--guard 3` | holder throughout (`g3`) | by bids (`g3_arb1`) | planner always in the swing (`g3_arb2`) |
+|---|---|---|---|
+| placed starts held 5 s, by third | 0.96 / 0.95 / 0.95 | 0.96 / 0.95 / 0.95 | 0.96 / 0.97 / 0.96 |
+| swings ended by a catch | 0 of 1441 | 7 of 1442 (5 brains) | 0 of 1440 |
+| catches held 5 s | 0 | 1 | 0 |
+| returns of 0.5 s, by third | 0 / 2 / 1 | 16 / 29 / 31 | 2 / 2 / 6 |
+| faster link at an arrival, median by third (rad/s) | 4.3 / 4.8 / 4.8 | 4.7 / 9.4 / 10.7 | 20.3 / 17.4 / 17.0 |
+| arrivals with both links under 2 rad/s | (65 arrivals in all) | 32 of 997 | 3 of 3613 |
+| planner's share of the swing, by brain | 0 | 0.17 to 0.55 | 0.83 |
+| planner's rule at 0.5 / 1 / 2 s | | 0.32 / 0.03 / -0.10 | 0.05 / -0.06 / -0.15 |
+
+**Verdicts (context: two links, saved six-hour brains, 30 minutes, hang at 5 s, hand after 20 s, one world seed).**
+
+- **Stage F5, the holder protected through a life of swings: `WORKING` with `--guard 3`.** The level is 0.95 to
+  0.97 in every third of every arm, whoever has the cart in the swing.
+- **Stage F6, the two loops getting two links up from hanging: `NULL`.** Seven catches in 1,442 swings, one held to
+  5 s; nothing a viewer would call swinging up. The arbiter does what it was built to do: by bids the mixture
+  returns near upright for half a second 76 times against 3 for the holder alone and 10 for the planner always, so
+  the shared cart is better than either loop, and the count rises across thirds. But the arrivals get faster as the
+  planner's share grows, and the outlook has no slope to grade them by: 2 arrivals in 846 were followed by a hold.
+- **The planner's form of F3 (16 random command tracks rolled through a per-situation linear rule, graded by a worth
+  record of lived routes) does not carry to two links.** Not a verdict on a plan longer than the look-ahead. What
+  failed, in order of what the measurements say: (1) the rule has no skill on the motion the planner makes (0.05 at
+  0.5 s against 0.66 on the holder's motion), because random full-size tracks whirl the links at 17 rad/s and a link
+  at that rate turns 2 rad in one step; (2) the worth record is empty, because no lived route ends in a hold, so
+  there is nothing for a track to be graded toward; (3) four changes to the tracks and the grading moved neither.
+  Re-use context: the form is worth retrying once lived routes into the hold exist (worth has an end to start from)
+  and the planner's motion stays inside what its rule can follow.
+
+**What the result says to build next (not built).** The single pole had a route into the hold from the first hour:
+the holder's own look-ahead swung it up one time in four, and the worth record grew back from those. Two links have
+none. The missing piece is a supply of lived arrivals that end in a hold, and the smallest source is the hold's own
+edge:
+
+1. *Size the basin.* `--kick W` at several sizes with `--guard 3`: the share of held stretches still held 1.5 s
+   after a push of W. This is an instrument, and it says where the edge is for each brain.
+2. *Grow it from the inside.* A life of pushes drawn at the edge the brain survives about half the time (the size
+   set from the brain's own survival record, not a constant). Every recovery is a lived route from outside the
+   quiet hold back into it, which is what the outlook and the worth record are graded on, and the holder learns
+   from recoveries as it does from any held tick. Prediction to write before the run: the push the brain survives
+   half the time grows across the life.
+3. *Then the planner again,* from where the basin's edge has reached, with its tracks bounded to the motion its rule
+   follows. Whether the grown basin ever meets the swing from hanging is the open question; the true model needs
+   about 4 s and 4.3 m/s² RMS (§13.9), so the gap is large.
+
+This is the operator's curriculum idea (the hand's help withdrawn in steps) turned to face outward from the hold.
