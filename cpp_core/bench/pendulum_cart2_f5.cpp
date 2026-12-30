@@ -45,7 +45,8 @@ using Outlook2 = PendulumCartOutlookT<8>;
 using Planner2 = PendulumCartPlannerT<8, 2>;
 
 struct Cfg { std::string resume; int seeds = 20, jobs = 16, arb = 0, tracks = 16, roll = 5, within = 100, world = 7000; bool tie = false, accrue = false, per_seed = false, near = false, rest = false, gentle = false; int track = 20;
-             double seconds = 1800, warm = 60, knock = 5, wait = 20, catch_s = 0.5, hand_until = -1, mie = 0.1, plan_mie = 0.1, disturbance = 0.3, kick = 0, shadow = 300, bar = -1; int guard = 0; };
+             double seconds = 1800, warm = 60, knock = 5, wait = 20, catch_s = 0.5, hand_until = -1, mie = 0.1, plan_mie = 0.1, disturbance = 0.3, kick = 0, shadow = 300, bar = -1; int guard = 0;
+             bool release = false, freeze = false; double success = 3, limit = 8, step = 1.1, level0 = 2; };
 
 struct Out {
     double up = 0, wall = 0, rule_err = 0; int nodes_plan = 0, nodes_out = 0;
@@ -53,6 +54,7 @@ struct Out {
     // by third of the life: placed starts and how many reached the knock; catch starts and how many reached it; swings and catches
     int placed[3] = {}, placed_ok[3] = {}, caught[3] = {}, caught_ok[3] = {}, swings[3] = {}, catches[3] = {}, ret05[3] = {}, ret1[3] = {};
     std::vector<double> to_catch, caught_len; double longest_ret = 0;
+    int rel[3] = {}, rel_ok[3] = {}, rel_far_ok[3] = {}; std::vector<double> lvl[3]; double widest[3] = {};   // releases (§14.10), by third: made, recovered, recovered after a link passed 45 degrees; the level at each; the widest recovered
     int met = 0, kept = 0;                                                  // held stretches that met the first push, and those still held 1.5 s after it
     int arr[3] = {}, arr_slow[3] = {}; std::vector<double> arr_speed[3];   // arrivals, those with both links under 2 rad/s, and the faster link's rate at each
     Outlook2::Score hold; Planner2::Roll roll[2][Planner2::kHorizons];
@@ -88,14 +90,30 @@ Out run(Cfg const& c, int seed) {
         s.hang();
         for (int t = 0; t < TW; ++t) { s.drive_next(rnd.next()); s.tick(); double z[8]; read(z); rule.spread_sample(z); plan.spread_sample(z); }
     }
-    s.set_phase3_wait(wait); s.hang();
+    s.set_phase3_wait(c.release ? -1 : wait); s.hang();
+    const std::string file = c.resume + "/brain_" + std::to_string(seed) + ".bin";
+    double level = c.level0 * M_PI / 180.0, rel_wide = 0; int64_t rel_age = 0; bool rel_far = false, rel_open = false; int rel_third = 0;
+    PendulumCartRng lot(7700 + seed + c.world);
+    auto let_go = [&](int third) {
+        if (c.freeze && !s.reload_brain(file)) { std::fprintf(stderr, "seed %d: the brain file could not be read again\n", seed); std::exit(3); }
+        const double t1 = std::max(-M_PI, std::min(M_PI, level * lot.normal())), t2 = std::max(-M_PI, std::min(M_PI, level * lot.normal()));
+        s.release(t1, t2); rel_age = 0; rel_far = false; rel_open = true; rel_third = third; rel_wide = std::max(std::fabs(t1), std::fabs(t2)); };
     const size_t holds0 = s.holds().size(), swings0 = s.swings().size();
     Out r; bool was_far = true; int64_t ups = 0; size_t seen_swings = swings0; int ret_run = 0;
     std::vector<float> bidp(TR, 0.0f), bidh(TR, 0.0f); std::vector<char> sw(TR, 0);
     for (int t = 0; t < TR; ++t) {
         if (c.hand_until >= 0 && t == static_cast<int>(c.hand_until * hz)) s.set_phase3_wait(-1);
+        if (c.release) {
+            const int th = std::min(2, 3 * t / TR);
+            const bool won = rel_open && s.held() && s.age_seconds() >= c.success, lost = rel_open && !won && rel_age >= static_cast<int64_t>(c.limit * hz);
+            if (won || lost) { ++r.rel[rel_third]; r.lvl[rel_third].push_back(level * 180.0 / M_PI);
+                if (won) { ++r.rel_ok[rel_third]; r.rel_far_ok[rel_third] += rel_far; r.widest[rel_third] = std::max(r.widest[rel_third], rel_wide * 180.0 / M_PI); }
+                level = std::max(0.5 * M_PI / 180.0, std::min(M_PI, won ? level * c.step : level / c.step)); }
+            if (!rel_open || won || lost) { let_go(th); rule.handled(); plan.handled(); was_far = false; }
+            ++rel_age; if (!s.held()) rel_far = true;
+        }
         if (!s.held()) kicks_done = 0;
-        if (c.knock > 0 && s.held() && s.age_seconds() >= c.knock * (kicks_done + 1)) {
+        if (!c.release && c.knock > 0 && s.held() && s.age_seconds() >= c.knock * (kicks_done + 1)) {
             if (c.kick > 0) { const double sg = coin.uniform() < 0.5 ? -1.0 : 1.0; s.tap(sg * c.kick, sg * c.kick); ++kicks_done; }
             else { s.hang(); rule.handled(); plan.handled(); was_far = true; } }
         double z[8]; read(z);
@@ -150,6 +168,12 @@ int main(int argc, char** argv) {
         else if (a == "--wait") c.wait = std::atof(val());
         else if (a == "--bar") c.bar = std::atof(val());        // an instrument: placed starts are counted as held at this age, not the knock's
         else if (a == "--catch") c.catch_s = std::atof(val());
+        else if (a == "--release") c.release = std::atoi(val()) != 0;   // §14.10: a life of releases at a level set by the brain's own recoveries
+        else if (a == "--freeze") c.freeze = std::atoi(val()) != 0;     // a lever: the holder is read back from its file at every release
+        else if (a == "--success") c.success = std::atof(val());
+        else if (a == "--limit") c.limit = std::atof(val());
+        else if (a == "--step") c.step = std::atof(val());
+        else if (a == "--level0") c.level0 = std::atof(val());
         else if (a == "--guard") c.guard = std::atoi(val());     // a lever: 1 the rule's recent error, 2 the estimate's variances, 3 both are put back when a swing ends
         else if (a == "--hand_until") c.hand_until = std::atof(val());
         else if (a == "--gentle") c.gentle = std::atoi(val()) != 0;
@@ -201,6 +225,16 @@ int main(int argc, char** argv) {
     std::printf("  longest return %.1f s\n", longest);
     if (c.kick > 0) { int met = 0, kept = 0, all = 0; for (auto const& r : out) { met += r.met; kept += r.kept; all += r.met > 0 && r.kept * 2 >= r.met; }
         std::printf("  held stretches that met the first push of %.1f rad/s: %d; still held 1.5 s after it: %d (%.3f); brains that keep half or more: %d of %d\n", c.kick, met, kept, met ? static_cast<double>(kept) / met : 0.0, all, c.seeds); }
+    if (c.release) {
+        std::printf("  RELEASES: both links let go at rest at angles drawn with spread L; recovered = held %.0f s within %.0f s; L times %.2f after a recovery, divided by it after a miss, from %.1f degrees; the holder %s\n", c.success, c.limit, c.step, c.level0, c.freeze ? "is read back from its file at every release" : "learns as it always has");
+        int n[3] = {}, ok[3] = {}, far[3] = {}; double wide[3] = {}; std::vector<double> lv[3];
+        for (auto const& r : out) for (int k = 0; k < 3; ++k) { n[k] += r.rel[k]; ok[k] += r.rel_ok[k]; far[k] += r.rel_far_ok[k]; wide[k] = std::max(wide[k], r.widest[k]); if (!r.lvl[k].empty()) lv[k].push_back(med(r.lvl[k])); }
+        three("releases recovered", ok, n);
+        three("recovered after a link had passed 45 degrees", far, nullptr);
+        std::printf("  the level L, median over brains of each brain's median, by third: %.1f  %.1f  %.1f degrees; the widest release recovered, by third: %.0f  %.0f  %.0f degrees\n", med(lv[0]), med(lv[1]), med(lv[2]), wide[0], wide[1], wide[2]);
+        std::vector<double> last = lv[2]; std::sort(last.begin(), last.end()); std::printf("  the level in the last third, by brain, sorted:"); for (double v : last) std::printf(" %.1f", v); std::printf("\n");
+        if (c.per_seed) for (int sd = 0; sd < c.seeds; ++sd) { auto const& r = out[sd]; std::printf("    release seed %2d: level by third %.1f %.1f %.1f, recovered %d of %d, past 45 and recovered %d, planner's share of the ticks %.2f\n", sd, med(r.lvl[0]), med(r.lvl[1]), med(r.lvl[2]), r.rel_ok[0] + r.rel_ok[1] + r.rel_ok[2], r.rel[0] + r.rel[1] + r.rel[2], r.rel_far_ok[0] + r.rel_far_ok[1] + r.rel_far_ok[2], (r.swing_planner + r.held_planner) / std::max(1.0, r.swing_ticks + r.held_ticks)); }
+    }
     { int arr[3] = {}, slow[3] = {}; std::vector<double> sp[3]; for (auto const& r : out) for (int k = 0; k < 3; ++k) { arr[k] += r.arr[k]; slow[k] += r.arr_slow[k]; sp[k].insert(sp[k].end(), r.arr_speed[k].begin(), r.arr_speed[k].end()); }
       three("arrivals with both links under 2 rad/s, of all arrivals", slow, arr);
       std::printf("  the faster link's rate at an arrival, median by third: %.1f  %.1f  %.1f rad/s\n", med(sp[0]), med(sp[1]), med(sp[2])); }

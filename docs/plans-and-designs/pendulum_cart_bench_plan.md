@@ -6123,3 +6123,106 @@ edge:
    about 4 s and 4.3 m/s² RMS (§13.9), so the gap is large.
 
 This is the operator's curriculum idea (the hand's help withdrawn in steps) turned to face outward from the hold.
+
+### 14.10 Stage F6b: releases from outside the hold, against a finished holder (design and predictions written 2026-12-30 before any run)
+
+**Why.** Operator, 2026-12-30: in an application the holding skill would be a mature brain that is shipped, and the
+slower loop is built on it; a hand-over the holder keeps is the planner's success. §14.9 had that holder and still
+gave the planner no success to grade toward, because every swing began at hanging. This stage starts the links
+where successes exist and lets the start move outward as they are earned.
+
+**The life (`--release 1`).** No hang and no placing. A hand sets both links at rest at angles drawn normal with
+spread L (the *level*, radians; each link drawn separately, so leaning and buckled starts both occur) and lets go.
+A release is a success when a held stretch reaches `--success` seconds (3) within `--limit` seconds (8) of the
+release; a link past 45° on the way is allowed if the brain itself catches the links again. After a success the
+level is multiplied by `--step` (1.1) and after a failure divided by it, so the level settles where the brain
+recovers half its releases; it starts at 2°. The level is the measure, and the hand is a named scaffold (stage F7
+removes it). The step and the two times are bench constants, not brain constants.
+
+**The holder.** A release inside 45° is a held stretch to the holder: it acts with its memory, as it does on any
+placed start. Past 45° it is a swing as in §14.9 (look-ahead alone, nothing learned, `--guard 3`). `--freeze 1`
+(lever): the holder's whole brain is read back from its saved file at every release, so nothing it learns in this
+life outlasts one release. That is the finished skill of the operator's frame, and it makes the level a property of
+the planner and arbiter alone. `--freeze 0` is the same holder learning as it always has.
+
+**Arms** (20 saved brains, 30 minutes, `--guard 3`, the holder keeps the cart for the first 300 s): holder alone
+frozen; by bids frozen; holder alone learning; by bids learning.
+
+**Read-outs.** The level by third of the life (median over brains of each brain's median); the share of releases
+recovered (0.5 if the staircase has settled); the widest release recovered; recovered releases that went past 45°
+and were caught; the planner's share of the ticks. Blind spots: a level can rise by drift if the staircase is
+unsettled (read the recovered share beside it); a recovered release that drifts to the rail's end and survives 3 s
+is counted (the next release shows it); a brain may recover lean starts and no buckled ones at the same level.
+
+**Predictions.**
+
+1. *Holder alone, frozen:* the level settles in the first third and stays flat (thirds within 10 % of each other),
+   between 5° and 25°.
+2. *By bids, frozen:* a tie with the holder alone (within 15 % in the last third). The planner's record now has
+   ends to work from, but its tracks are still random and its rule still fails on fast motion; a level 1.3 times
+   the holder's or more in the last third would be the first sign of the planner adding reach on two links.
+3. *Holder alone, learning:* the level rises across thirds (last over first 1.15 or more), because every recovery
+   at the edge is practice the holder has never had; the holder's level on easy starts is not read here, so a
+   rise is a signal only.
+4. *No arm recovers a release past 45°* more than a handful of times in the life.
+
+**Short tests (4 brains, 300 s, shadow 60 s, `--guard 3`; before the powered run).** The level by third was about
+4.3 / 5.7 / 5.7° in all four arms tried (holder frozen, holder learning, by bids frozen at 4.3 / 5.7 / 6.3, planner
+always frozen); the share recovered 0.69 / 0.54 / 0.52; the widest release recovered 11° to 14°; none past 45°.
+
+**A yardstick for the holder's edge (an instrument; `relyard`, 8 seeds, 600 s, the same staircase).** The linear
+regulator given the true model settles at 5.7° to 8.4° (widest recovered 13° to 19°); the same regulator reading
+the encoders at 5.7° to 7.6°. The finished holder's edge is the edge of a linear regulator on this rig.
+
+**Result (2026-12-30; 20 six-hour brains, 1800 s, shadow 300 s, `--guard 3`, about 330 releases a brain).**
+
+| arm | level by third (°) | recovered, by third | past 45° and recovered | widest recovered (°) | planner's share: swing / held |
+|---|---|---|---|---|---|
+| holder alone, frozen | 4.7 / 5.2 / 5.2 | 0.54 / 0.50 / 0.50 | 0 / 2 / 0 | 16 / 15 / 17 | 0 / 0 |
+| by bids, frozen | 4.7 / 5.2 / 5.2 | 0.54 / 0.50 / 0.50 | 1 / 0 / 1 | 14 / 14 / 17 | 0.27–0.81 / 0.01–0.03 |
+| holder alone, learning | 4.3 / 4.7 / 4.7 | 0.54 / 0.51 / 0.50 | 0 / 0 / 0 | 16 / 16 / 17 | 0 / 0 |
+| by bids, learning | 4.3 / 4.7 / 4.7 | 0.53 / 0.51 / 0.51 | 1 / 1 / 0 | 14 / 16 / 14 | 0.19–0.82 / 0.00–0.02 |
+
+The level moves in steps of 1.1, so 4.7 against 5.2 is one step. The planner's rule on the holder's motion scored
+0.49 at 0.5 s and 0.15 at 1 s with the holder alone, and 0.20 and 0.02 once the planner drove part of the swing.
+
+Against the predictions: (1) met at its lower bound (flat from the second third, 5.2°); (2) met: a tie, no added
+reach; (3) failed: the learning holder rose by one step, as the frozen one did, and settled one step lower; practice
+at the edge does not widen a finished holder; (4) met.
+
+**Why the tie says little about the planner.** The staircase settles where half the releases are lost, about 5°.
+A release inside 45° is a held stretch, and there the planner had 1 % to 3 % of the ticks. The planner got the
+cart only after a link had passed 45°, that is, after the release was already lost. As built, the curriculum
+decides its outcome in a zone the planner does not act in; widening the holder's edge and giving the planner
+successes are the same event, and the arbiter never let it happen.
+
+**Is there room? A search with the true model (an instrument, never a brain; `relmpc.cpp`, kept in the run
+directory; 4 seeds, 600 s, the same staircase).** Each tenth of a second: if the regulator's own roll-out from the
+present state ends well, the regulator acts. Otherwise about 100 candidates are rolled 1.5 s through the true
+model, each one to ten blocks of free commands followed by the regulator, and graded by the regulator's own
+cost-to-go at the end; the first command of the best is sent. This is the holder-and-planner form, with a true
+model and a true worth.
+
+| driver | level, second half (°) | recovered | past 45° and recovered | widest recovered (°) |
+|---|---|---|---|---|
+| regulator alone | 6.9 – 8.4 | 63–64 of 113 | 0–1 | 13 – 16 |
+| search + regulator | 22 – 164, still rising at 600 s | 62–78 of 103 | 30–56 | 40 – 180 |
+
+Two seeds recovered a release from the hang within 8 s. The staircase had not settled (two thirds or more of
+releases still recovered), so the levels are lower bounds. An earlier form that searched on every decision,
+whether or not the regulator's roll-out ended well, did far worse than the regulator alone (level under 2°): a
+search that overrides a holder that would have succeeded costs more than it gains. That is a design fact for the
+arbiter: the planner should take the cart when the holder's own prospect is bad, and not otherwise.
+
+**Verdicts.** Release curriculum with a frozen holder, as built: `NULL` on the planner (all arms tie at the
+regulator's edge), and the null is a statement about the arbiter's hand-over zone, not about the planner (§3.2,
+consumer: the planner did not fire where the outcome was decided). Holder learning at its edge: `NULL` (signal,
+n = 20, one world). The two-loop form itself: `WORKING` with a true model and a true worth (an instrument's
+result, 4 seeds), which bounds what is missing to the learned model, the learned worth, or the hand-over rule.
+*Re-use context:* the curriculum is worth re-running once the planner can take the cart inside 45° when the
+holder's outlook is low.
+
+**What to build next.** Swap the yardstick's true parts for the brain's one at a time, on the same staircase:
+(a) true model, the holder's learned outlook as the worth; (b) the planner's learned rules as the model, true
+worth; (c) both learned, with the yardstick's hand-over rule (planner acts only when the holder's prospect is
+bad). The first that falls to the regulator's edge names the part to work on.
