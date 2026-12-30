@@ -74,6 +74,26 @@ public:
     // model's included: the commands steadied the real pole, not the rolled one)
     Roll const& roll(int horizon, bool late, bool moving = false) const { return roll_[late ? 1 : 0][moving ? 1 : 0][horizon]; }
 
+    // Stage F3 (plan 14.8), off unless set_tracks is called: command tracks rolled by the rules and graded by worth.
+    struct Plan { double u = 0, bid = 0; };
+    static constexpr int kTrack = 20;       // commands a track (one a block)
+    void set_tracks(int k, uint64_t seed) { rng_ = PendulumCartRng(0x51a7 + seed); tracks_.assign(std::max(0, k), Track{}); for (auto& t : tracks_) random_track(t); }
+    // Called every tick with the state as the brain reads it; replans once a block.  u over the drive's range.
+    Plan plan(const double* z) {
+        if (block_ <= 0 || tracks_.empty() || !frozen_) return {};
+        if (plan_wait_++ % block_ != 0) return {tracks_[0].u[0], tracks_[0].grade};
+        const int K = static_cast<int>(tracks_.size());
+        for (auto& t : tracks_) { for (int b = 0; b + 1 < kTrack; ++b) t.u[b] = t.u[b + 1]; }
+        for (int k = K / 2; k < K; ++k) { Track& t = tracks_[k];
+            if (k < K / 2 + K / 4) { const double sd = k % 2 ? 0.1 : 0.4; for (int b = 0; b < kTrack; ++b) t.u[b] = std::max(-1.0, std::min(1.0, tracks_[0].u[b] + sd * rng_.normal())); }
+            else random_track(t); }
+        double s0[Z]; for (int i = 0; i < Z; ++i) s0[i] = z[i] * scale_[i];
+        for (auto& t : tracks_) t.grade = grade(t, s0);
+        for (int k = K - 1; k > 0; --k) std::swap(tracks_[k], tracks_[static_cast<int>(rng_.uniform() * (k + 1))]);   // equal grades: the leader is drawn, not inherited
+        std::stable_sort(tracks_.begin(), tracks_.end(), [](Track const& a, Track const& b) { return a.grade > b.grade; });
+        return {tracks_[0].u[0], tracks_[0].grade};
+    }
+
     void spread_sample(const double* z) { if (frozen_) return; for (int i = 0; i < Z; ++i) ss_[i] += z[i] * z[i]; ++sn_; }
 
     // One watched tick.  z: the state as the brain reads it.  u: the command sent, over the drive's range.
@@ -186,6 +206,25 @@ private:
     }
 
 
+    struct Track { double u[kTrack] = {}; double grade = 0; };
+    // a random track: commands held over stretches of random length
+    void random_track(Track& t) { int b = 0; while (b < kTrack) { const double u = 2.0 * rng_.uniform() - 1.0; int len = 1 + static_cast<int>(rng_.uniform() * kTrack); while (len-- > 0 && b < kTrack) t.u[b++] = u; } }
+    // The best worth a track reaches, lowered by the time to get there at the worth's own averaging rate.
+    double grade(Track const& t, const double* s0) const {
+        double s[Z]; for (int i = 0; i < Z; ++i) s[i] = s0[i];
+        const double keep = std::pow(1.0 - 1.0 / kWorth, block_); double k = 1.0, best = 0.0;
+        for (int b = 0; b < kTrack; ++b) {
+            const Node* n = nearest(s, true); if (!n) break;
+            double x[Z + 2]; x[0] = 1.0; for (int i = 0; i < Z; ++i) x[i + 1] = s[i]; x[Z + 1] = t.u[b];
+            double d[Z]; for (int i = 0; i < Z; ++i) d[i] = n->f[i].predict(x);
+            bool ok = true; for (int i = 0; i < Z; ++i) { s[i] += d[i]; ok = ok && std::isfinite(s[i]); }
+            if (!ok) break;
+            unit(s); k *= keep;
+            const Node* e = nearest(s); if (e) best = std::max(best, k * e->w);
+        }
+        return best;
+    }
+
     static constexpr double kWorth = 100.0; // ticks: the worth's averaging time, the holder's own outlook window
     static constexpr double kYoung = 4.0;   // dwells an edge's own spread counts as, against the situation's pooled spread
     static constexpr double kPrior = 1.0;   // one unseen outcome of no value, so a single lucky step is not a sure one
@@ -244,7 +283,26 @@ private:
     double dwell_u_ = 0; int dwell_n_ = 0;
     std::unordered_map<int, Node> nodes_; std::vector<Step> steps_;
     int prev_ = -1; double stay_bid_ = 0; int stay_n_ = 0;
+    std::vector<Track> tracks_; PendulumCartRng rng_; int64_t plan_wait_ = 0;
     int block_ = 0; bool late_ = false, borrow_ = false; int64_t epoch_ = 0; std::vector<Hist> hist_; Roll roll_[2][2][kHorizons];
+};
+
+// The arbiter of plan 14.8: the owner keeps the cart until the other's bid leads by one running spread of the difference.
+struct PendulumCartArbiter {
+    int owner = 0; double n = 0, mean = 0, var = 0;                          // 0 the holder, 1 the planner
+    bool accrue = false; double run_sum = 0, run_n = 0;   // off by default: a lead that keeps its sign accumulates (sum over n ticks / sqrt n against the same margin)
+    bool tie_to_planner = false;   // off by default: a holder that does not lead by the margin gives up the cart (so where the bids have never differed, the planner's varied commands have it)
+    int decide(double holder, double planner) {
+        const double d = planner - holder; n += 1; const double a = 1.0 / std::min(n, 500.0), e = d - mean;
+        mean += a * e; var += a * (e * (d - mean) - var);
+        const double m = std::sqrt(std::max(0.0, var));
+        double lead = d;
+        if (accrue) { if ((d > 0) != (run_sum > 0) || d == 0) { run_sum = 0; run_n = 0; } run_sum += d; run_n += 1; lead = run_sum / std::sqrt(run_n); }
+        const int was = owner;
+        if (owner == 0 && (tie_to_planner ? lead >= m : lead > m)) owner = 1; else if (owner == 1 && -lead > m) owner = 0;
+        if (owner != was) { run_sum = 0; run_n = 0; }
+        return owner;
+    }
 };
 
 }  // namespace ogma::body

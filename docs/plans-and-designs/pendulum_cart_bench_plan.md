@@ -5724,3 +5724,213 @@ hundredth as fast as intended while the pole stayed in one situation and read ne
 - Verdict: `PARTIAL`, kept as the grade of a rolled track's end for stage F3. Its limit is on record before the
   build: in a brain that has never been upright the worth is flat, and only the planner's random tracks can
   change that.
+
+**The build (2026-12-29; lever `--arb`, off by default; written before the first run).**
+
+- *Tracks.* The planner carries a handful of command tracks (16), each a command per tenth of a second over 2 s.
+  Every tenth of a second each is shifted on by one command and rolled from the present readings by the planner's
+  rules (the nearest situation that has a rule). Half are kept; a quarter are replaced by varied copies of the
+  leader and a quarter by random tracks.
+- *Grade.* A track's grade is the best worth it reaches, lowered by the time it takes to get there at the worth's
+  own averaging rate: the largest over its steps of (1 − 1/100)^ticks × the worth of the situation nearest the
+  rolled state. This is the worth's own definition carried along the track (while the pole travels the holder's
+  bid is near zero), so it adds no constant. It replaces "rolled as far as the edge of the holder's region": no
+  edge is written anywhere. The planner's bid is its leader's grade.
+- *Arbiter.* The holder's bid is its outlook for the present state. The owner keeps the cart until the other's bid
+  leads by one running spread of the difference between the two bids (the recipe's hysteresis; no dwell, no
+  angle). The holder owns the cart at the start.
+- *What keeps running.* The holder computes its command every tick whoever owns the cart, from the present
+  readings. Its one rule learns from all motion, as in phase 1. The planner's rules, map and worth learn from all
+  motion too.
+
+Arms on the same 20 brains, hour lives, hung again after 5 s upright: the 25-tick holder alone (`--arb 0`, which
+must reproduce stage F1's arrivals to the count); the two loops (`--arb 1`); the 32-tick brain alone as the known
+answer.
+
+Metrics: each loop's share of the time the pole is beyond 45° of upright, brain by brain (read first); the time
+from a hang to the next hold (upright within 10° and under 1 rad/s for a second), median over the second half of
+the life, and the first one; the share of arrivals that pass; the share of the hour held; hand-overs a minute.
+Blind spots: a short time to hold is blind to a planner that throws the pole through upright (read the passed
+share); the hour's share held is blind to who did the work (read the shares).
+
+Predictions.
+
+1. In the brains that swing up under the holder alone, the planner has the cart for between 0.2 and 0.9 of the
+   time the pole is down.
+2. In the three brains that rarely or never leave hanging under the holder alone, the planner's worth stays flat,
+   its bid ties the holder's at zero, and the holder keeps the cart: the absorbing state of §14.3's blind spot,
+   expected here, and the reason for the next lever (a bid for the planner where its rules are unsure).
+3. Median time from a hang to the next hold, second half: shorter with the two loops than with the holder alone
+   in at least 14 of the brains that swing up.
+4. The passed share of arrivals is lower than the holder alone's (0.23 over the hour).
+
+What would make these fail: the rules' forecast is 18° out at 2 s and the grade takes the best point of a noisy
+roll, so the grade may be the roll's optimism and not the track's merit. The check is the planner's bid against
+what the holder's bid went on to be.
+
+**Result, the two loops (2026-12-29; `~/xaq_pcart_runs/f3/a_*.out`; 20 brains, hour lives, hung again after 5 s
+upright; n = 20, same seeds in every arm).** With the lever off the F2 bench's output is identical to before, and
+the F3 bench with the arbiter off reproduces stage F1's arrivals to the count (5100, 3935 held, 1165 passed).
+
+| | holder alone (25 ticks) | two loops, arbiter by bids | planner whenever the pole is down (control) | known answer (32 ticks) |
+|---|---|---|---|---|
+| held (within 10° and under 1 rad/s), share of the hour | 0.371 | 0.422 | 0.066 | 0.826 |
+| holds of 5 s (second half) | 3864 (1930) | 4854 (2635) | 620 (403) | 3435 (1751) |
+| hang to the next hold of 1 s, median (second half) | 6.8 s (6.9 s) | 4.2 s (3.9 s) | 7.1 s (6.7 s) | 3.6 s (3.6 s) |
+| arrivals that pass | 0.228 | 0.296 | 0.985 | 0.064 |
+| brains that reach a hold | 17 | 17 | 14 | 20 |
+
+Brain by brain, of the 17 that swing up under the holder alone: the time from a hang to a hold in the second half
+is shorter with the two loops in 16, the hour's share held is higher in 15, and the second half has more 5 s holds
+in 16. Seven brains reach 3.2 to 3.7 s, the known answer's 3.3 to 3.6 s; the holder alone reaches that in one.
+
+Against the predictions:
+
+1. *The planner's share while the pole is down, 0.2 to 0.9:* not met as written. It is 0.02 to 0.27 in 15 of the
+   17, under 0.2 in 11. The planner is given the cart briefly and often (3 to 27 hand-overs a minute), and that is
+   enough for the gain.
+2. *The three brains that never leave hanging stay stuck with the holder:* met (seeds 0, 10, 17; share 0.00). A
+   fourth, seed 11, swings up but its planner never gets the cart, and its numbers equal the holder alone's.
+3. *Shorter hang to hold in at least 14:* met, 16 of 17.
+4. *Fewer arrivals pass:* not met over all brains, 0.296 against 0.228. One brain carries most of it: in seed 16
+   the planner holds the cart 0.73 of the time the pole is down, 86% of its arrivals pass and its share held falls
+   from 0.335 to 0.190. Without seed 16 the passed share is 0.220 against 0.226: unchanged.
+
+The control reads the arbiter's part: the planner with the cart whenever the pole is beyond 45° throws the pole
+through upright (98.5% of arrivals pass, held 0.066). The gain is the planner's short turns placed by the bids, not
+the planner's commands as such. The planner's bid while the pole is down follows what the holder's bid went on to
+be (correlation 0.74), and runs under it (0.14 against 0.20).
+
+Gate (§14.3): **not passed.** 17 of 20 hold, not 20; seven brains are within the known answer's time, ten are
+slower (4.4 to 29 s); the absorbing state appears once on each side that matters (seed 16 on the planner; seeds 0,
+10, 11, 17 with the planner never given the cart).
+
+Verdict: **`WORKING` as a signal** (n = 20, one room, fixed seeds, no perturbation yet): the two loops beat the
+holder alone in 16 of 17 brains that swing up, and seven reach the known answer's time. Three things are open, each its own
+lever:
+
+- *A brain that has never been upright has nothing to bid.* The worth is a record of the holder's upright share,
+  and it is flat until the first hold. Giving the planner the cart is not enough either: under the control, seeds
+  0, 10 and 17 still never hold. The planner needs a grade with a slope before the first success.
+- *One brain is absorbed by the planner* (seed 16). Its bid is the best point of a noisy roll; where the rules are
+  poor the bid is the roll's optimism.
+- *Ten brains are slower than the known answer.* In seven of them the planner's share is 0.10 or less.
+
+**A defect in the first build, and the rerun (2026-12-29; `b_arb1.out`, `b_arb2.out`).** With every track's grade
+equal, as in a brain whose worth is flat, the sort kept the tracks in their old order and the leader settled on one
+constant command: the control arm's stuck brains had 0 arrivals and 8 to 22 situations because their planner hardly
+moved the cart. Tracks of equal grade are now drawn at random. The first table's control column is therefore a
+measurement of that defect in the brains with a flat worth; the arbiter arm is little changed.
+
+| second build | holder alone | two loops, arbiter by bids | planner whenever the pole is down (control) |
+|---|---|---|---|
+| brains that reach a hold | 17 | 17 | **20** |
+| held, share of the hour | 0.371 | 0.437 | 0.362 |
+| holds of 5 s (second half) | 3864 (1930) | 5017 (2750) | 4269 (2461) |
+| hang to the next hold of 1 s, median, second half | 6.9 s | 3.9 s | 6.5 s |
+| arrivals that pass | 0.228 | 0.344 | 0.909 |
+
+- With the planner driving the whole swing, **all 20 brains reach a hold**, the three that never leave hanging
+  under the holder included (first hold after 67 to 72 s; then a hold every 6 to 7 s, held 0.40 to 0.43 of the
+  hour). The planner's varied commands break the absorbing state; what is missing under the bids is only that the
+  planner is never given the cart there.
+- The control is even across brains (5.8 to 7.8 s in 18 of 20) and the bids are not: under the bids the fast
+  brains reach 3.1 to 3.6 s, but four slow ones (seeds 5, 9, 11, 13: 12 to 28 s, planner's share 0.02 to 0.04) are
+  two to four times slower than under the control. The planner underbids: its bid while the pole is down averages
+  0.14 where the holder's bid went on to average 0.22.
+- Under the control 91% of arrivals pass and two brains lose the hold they had (seeds 2 and 9), so the control is
+  not a design.
+
+**Next lever, `--tie` (off by default; written before its run).** The holder keeps the cart only while its bid
+leads: a holder that does not lead by the margin gives the cart up. Where the two bids have never differed (a
+brain that has never been upright: both zero, no spread) the planner's varied commands then have the cart; where
+they differ the rule is the same as before except at exact equality. Prediction: seeds 0, 10 and 17 reach a hold
+within two minutes and then behave like the others; the other 17 change little.
+
+**Result, `--tie` (2026-12-29; `c_tie.out`; off, the bench's output is identical to the second build's).**
+
+| | holder alone | arbiter by bids | bids with `--tie` | control | known answer |
+|---|---|---|---|---|---|
+| brains that reach a hold | 17 | 17 | **20** | 20 | 20 |
+| held, share of the hour | 0.371 | 0.437 | 0.450 | 0.362 | 0.826 |
+| holds of 5 s (second half) | 3864 (1930) | 5017 (2750) | 5296 (2787) | 4269 (2461) | 3435 (1751) |
+| hang to the next hold of 1 s, median, second half | 6.9 s | 3.9 s | 4.2 s | 6.5 s | 3.6 s |
+| arrivals that pass | 0.228 | 0.344 | 0.398 | 0.909 | 0.064 |
+| brains with the planner's share while down above 0.95 or below 0.05 | | 8 | 4 (0.03 to 0.05) | | |
+
+- Prediction, the three stuck brains reach a hold within two minutes: met in one, close in two (92, 149 and 188 s).
+  All 20 brains now hold. They do not then behave like the others: a hold every 33 to 43 s, held 0.10 to 0.14.
+- Prediction, the other 17 change little: partly. The medians and totals are close, but single brains move both
+  ways by more than a second (seed 15 from 5.0 to 3.7 s, seed 1 from 4.8 to 8.8 s), and seed 16 is no longer
+  absorbed by the planner (its share 0.81 to 0.06, held 0.31 to 0.41). The rule acts at more than exact ties.
+- Gate (§14.3): 20 of 20 hold: **met**. First hold within twice 2.3 s of a hang: met in 8 brains (3.1 to 4.3 s),
+  not in 12 (4.7 to 43 s). No brain has a loop above 0.95; four have the planner under 0.05. **Not passed.**
+- What separates the slow brains: under the control, nine of them (seeds 0, 1, 5, 6, 9, 10, 11, 13, 17) reach a
+  hold every 6 to 8 s; under the bids they take 9 to 43 s with the planner's share at 0.03 to 0.10. In those
+  brains the bids give the planner too little of the swing. The next step is a reading of the two bids there
+  before any lever.
+
+Verdict for `--tie`: `WORKING` as a signal for what it was built for (the absorbing state at hanging is gone in 3
+of 3 brains, and in seed 16), kept on. Stage F3 stays `PARTIAL`.
+
+**The two bids at hanging (2026-12-29; `d_tie.out`, the same run as `c_tie.out` with one more line a brain).** While
+the pole hangs and is slow (beyond 135°, under 1 rad/s):
+
+| brains | share of the life hanging and slow | holder's bid | planner's bid | arbiter's margin | ticks on which the planner leads by the margin |
+|---|---|---|---|---|---|
+| the six slowest (seeds 0, 5, 9, 10, 13, 17; 23 to 43 s a hold) | 0.57 to 0.73 | 0.003 to 0.008 | 0.05 to 0.12 | 0.17 to 0.30 | 0.000 to 0.012 |
+| the eight within the gate's time | 0.02 to 0.33 | 0.02 to 0.23 | 0.15 to 0.31 | 0.18 to 0.39 | 0.00 to 0.37 |
+
+The planner does lead at hanging, in every brain: its bid is ten times the holder's there. But the lead (about
+0.1) is smaller than the margin (0.2 to 0.3), and the margin is mostly the planner's own bid moving from one
+replanning to the next (the best of 16 partly random tracks). The arbiter does what it was built to do with a lead
+it cannot tell from noise on any one tick. What it lacks is a way for a small lead that persists to count.
+
+**Next lever, `--accrue` (off by default; written before its run).** The lead is accumulated while it keeps its
+sign: the challenger takes the cart when the summed lead over those n ticks, divided by √n, exceeds the same
+margin (one spread of the difference). With n = 1 this is the rule as built, so a large lead still changes hands
+at once; a lead of a third of a spread needs about nine ticks. No constant is added. Predictions: (1) in the six
+slowest brains the planner's share while the pole is down rises above 0.2 and the time from a hang to a hold falls
+below 12 s; (2) the eight brains inside the gate's time stay inside it; (3) the risk is the planner's capture
+(seed 16's case) and more arrivals that pass: read the passed share and each brain's share held against `--tie`.
+
+**Result, `--accrue` with `--tie` (2026-12-29; `e_accrue.out`; off, the bench's output is identical to the build
+before it; n = 20, same seeds, hour lives).**
+
+| | holder alone | bids with `--tie` | bids with `--tie --accrue` | control | known answer |
+|---|---|---|---|---|---|
+| brains that reach a hold | 17 | 20 | 20 | 20 | 20 |
+| held, share of the hour | 0.371 | 0.450 | **0.636** | 0.362 | 0.826 |
+| holds of 5 s (second half) | 3864 (1930) | 5296 (2787) | **7635 (4086)** | 4269 (2461) | 3435 (1751) |
+| hang to the next hold of 1 s, median, second half | 6.9 s | 4.2 s | **3.3 s** | 6.5 s | 3.6 s |
+| brains at 4.6 s or less (second half) | 4 | 8 | **17** | 0 | 19 |
+| arrivals that pass | 0.228 | 0.398 | 0.343 | 0.909 | 0.064 |
+| planner's share while the pole is down, range over brains | 0 | 0.03 to 0.27 | 0.18 to 0.38 | 1 | 0 |
+
+- Prediction 1 (the six slowest: share above 0.2, a hold under 12 s): met in all six. Seeds 5, 9 and 13 go from 23
+  to 30 s to 3.6 to 3.9 s, the known answer's own time in those brains; seeds 0, 10 and 17, the three that never
+  left hanging under the holder alone, reach 6.1, 4.9 and 9.7 s.
+- Prediction 2 (the eight inside the gate's time stay inside): met, all eight are faster (3.0 to 3.4 s).
+- Prediction 3 (the risk): no brain is captured. The planner's share is 0.18 to 0.38 in every brain, 21 to 34
+  hand-overs a minute. The passed share falls against `--tie` (0.34 from 0.40) and stays above the holder alone's
+  (0.23). Every brain's share held is above its value under the holder alone (seed 2 level: 0.760, 0.759).
+- Every one of the 20 brains is faster from a hang to a hold than under the holder alone, and 16 are as fast as or
+  faster than the known answer in the same brain.
+- What the two loops do not match is the share of the hour held, 0.64 against the known answer's 0.83. A third of
+  arrivals pass, against 6%. (The count of 5 s holds is higher than the known answer's because the known answer's
+  holds are seldom read as still for 5 s on end, so the hand comes less often there; the count compares the arms
+  that share a holder.)
+
+Gate (§14.3): 20 of 20 hold: met. Neither loop above 0.95 or stuck near 0: met. The first hold within twice 2.3 s
+of a hang: 17 of 20 on the second-half median; the three outside (4.9, 6.1 and 9.7 s) are the brains that had no
+hold at all before, and in one of them (seed 17) the known answer itself takes 20.8 s. From birth the first hold
+is as late as 204 s in the brains whose record starts empty. **Read as passed on 17 of 20, and named as such.**
+
+Verdict: stage F3 **`WORKING`, a signal** (n = 20, fixed seeds, one room, no perturbation). On the single pole,
+where the known answer is a longer look-ahead, a second loop that plans 2 s ahead with rules it learned itself,
+graded by a record of the holder's own outlook, and an arbiter with no angle or dwell written, takes the unreliable
+holder from 17 brains and 6.9 s to 20 brains and 3.3 s. Not shown: perturbation (F4); varied worlds; whether the
+passed third can be brought down (the planner's grade says nothing about how the pole arrives beyond what the worth
+records); two links.
+
+Levers of the stage and their state: `--arb 1` on; `--tie 1` on; `--accrue 1` on; all default off in the bench.

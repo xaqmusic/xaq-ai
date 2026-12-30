@@ -484,11 +484,14 @@ public:
     int64_t encoder_seen() const { return enc_seen_; }           // the encoder count as the brain is handed it
     int64_t encoder_offset() const { return enc_offset_; }       // counts the reading is wrong by (grading only)
     void reset_metrics() { ses_.reset_metrics(); }
+    // Another loop's command for the next tick, m/s^2 (plan 14.8).  The brain still chooses and still learns; unused, nothing changes.
+    void override_next(double u) { over_ = true; over_u_ = u; }
 
     double tick() {
         double u = 0.0;
         if (driver_ == PendulumCartDriver::Babble) u = ses_.jostling() ? 0.0 : rnd_.centred(B().x(), B().v());
         else if (driver_ == PendulumCartDriver::Brain) u = (self_ && ses_.jostling()) ? 0.0 : B().choose();
+        if (over_) { over_ = false; if (driver_ == PendulumCartDriver::Brain) u = over_u_; }   // another loop has the cart for this tick
         const double sent = ses_.tick(u);
         const PendulumCartObservation ob = ses_.rig().observe();
         const bool learn = driver_ == PendulumCartDriver::Babble || (driver_ == PendulumCartDriver::Brain && !opt_.freeze);
@@ -540,6 +543,7 @@ private:
     PendulumCartController after_c_ = PendulumCartController::Rest;
     int64_t babble_left_ = 0; bool place_after_ = false, hang_after_ = false, self_ = false;
     int dropout_left_ = 0; bool dropout_loses_ = false; int64_t enc_seen_ = 0, enc_offset_ = 0;
+    bool over_ = false; double over_u_ = 0;
 };
 
 }  // namespace ogma::body
