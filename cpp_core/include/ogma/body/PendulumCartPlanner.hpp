@@ -85,10 +85,13 @@ public:
     // other loop's own running command size, say).  A drawn command is normal with this spread; the leader's noise scales with it.
     void set_scale(double a) { amp_ = std::max(0.0, a); }
     double resolution2() const { return q2_; }
+    // Plan 14.12, off by default: the rules fit the block-long step ending at every tick, not one step a block.
+    void set_dense(bool on) { dense_ = on; }
     // Plan 14.11 (read-only): one block of the rules on a state already divided by the spreads; false where no situation
     // has a rule or the step is not finite.  scale(i): what reading i is multiplied by.
-    bool rule_step(double* s, double u) const {
+    bool rule_step(double* s, double u, double* fits = nullptr) const {
         const Node* n = nearest(s, true); if (!n) return false;
+        if (fits) *fits = n->f[0].n;
         double x[Z + 2]; x[0] = 1.0; for (int i = 0; i < Z; ++i) x[i + 1] = s[i]; x[Z + 1] = u;
         double d[Z]; for (int i = 0; i < Z; ++i) d[i] = n->f[i].predict(x);
         for (int i = 0; i < Z; ++i) { s[i] += d[i]; if (!std::isfinite(s[i])) return false; }
@@ -209,7 +212,7 @@ private:
         const int64_t t0 = tick_ - kReach;
         if (t0 - block_ < 1) return;
         // learn the step that is now `reach` ticks old
-        if (tick_ % block_ == 0) { Hist const& a = at(t0 - block_); Hist const& b = at(t0);
+        if (dense_ || tick_ % block_ == 0) { Hist const& a = at(t0 - block_); Hist const& b = at(t0);
             if (a.epoch == b.epoch && a.epoch >= 0 && a.node >= 0 && nodes_.count(a.node)) { Node& n = nodes_[a.node];
                 if (n.f.empty()) n.f.assign(Z, PendulumCartRls(Z + 2));
                 double x[Z + 2]; x[0] = 1.0; for (int i = 0; i < Z; ++i) x[i + 1] = a.z[i]; x[Z + 1] = mean_u(t0 - block_, t0);
@@ -326,6 +329,7 @@ private:
     int prev_ = -1; double stay_bid_ = 0; int stay_n_ = 0;
     std::vector<Track> tracks_; PendulumCartRng rng_; int64_t plan_wait_ = 0;
     bool near_ = false, rest_ = false; double q2_ = 0, q2n_ = 0; int len_ = kTrack; double amp_ = 0;
+    bool dense_ = false;
     int block_ = 0; bool late_ = false, borrow_ = false; int64_t epoch_ = 0; std::vector<Hist> hist_; Roll roll_[2][2][kHorizons];
 };
 using PendulumCartPlanner = PendulumCartPlannerT<5, 1>;

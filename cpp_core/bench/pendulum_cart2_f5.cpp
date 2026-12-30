@@ -46,7 +46,7 @@ using Planner2 = PendulumCartPlannerT<8, 2>;
 
 struct Cfg { std::string resume; int seeds = 20, jobs = 16, arb = 0, tracks = 16, roll = 5, within = 100, world = 7000; bool tie = false, accrue = false, per_seed = false, near = false, rest = false, gentle = false; int track = 20;
              double seconds = 1800, warm = 60, knock = 5, wait = 20, catch_s = 0.5, hand_until = -1, mie = 0.1, plan_mie = 0.1, disturbance = 0.3, kick = 0, shadow = 300, bar = -1; int guard = 0;
-             bool search = false; int s_hold = 0, s_model = 0, s_grade = 0, s_step = 0, s_cands = 48; double s_thr = 50, s_lead = 0;
+             bool search = false; int s_hold = 0, s_model = 0, s_grade = 0, s_step = 0, s_cands = 48; double s_thr = 50, s_lead = 0, s_lock = 0; bool s_support = false, s_probe = false, s_disc = false, dense = false;
              bool release = false, freeze = false; double success = 3, limit = 8, step = 1.1, level0 = 2; };
 
 struct Out {
@@ -56,6 +56,7 @@ struct Out {
     int placed[3] = {}, placed_ok[3] = {}, caught[3] = {}, caught_ok[3] = {}, swings[3] = {}, catches[3] = {}, ret05[3] = {}, ret1[3] = {};
     std::vector<double> to_catch, caught_len; double longest_ret = 0;
     int rel[3] = {}, rel_ok[3] = {}, rel_far_ok[3] = {}; std::vector<double> lvl[3]; double widest[3] = {};   // releases (§14.10), by third: made, recovered, recovered after a link passed 45 degrees; the level at each; the widest recovered
+    double pr_n[3][3] = {}, pr_e[3][3] = {}, pr_s[3][3] = {}; double lk_n[12] = {}, lk_ok[12] = {};   // §14.12: the rules' error at a hand-over by blocks and fits; hand-overs kept by cost-to-go
     int met = 0, kept = 0;                                                  // held stretches that met the first push, and those still held 1.5 s after it
     int arr[3] = {}, arr_slow[3] = {}; std::vector<double> arr_speed[3];   // arrivals, those with both links under 2 rad/s, and the faster link's rate at each
     Outlook2::Score hold; Planner2::Roll roll[2][Planner2::kHorizons];
@@ -105,6 +106,7 @@ Out run(Cfg const& c, int seed) {
     PendulumCart2Reference ref(p); PendulumCart2Params pm = p; pm.disturbance = 0.0; PendulumCartRng srn(555 + seed);
     PendulumCartArbiter judge2; judge2.tie_to_planner = true; judge2.accrue = true;
     Cand sbest; double s_u = 0; bool s_drive = false; double zs[8] = {};
+    rule.set_support(c.s_support); if (c.s_disc) judge2.tie_to_planner = false; plan.set_dense(c.dense); int64_t lock_left = 0; int lock_bin = 0; bool lock_ok = true;
     auto wrapa = [](double a) { return std::remainder(a, 2.0 * M_PI); };
     auto true_worth = [&](double th1, double th2, double w1, double w2, double x, double v, int ticks, uint64_t hits) {
         PendulumCart2 m(pm); m.reset(th1, th2, w1, w2, x, v);
@@ -122,7 +124,7 @@ Out run(Cfg const& c, int seed) {
             for (int i = 0; i < 8; ++i) q[i] /= plan.scale(i);
             h[0] = std::atan2(q[0], q[1]); h[1] = std::atan2(q[2], q[3]); h[2] = q[4]; h[3] = q[5]; h[4] = q[6]; h[5] = q[7]; }
         const double zz[8] = {std::sin(h[0]), std::cos(h[0]), std::sin(h[1]), std::cos(h[1]), h[2], h[3], h[4], h[5]};
-        cd.bid = rule.outlook_at(zz);
+        cd.bid = rule.outlook_at(zz) * (c.s_disc ? std::pow(1.0 - 1.0 / c.within, SB * cd.k) : 1.0);
         cd.cost = c.s_grade == 0 ? true_worth(h[0], h[1], h[2], h[3], h[4], h[5], SH - cd.k * SB, hits) : -cd.bid; };
     auto s_search = [&](bool free_only) {
         Cand keep = sbest; if (keep.k > 0) { for (int i = 0; i + 1 < SNB; ++i) keep.u[i] = keep.u[i + 1]; --keep.k; } s_eval(keep);
@@ -146,7 +148,7 @@ Out run(Cfg const& c, int seed) {
             if (won || lost) { ++r.rel[rel_third]; r.lvl[rel_third].push_back(level * 180.0 / M_PI);
                 if (won) { ++r.rel_ok[rel_third]; r.rel_far_ok[rel_third] += rel_far; r.widest[rel_third] = std::max(r.widest[rel_third], rel_wide * 180.0 / M_PI); }
                 level = std::max(0.5 * M_PI / 180.0, std::min(M_PI, won ? level * c.step : level / c.step)); }
-            if (!rel_open || won || lost) { let_go(th); rule.handled(); plan.handled(); was_far = false; sbest = Cand{}; s_drive = false; }
+            if (!rel_open || won || lost) { let_go(th); rule.handled(); plan.handled(); was_far = false; sbest = Cand{}; s_drive = false; lock_left = 0; }
             ++rel_age; if (!s.held()) rel_far = true;
         }
         if (!s.held()) kicks_done = 0;
@@ -165,15 +167,32 @@ Out run(Cfg const& c, int seed) {
         if (owner == 1) s.drive_next(pl.u * p.accel_max);
         if (c.release && c.s_lead > 0 && rel_age <= static_cast<int64_t>(c.s_lead * hz)) { auto const& tr = s.rig().truth(); s.drive_next(ref.command(wrapa(tr.theta1), wrapa(tr.theta2), tr.omega1, tr.omega2, tr.x, tr.v)); owner = 1; }
         if (c.search && t >= static_cast<int>(c.shadow * hz)) {
-            if (t % SB == 0) { for (int i = 0; i < 8; ++i) zs[i] = z[i];
-                bool may = true;
-                if (c.s_step == 0) { auto const& tr = s.rig().truth(); may = true_worth(tr.theta1, tr.theta2, tr.omega1, tr.omega2, tr.x, tr.v, SH, 0) >= c.s_thr; }
+            auto const& tr = s.rig().truth();
+            if (lock_left > 0) { lock_ok = lock_ok && std::fabs(wrapa(tr.theta1)) < M_PI / 4 && std::fabs(wrapa(tr.theta2)) < M_PI / 4; if (--lock_left == 0) { r.lk_n[lock_bin] += 1; r.lk_ok[lock_bin] += lock_ok; } }
+            if (t % SB == 0 && lock_left == 0) { for (int i = 0; i < 8; ++i) zs[i] = z[i];
+                const bool drove = s_drive; bool may = true;
+                if (c.s_step == 0) may = true_worth(tr.theta1, tr.theta2, tr.omega1, tr.omega2, tr.x, tr.v, SH, 0) >= c.s_thr;
                 if (!may) { sbest = Cand{}; s_drive = false; }
                 else { s_search(false);
                     if (c.s_step == 1) may = judge2.decide(rule.outlook(), sbest.bid) == 1;
-                    s_drive = may && sbest.k > 0; s_u = s_drive ? sbest.u[0] : 0.0; } }
+                    if (c.s_step == 2) { auto const& sc = rule.score_all(); may = sc.n > 0 && sbest.bid - rule.outlook() > std::sqrt(sc.se / sc.n); }   // the lead must exceed the outlook's own forecast error
+                    s_drive = may && sbest.k > 0; s_u = s_drive ? sbest.u[0] : 0.0; }
+                if (std::getenv("OGMA_SDEBUG") && seed == 0) std::fprintf(stderr, "t %d held %d a1 %.1f a2 %.1f hold_bid %.3f plan_bid %.3f k %d may %d drive %d u %.1f base %.3f\n", t, (int)s.held(), wrapa(tr.theta1) * 57.3, wrapa(tr.theta2) * 57.3, rule.outlook(), sbest.bid, sbest.k, (int)may, (int)s_drive, s_u, rule.base());
+                if (c.s_probe && s_drive) {                                  // the rules against the true equations over the chosen free blocks
+                    PendulumCart2 m(pm); m.reset(tr.theta1, tr.theta2, tr.omega1, tr.omega2, tr.x, tr.v); for (int i = 0; i < sbest.k * SB; ++i) m.step(sbest.u[i / SB]);
+                    double q[8], fits = 1e300; bool ok = true; for (int i = 0; i < 8; ++i) q[i] = zs[i] * plan.scale(i);
+                    for (int b = 0; b < sbest.k && ok; ++b) { double f = 0; ok = plan.rule_step(q, sbest.u[b] / p.accel_max, &f); fits = std::min(fits, f); }
+                    if (ok) { for (int i = 0; i < 8; ++i) q[i] /= plan.scale(i);
+                        const double e1 = std::fabs(wrapa(std::atan2(q[0], q[1]) - m.truth().theta1)), e2 = std::fabs(wrapa(std::atan2(q[2], q[3]) - m.truth().theta2));
+                        const double s1 = std::fabs(wrapa(tr.theta1 - m.truth().theta1)), s2 = std::fabs(wrapa(tr.theta2 - m.truth().theta2));
+                        const int kb = sbest.k <= 2 ? 0 : sbest.k <= 5 ? 1 : 2, fb = fits < 100 ? 0 : fits < 1000 ? 1 : 2;
+                        r.pr_n[kb][fb] += 1; r.pr_e[kb][fb] += 0.5 * (e1 + e2) * 180.0 / M_PI; r.pr_s[kb][fb] += 0.5 * (s1 + s2) * 180.0 / M_PI; } }
+                if (c.s_lock > 0 && drove && !s_drive) {                     // a hand-over: the holder alone for s_lock seconds
+                    const double cg = true_worth(tr.theta1, tr.theta2, tr.omega1, tr.omega2, tr.x, tr.v, 0, 0);
+                    lock_bin = std::max(0, std::min(11, static_cast<int>(std::floor(2.0 * std::log10(std::max(1e-9, cg)))) + 2)); lock_left = static_cast<int64_t>(c.s_lock * hz); lock_ok = true; sbest = Cand{}; } }
+            if (lock_left > 0) s_drive = false;
             if (s_drive) { s.drive_next(s_u); owner = 1; }
-            else if (c.s_hold == 1) { auto const& tr = s.rig().truth(); s.drive_next(ref.command(wrapa(tr.theta1), wrapa(tr.theta2), tr.omega1, tr.omega2, tr.x, tr.v)); }
+            else if (c.s_hold == 1) s.drive_next(ref.command(wrapa(tr.theta1), wrapa(tr.theta2), tr.omega1, tr.omega2, tr.x, tr.v));
         }
         r.hand_overs += owner != was;
         if (swing) { r.swing_ticks += 1; r.swing_planner += owner; } else { r.held_ticks += 1; r.held_planner += owner; }
@@ -220,6 +239,11 @@ int main(int argc, char** argv) {
         else if (a == "--search") c.search = std::atoi(val()) != 0;     // §14.11: free blocks, then the holder; each part true (0, an instrument) or learned (1)
         else if (a == "--s_hold") c.s_hold = std::atoi(val());           // an instrument: 1 = the true regulator in the holder's place whenever the search does not drive
         else if (a == "--s_lead") c.s_lead = std::atof(val());           // an instrument: the true regulator has the cart for this many seconds after each release, then the holder
+        else if (a == "--s_support") c.s_support = std::atoi(val()) != 0;  // §14.12 (1)
+        else if (a == "--s_probe") c.s_probe = std::atoi(val()) != 0;      // §14.12 (2), an instrument
+        else if (a == "--s_lock") c.s_lock = std::atof(val());             // §14.12 (3), an instrument
+        else if (a == "--s_disc") c.s_disc = std::atoi(val()) != 0;        // §14.12 (1b)
+        else if (a == "--dense") c.dense = std::atoi(val()) != 0;          // §14.12 (2b)
         else if (a == "--s_model") c.s_model = std::atoi(val());
         else if (a == "--s_grade") c.s_grade = std::atoi(val());
         else if (a == "--s_step") c.s_step = std::atoi(val());
@@ -302,6 +326,10 @@ int main(int argc, char** argv) {
     { double bn = 0, sb = 0, sy = 0, sbb = 0, syy = 0, sby = 0; for (auto const& r : out) { bn += r.bn; sb += r.sb; sy += r.sy; sbb += r.sbb; syy += r.syy; sby += r.sby; }
       const double mb = bn ? sb / bn : 0, my = bn ? sy / bn : 0, vb = bn ? sbb / bn - mb * mb : 0, vy = bn ? syy / bn - my * my : 0, cr = (vb > 0 && vy > 0) ? (sby / bn - mb * my) / std::sqrt(vb * vy) : 0;
       std::printf("  the planner's bid while the links swing, second half: mean %.3f; the holder's bid over the 2 s after: mean %.3f; correlation %.3f\n", mb, my, cr); }
+    if (c.s_probe) { std::printf("  THE RULES ON THE SEARCH'S FREE BLOCKS: mean error of the two link angles at the hand-over / the error of the present state held still, degrees (count); rows 1-2, 3-5, 6-10 blocks; columns fewest fits on the way under 100, under 1000, 1000 or more\n");
+        for (int k = 0; k < 3; ++k) { std::printf("   "); for (int f = 0; f < 3; ++f) { double n = 0, e = 0, st = 0; for (auto const& r : out) { n += r.pr_n[k][f]; e += r.pr_e[k][f]; st += r.pr_s[k][f]; } std::printf("  %5.1f / %5.1f (%.0f)", n ? e / n : 0, n ? st / n : 0, n); } std::printf("\n"); } }
+    if (c.s_lock > 0) { std::printf("  HAND-OVERS KEPT (both links within 45 degrees for the %.1f s the holder then has alone), by the regulator's cost-to-go at the hand-over, half-decades from 0.1:\n   ", c.s_lock);
+        for (int b = 0; b < 12; ++b) { double n = 0, k = 0; for (auto const& r : out) { n += r.lk_n[b]; k += r.lk_ok[b]; } std::printf("  [%.2g) %.2f (%.0f)", std::pow(10.0, (b - 1) / 2.0), n ? k / n : 0, n); } std::printf("\n"); }
     std::printf("  the planner's rolled rule on the commands sent, against the state held still (1 = exact, 0 = no better), all rolls / rolls that start moving and stay away from upright:\n");
     for (int k = 0; k < Planner2::kHorizons; ++k) { Planner2::Roll t[2]; for (int mm = 0; mm < 2; ++mm) for (auto const& r : out) { auto const& q = r.roll[mm][k]; t[mm].n += q.n; t[mm].se += q.se; t[mm].se_still += q.se_still; t[mm].abs_deg += q.abs_deg; }
         std::printf("    %.1f s ahead: %.3f (%.0f rolls, %.0f degrees off) / %.3f (%.0f rolls, %.0f degrees off)\n", Planner2::kHorizon[k] / 50.0, t[0].skill_still(), t[0].n, t[0].n ? t[0].abs_deg / t[0].n : 0, t[1].skill_still(), t[1].n, t[1].n ? t[1].abs_deg / t[1].n : 0); }

@@ -6333,3 +6333,173 @@ search sends, by how often the situations passed had been visited. (b) The outlo
 grade that falls back to the record's base rate away from the situations it was fitted on, which is also the
 fix for the absorbing fault. (c) The brain's reach with motion: releases with rates and a moving cart, to map
 where it holds, so a hand-over can be graded by the brain's own prospect.
+
+### 14.12 Three follow-ups to the swap (design and predictions written 2026-12-30 before any run)
+
+The operator agreed the order (2026-12-30). Each is a flag that is off by default; (2) and (3) are instruments.
+
+**(1) A grade that knows where its record ends (`--s_support 1`; `PendulumCartOutlookT::set_support`).** The
+outlook of a state that is not the present one is drawn toward the record's base rate by how far the state lies
+from the nearest situation: weight 1 / (1 + d² / q²) on the situation's own number, d the distance to its
+prototype and q² the outlook map's own running mean squared quantisation error (no new constant; the form the
+planner's `set_near` uses). At a situation the grade is unchanged; far from all of them it is the base rate.
+*Predictions (4 brains, 600 s, as §14.11):* (i) brain holder, learned grade, arbiter: releases are recovered again
+and the level is back at the holder alone or above (4.7° or more), where §14.11 had none; (ii) regulator holder,
+learned grade, true step-in: under 15° (was 9.2°): the false highs go, but the record still holds no route from
+outside; (iii) regulator holder, learned grade, arbiter: recovered again, at the regulator's edge.
+
+**(2) The rules on the commands the search sends (`--s_probe 1`).** In the all-true arm with the regulator as
+holder (the arm that visits wide states), at every decision that ends with free blocks, the planner's rules and
+the true equations are both rolled from the present state through the chosen blocks. Read: the mean error of the
+two link angles at the hand-over, beside the error of holding the present state still, by the number of blocks
+and by the fewest fits any rule on the way had. *Prediction:* the rules beat the still state only at one or two
+blocks and only where every rule on the way had 1,000 fits or more; over six blocks or more the error is above
+20° everywhere.
+
+**(3) The holder's reach on prepared hand-overs (`--s_lock 2`).** In the all-true arm, whenever the search stops
+driving, it is locked out for 2 s and the holder has the cart alone. Read: the share of hand-overs after which
+both links stayed within 45° for the 2 s, by the regulator's cost-to-go at the hand-over (half-decades), for the
+regulator as holder and for the brain. *Prediction:* the brain's share falls to a half at a cost-to-go several
+times smaller than the regulator's, in the same order of bins (a smaller copy of the same reach, not another
+shape).
+
+**Built (2026-12-30):** `--s_support`, `--s_probe`, `--s_lock`; with all three off the bench prints the same bytes
+as before on three arms (release with a frozen holder; the all-learned search; the all-true search, 8 candidates).
+
+**Results (4 brains, 600 s, the holder alone for the first 60 s; signals).**
+
+*(1) The grade drawn to the base rate outside its record.*
+
+| holder | grade | step-in | level, last third (°) | §14.11, without the lever |
+|---|---|---|---|---|
+| brain | learned + support | arbiter | 0.5: none recovered after the first third | none recovered |
+| brain | learned + support | true | 5.2 | 5.7 |
+| regulator | learned + support | true | 8.4 | 9.2 |
+| regulator | learned + support | arbiter | 0.5: none recovered | none recovered |
+
+Prediction (i) failed, (ii) met, (iii) failed. `NULL`: the lever changes nothing, so reading the outlook outside
+its support was not the cause of the absorbing fault. The search's share of the held ticks is unchanged (0.33 to
+0.45). The cause now suspected: the planner's bid is the largest outlook over about 100 candidate hand-over
+states, and the largest of 100 noisy readings near the present state is above the holder's reading of the present
+state nearly always; with the tie rule and accrual a lead of any size wins the cart, and the search's commands
+are at the drive's limits.
+
+*(2) The rules on the search's free blocks (all-true arm, regulator as holder; 11,752 rolls).* Mean error of the
+two link angles at the hand-over / the same for the present state held still, degrees:
+
+| blocks | fewest fits on the way under 100 | 100 to 1,000 | 1,000 or more |
+|---|---|---|---|
+| 1–2 | 43 / 65 (2,012) | 40 / 52 (58) | none |
+| 3–5 | 74 / 103 (3,774) | 69 / 102 (42) | none |
+| 6–10 | 86 / 88 (5,836) | 85 / 77 (30) | none |
+
+The prediction's second half is met (above 20° everywhere) and its first half could not be tested: no roll passed
+only rules with 1,000 fits, and 99 % passed a rule with under 100. The planner is born with each run while its
+holder is six hours old, and it fits one step per block: a 600 s life is 6,000 fits spread over about 150
+situations, each with a rule of 10 weights for each of 8 readings. The motion is also violent (the state held
+still is 65° off after 0.2 s). The rules in these arms are untrained more than they are wrong; §14.9's 30-minute
+lives had three times as many fits, still under 200 a situation.
+
+*(3) Hand-overs kept for the 2 s the holder then has alone, by the regulator's cost-to-go at the hand-over.*
+
+| cost-to-go | 100–320 | 320–1,000 | 1,000–3,200 | above 3,200 |
+|---|---|---|---|---|
+| regulator as holder | 3 of 3 | 5 of 6 | 1 of 13 | 0 of 281 |
+| brain as holder | 1 of 3 | 0 of 7 | 0 of 5 | 0 of 229 |
+
+The direction of the prediction is met (the brain loses hand-overs the regulator keeps, below 1,000) and its size
+cannot be read from 10 events. Most counted events are the search pausing in a wild state, not a prepared
+hand-over. The lock itself costs the regulator arm reach (24° against 38°).
+
+**Second round (predictions written before the runs).**
+
+- *(1b) `--s_disc 1`:* the bid of a hand-over k blocks away is lowered by the outlook's own averaging rate
+  ((1 − 1/within) per tick, the planner's rule of §14.8), and the tie rule is off, so "the holder now" wins where
+  the outlook is equally high. *Prediction:* brain holder, learned grade, arbiter: releases are recovered again,
+  level 4.7° or more, the search's share of the held ticks under 0.15.
+- *(2b) `--dense 1` (`PendulumCartPlannerT::set_dense`):* the rules fit every tick's block-long step, five times
+  the fits; the probe arm for 1,800 s. *Prediction:* where the fewest fits on the way are 1,000 or more, the error
+  at 1–2 blocks is under half the still state's; at 6–10 blocks it stays above 40°.
+- *(3b)* the lock arm with the brain on 20 brains, for events. *Prediction:* under a quarter kept below a
+  cost-to-go of 1,000, where the regulator keeps most.
+
+**Second-round results (2026-12-30).**
+
+*(1b) The bid lowered for time, the tie rule off (4 brains, 600 s):* none recovered, with either holder; the
+search's share of the held ticks 0.31 to 0.41. Prediction failed; `NULL`.
+
+*The cause, read from a tick-by-tick trace of one brain (`OGMA_SDEBUG=1`).* The planner's candidates include "the
+holder now", so its bid is never below the holder's. The arbiter's owner returns to the holder only when the
+holder leads by the margin, which can never happen: once the planner owns the cart it owns it for the life. The
+search then drives at every decision where any candidate reads above the present state by any amount (0.650
+against 0.648 in the trace), and one block of a command near the drive's limit from a calm state loses the hold.
+Two wrong explanations preceded this one (the outlook read outside its support; the bid as a maximum with the tie
+rule); the trace was the instrument that should have been read first. A second fact from the trace: with a short
+record the outlook of an unvisited swinging state is the base rate, about 0.8 after a life of holding, so
+"unknown" reads as good.
+
+*(2b) The rules fitted at every tick, probe arm for 1,800 s (4 seeds; 40,259 rolls).* Rules' error / still
+state's, degrees:
+
+| blocks | fewest fits under 100 | 100 to 1,000 | 1,000 or more |
+|---|---|---|---|
+| 1–2 | 37 / 71 (2,709) | 24 / 59 (4,364) | 7 / 20 (12) |
+| 3–5 | 65 / 102 (8,106) | 56 / 100 (4,946) | none |
+| 6–10 | 82 / 88 (16,259) | 77 / 88 (3,863) | none |
+
+The error falls with fits at one or two blocks (0.53, 0.41 and 0.37 of the still state's) and the prediction is
+met as far as 12 rolls can meet it. Past 0.3 s the rules remove under half the still state's error at any count
+reached. Thirty minutes at five fits a block still leaves almost every rule under 1,000 fits, because the search
+keeps finding new situations. In this arm the regulator-holder search reached a level of 135° (51 to 149): it
+raises the links from near hanging as a matter of course.
+
+*(3b) Hand-overs to the brain kept for 2 s, 20 brains:* cost-to-go 100–320: 12 of 32 (0.38); 320–1,000: 1 of 43;
+1,000–3,200: 1 of 52; above: 0 of 1,085. The regulator (first round) kept 8 of 9 below 1,000 and 1 of 13 at
+1,000–3,200. Prediction met (13 of 75 below 1,000). The brain's reach on a moving hand-over ends about a
+half-decade of the regulator's cost-to-go inside the regulator's.
+
+**Third round, (1c) (prediction written before the run): `--s_step 2`.** The search takes the cart at a decision
+only when its best candidate's outlook exceeds the holder's outlook for the present state by more than the
+outlook's own running forecast error (the root mean square of its scored entries: the grade's own honest error,
+no new constant), and there is no ownership. *Prediction:* brain holder, learned grade: releases are recovered
+again, the level at the holder alone or above (4.7° or more), the search's share of the held ticks under 0.10.
+With the regulator as holder the same.
+
+**Third-round result, (1c) (4 brains, 600 s).**
+
+| holder | grade | step-in | recovered, by third | level, last third (°) | search's share of held ticks |
+|---|---|---|---|---|---|
+| brain | learned | lead over the outlook's own error | 0.38 / 0.13 / 0.19 | 0.5 | 0.09–0.20 |
+| brain | learned, lowered for time | same | 0.44 / 0.15 / 0.22 | 0.5 | 0.08–0.16 |
+| regulator | learned | same | 0.41 / 0.13 / 0.18 | 0.5 | 0.09–0.22 |
+| regulator | true | same | 0.65 / 0.50 / 0.51 | 6.3 | 0.04–0.08 |
+
+Prediction failed. Without ownership some releases are recovered again (a fifth, where there were none), but the
+level stays at the staircase's floor: the search still takes the cart for a tenth to a fifth of the held ticks on
+leads larger than the outlook's average error, and those leads are wrong. With the true grade the same rule does
+no harm and adds nothing (the outlook's lead rarely passes its own error when the candidates are chosen by the
+true cost).
+
+**Verdicts for §14.12 (signals; 4 brains, one world, except (3b) at 20).**
+
+- (1) Outlook drawn to its base rate off its record: `NULL`. Bid lowered for time, tie rule off: `NULL`. Step-in
+  on a lead above the outlook's own error, no ownership: `PARTIAL` (the absorbing fault of ownership is removed;
+  the hold is still damaged). What stands: the arbiter of §14.8 must not be given a planner whose options include
+  the holder's (ownership then never returns); and the outlook, built to forecast what follows a visited
+  situation, is not a grade an optimiser can climb: among states near the hold it ranks wrongly by more than its
+  own average error. *Re-use context:* the outlook as a grade is worth retrying only over states the search
+  cannot choose among so finely (few, coarse candidates), or replaced by a worth that is itself a roll-out.
+- (2) The planner's rules: `PARTIAL`. They learn (error at 0.1 to 0.2 s falls from 0.53 to 0.37 of the still
+  state's with fits) and are starved: the planner is newborn in every run. Past 0.3 s they are not yet useful at
+  any count reached. Whether the form is enough with hours of fits is open.
+- (3) The brain's reach: measured. On a moving hand-over it keeps 0.38 in the calmest band and next to nothing
+  beyond; the regulator keeps most for another half-decade of its cost-to-go.
+
+**What the three together say.** The true parts that make the search work are all roll-outs: the model rolls the
+plan, the grade is the holder rolled from the hand-over state, the step-in rule is the holder rolled from the
+present state. The learned parts that replaced them are records (the outlook) and thinly fitted one-step rules.
+The brain already owns one learned roll-out that works: the holder's own look-ahead of a third of a second, with
+a model six hours old. The proposal that follows (not built): the grade of a hand-over state and the step-in
+test become the holder's own look-ahead run from that state (its own predicted error at the end of its
+horizon), in place of the outlook; and the planner's rules are saved with the brain and grown over hours, with
+the free blocks kept to the 0.1 to 0.2 s where they have skill.

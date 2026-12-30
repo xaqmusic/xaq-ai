@@ -94,7 +94,7 @@ public:
         node_ = tok->winner_id; nodes_n_ = tok->node_count; tle_ = tok->tle;
         if (node_ >= 0) {
             alive_[node_] = true;
-            if (tok->winner_prototype.size() == Z) { auto& pr = proto_[node_]; for (int i = 0; i < Z; ++i) pr[i] = tok->winner_prototype(i); }
+            if (tok->winner_prototype.size() == Z) { auto& pr = proto_[node_]; double d2 = 0; for (int i = 0; i < Z; ++i) { pr[i] = tok->winner_prototype(i); const double e = v(i) - pr[i]; d2 += e * e; } q2n_ += 1; q2_ += (d2 - q2_) / std::min(q2n_, 5000.0); }
             x_[0] = 1.0; for (int i = 0; i < Z; ++i) x_[i + 1] = v(i);
             if (node_ != last_) push(false);
         }
@@ -136,9 +136,14 @@ public:
         for (auto const& kv : proto_) { double d = 0; for (int i = 0; i < Z; ++i) { const double e = v[i + 1] - kv.second[i]; d += e * e; } if (d < bd) { bd = d; best = kv.first; } }
         auto it = nodes_.find(best); if (it == nodes_.end()) return base_;
         const double flat = (it->second.o * it->second.went + base_ * 10.0) / (it->second.went + 10.0);
-        if (!local_ || it->second.went < 4.0 * (Z + 1)) return flat;
-        return std::min(1.0, std::max(0.0, it->second.r.predict(v)));
+        const double val = (!local_ || it->second.went < 4.0 * (Z + 1)) ? flat : std::min(1.0, std::max(0.0, it->second.r.predict(v)));
+        if (!support_) return val;
+        const double w = 1.0 / (1.0 + bd / std::max(1e-12, q2_));
+        return w * val + (1.0 - w) * base_;
     }
+    // Plan 14.12, off by default: outlook_at is drawn toward the base rate by the state's distance from the nearest
+    // situation, over the map's own mean squared quantisation error.
+    void set_support(bool on) { support_ = on; }
     Score const& score_all() const { return all_; }
     Score const& score_probe() const { return probe_; }
     double base() const { return base_; }
@@ -158,6 +163,7 @@ private:
     double base_ = 0, probe_base_ = 0; int64_t base_n_ = 0, probe_n_ = 0;
     std::deque<Open> open_; std::unordered_map<int, Node> nodes_; std::unordered_map<int, bool> alive_;
     std::unordered_map<int, std::array<double, Z>> proto_;
+    bool support_ = false; double q2_ = 0, q2n_ = 0;
     Score all_, probe_; bool arrival_own_ = false; double prior_a_ = 10.0; std::vector<Pair> pairs_;
 };
 using PendulumCartOutlook = PendulumCartOutlookT<5>;
