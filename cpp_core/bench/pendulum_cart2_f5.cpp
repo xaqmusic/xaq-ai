@@ -106,6 +106,7 @@ Out run(Cfg const& c, int seed) {
     PendulumCart2Reference ref(p); PendulumCart2Params pm = p; pm.disturbance = 0.0; PendulumCartRng srn(555 + seed);
     PendulumCartArbiter judge2; judge2.tie_to_planner = true; judge2.accrue = true;
     Cand sbest; double s_u = 0; bool s_drive = false; double zs[8] = {};
+    double s_now = 0; bool s_ready = true;
     rule.set_support(c.s_support); if (c.s_disc) judge2.tie_to_planner = false; plan.set_dense(c.dense); int64_t lock_left = 0; int lock_bin = 0; bool lock_ok = true;
     auto wrapa = [](double a) { return std::remainder(a, 2.0 * M_PI); };
     auto true_worth = [&](double th1, double th2, double w1, double w2, double x, double v, int ticks, uint64_t hits) {
@@ -125,10 +126,12 @@ Out run(Cfg const& c, int seed) {
             h[0] = std::atan2(q[0], q[1]); h[1] = std::atan2(q[2], q[3]); h[2] = q[4]; h[3] = q[5]; h[4] = q[6]; h[5] = q[7]; }
         const double zz[8] = {std::sin(h[0]), std::cos(h[0]), std::sin(h[1]), std::cos(h[1]), h[2], h[3], h[4], h[5]};
         cd.bid = rule.outlook_at(zz) * (c.s_disc ? std::pow(1.0 - 1.0 / c.within, SB * cd.k) : 1.0);
-        cd.cost = c.s_grade == 0 ? true_worth(h[0], h[1], h[2], h[3], h[4], h[5], SH - cd.k * SB, hits) : -cd.bid; };
+        if (c.s_grade == 2) { const double dt = p.tick_dt, st[7] = {h[0], h[1], h[2] * dt, h[3] * dt, h[4], h[5] * dt, cd.k > 0 ? cd.u[cd.k - 1] : s.last_command()};
+            cd.cost = s.brain().prospect(st) + 1e6 * static_cast<double>(hits); }
+        else cd.cost = c.s_grade == 0 ? true_worth(h[0], h[1], h[2], h[3], h[4], h[5], SH - cd.k * SB, hits) : -cd.bid; };
     auto s_search = [&](bool free_only) {
         Cand keep = sbest; if (keep.k > 0) { for (int i = 0; i + 1 < SNB; ++i) keep.u[i] = keep.u[i + 1]; --keep.k; } s_eval(keep);
-        Cand now; s_eval(now); if (now.cost <= keep.cost) keep = now;
+        Cand now; s_eval(now); s_now = now.cost; if (now.cost <= keep.cost) keep = now;
         (void)free_only;
         for (int round = 0; round < 2; ++round) { Cand rb = keep;
             for (int i = 0; i < c.s_cands; ++i) { Cand x = keep;
@@ -173,11 +176,12 @@ Out run(Cfg const& c, int seed) {
                 const bool drove = s_drive; bool may = true;
                 if (c.s_step == 0) may = true_worth(tr.theta1, tr.theta2, tr.omega1, tr.omega2, tr.x, tr.v, SH, 0) >= c.s_thr;
                 if (!may) { sbest = Cand{}; s_drive = false; }
-                else { s_search(false);
+                else { s_ready = c.s_grade != 2 || s.brain().prospect_begin(); if (s_ready) s_search(false); else sbest = Cand{};
                     if (c.s_step == 1) may = judge2.decide(rule.outlook(), sbest.bid) == 1;
+                    if (c.s_step == 3) may = s_ready && s_now - sbest.cost > s.brain().imagined_miss_mean();   // the lead must exceed the look-ahead's own running miss
                     if (c.s_step == 2) { auto const& sc = rule.score_all(); may = sc.n > 0 && sbest.bid - rule.outlook() > std::sqrt(sc.se / sc.n); }   // the lead must exceed the outlook's own forecast error
                     s_drive = may && sbest.k > 0; s_u = s_drive ? sbest.u[0] : 0.0; }
-                if (std::getenv("OGMA_SDEBUG") && seed == 0) std::fprintf(stderr, "t %d held %d a1 %.1f a2 %.1f hold_bid %.3f plan_bid %.3f k %d may %d drive %d u %.1f base %.3f\n", t, (int)s.held(), wrapa(tr.theta1) * 57.3, wrapa(tr.theta2) * 57.3, rule.outlook(), sbest.bid, sbest.k, (int)may, (int)s_drive, s_u, rule.base());
+                if (std::getenv("OGMA_SDEBUG") && seed == 0) std::fprintf(stderr, "t %d held %d a1 %.1f a2 %.1f hold_bid %.3f plan_bid %.3f k %d may %d drive %d u %.1f base %.3f now %.3g best %.3g miss %.3g\n", t, (int)s.held(), wrapa(tr.theta1) * 57.3, wrapa(tr.theta2) * 57.3, rule.outlook(), sbest.bid, sbest.k, (int)may, (int)s_drive, s_u, rule.base(), s_now, sbest.cost, s.brain().imagined_miss_mean());
                 if (c.s_probe && s_drive) {                                  // the rules against the true equations over the chosen free blocks
                     PendulumCart2 m(pm); m.reset(tr.theta1, tr.theta2, tr.omega1, tr.omega2, tr.x, tr.v); for (int i = 0; i < sbest.k * SB; ++i) m.step(sbest.u[i / SB]);
                     double q[8], fits = 1e300; bool ok = true; for (int i = 0; i < 8; ++i) q[i] = zs[i] * plan.scale(i);

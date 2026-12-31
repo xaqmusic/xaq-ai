@@ -462,6 +462,11 @@ public:
     double imagined_mean() const { return im_pred_; }
     double imagined_real_mean() const { return im_real_; }
     double imagined_miss_mean() const { return im_miss_; }
+    // Plan 14.13 (read-only): the holder's own prospect from a state the links are not in.  start: both angles, both
+    // changes a tick, the cart's place and its change a tick, the last command.  prospect_begin() once before a batch.
+    bool prospect_begin() const { if (!recall_ || have_ < 3) return false; double z[6]; state_now(z); return recall_->imagine_begin(z); }
+    double prospect(const double* start) const { return imagine(nullptr, nullptr, nullptr, 0, nullptr, start); }
+    double tick_seconds() const { return dt_; }
     double act_c(int j) const { return o_.rate_filter == 2 ? fc_[j] : (j ? c2_ : c1_); }      // the change per tick the acting side reads
     double raw_c(int j) const { return (o_.rate_filter == 1 || o_.rate_filter == 3) ? raw_[2 + j] : (j ? c2_ : c1_); }   // the encoder's own one-tick change
     double filter_gain() const { return fgain_; }          // recent gain on the change, per unit of angle correction
@@ -512,17 +517,18 @@ private:
     // Attempts in imagination (§12.7).  The memory drives from the present state through the brain's own rules for
     // recall_imagine_ticks ticks, the present situation's rule adjusted by d (nullptr: as it is); the summed error.
     struct Trace { std::vector<double> q1, q2, e, u; void clear() { q1.clear(); q2.clear(); e.clear(); u.clear(); } };
-    double imagine(const double* d, std::vector<double>* seq = nullptr, Trace* tr = nullptr, int block = 0, double* warn_out = nullptr) const {
+    double imagine(const double* d, std::vector<double>* seq = nullptr, Trace* tr = nullptr, int block = 0, double* warn_out = nullptr, const double* start = nullptr) const {
         int rhint = -1;
         const int warn_at = o_.recall_warn_tick > 0 ? std::min(o_.recall_warn_tick, o_.recall_imagine_ticks) : o_.recall_imagine_ticks;
         if (block <= 0) block = o_.recall_imagine_block > 0 ? o_.recall_imagine_block : o_.block;
         double q1 = q1_, q2 = q2_, c1 = c1_, c2 = c2_, x = x_, dx = dx_, up = acc_, e1 = e1_, e2 = e2_, u = 0.0, cost = 0.0; int hint = -1;
+        if (start) { q1 = start[0]; q2 = start[1]; c1 = start[2]; c2 = start[3]; x = start[4]; dx = start[5]; up = start[6]; e1 = e2 = 0.0; }
         uint64_t ns = im_seed_;
         const double sr = scale_rate() * dt_ * dt_;
         for (int k = 0; k < o_.recall_imagine_ticks; ++k) {
             if (k % block == 0) {
                 double z[6];
-                if (k == 0) state_now(z);
+                if (k == 0 && !start) state_now(z);
                 else if (o_.imagine_noise) {
                     // what the rules will read is not what the links do: each imagined reading of a change carries a
                     // draw of the brain's own prediction miss (the same draws for every attempt imagined on this tick)

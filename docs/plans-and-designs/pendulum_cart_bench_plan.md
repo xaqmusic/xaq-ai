@@ -6503,3 +6503,87 @@ a model six hours old. The proposal that follows (not built): the grade of a han
 test become the holder's own look-ahead run from that state (its own predicted error at the end of its
 horizon), in place of the outlook; and the planner's rules are saved with the brain and grown over hours, with
 the free blocks kept to the 0.1 to 0.2 s where they have skill.
+
+### 14.13 Stage F6d: the hand-over graded by the holder's own look-ahead (design and predictions written 2026-12-30 before any run)
+
+§14.12 ended on a proposal: the parts that work are roll-outs, and the brain owns one. In a held stretch the
+holder chooses by imagining its memory's rules driving its own learned model for 50 ticks and summing the error
+it expects (§12.7; `imagine`). That sum from the present state is the holder's own prospect. This stage reads the
+same sum from a state the links are not in.
+
+**Built (all off by default).**
+
+- `PendulumCart2Brain::prospect_begin()` and `prospect(start)`: the holder's imagined roll, its rules unadjusted,
+  from a given state (both angles, both changes a tick, the cart's place and change a tick, the last command),
+  the summed error over the holder's own horizon. Read-only: nothing is learned from it.
+- `--s_grade 2`: a candidate's grade is the holder's prospect from its hand-over state; "the holder now" is the
+  prospect from the present state. Lower is better.
+- `--s_step 3`: the search takes the cart at a decision only when its best candidate's prospect is better than
+  the present state's by more than the look-ahead's own running miss (`imagined_miss_mean`: the mean size of
+  imagined sum less what then happened, which the brain already keeps and saves). No ownership, no new constant.
+
+The model of the free blocks stays true in the first arms (an instrument), so the stage tests the grade and the
+step-in rule; the last arm swaps the model as well.
+
+**Arms** (4 six-hour brains, 600 s, the holder alone for the first 60 s, `--guard 3 --release 1 --freeze 1`, the
+brain as holder throughout): (a) grade 2 with the true step-in rule; (b) grade 2 with step 3; (c) the true grade
+with step 3; (d) grade 2, step 3 and the planner's rules as the model, fitted at every tick (all learned).
+
+**Read-outs** as §14.11, with the search's share of the held ticks read first (the trap of §14.12).
+
+**Predictions.**
+
+1. *(b)* does not damage the hold (releases recovered at a half, the search's share of the held ticks under
+   0.10) and its level is above the holder alone: 7° or more in the last third (the holder alone 5.2°), short of
+   15°. The holder's rules and model were learned inside the hold, so its prospect is trusted near it and not
+   far out.
+2. *(a)* at or under (b): the true step-in rule asks about the regulator's prospect, not the brain's.
+3. *(c)* at the holder alone, as every true-grade arm with the brain as holder has been.
+4. *(d)* at the holder alone, without damage: the free blocks are rolled by rules with almost no practice.
+
+**Built (2026-12-30).** `prospect_begin`, `prospect` (the imagined roll takes an optional start state),
+`--s_grade 2`, `--s_step 3`. With them off the bench prints the same bytes as before on three arms (release with a
+frozen holder; the learned search with step 2; the arbiter by bids).
+
+**A one-brain trace before the arms (`OGMA_SDEBUG=1`).** In a calm hold the prospect of the present state is 0.1
+to 1 and the look-ahead's running miss is 32, so the search stays out. The prospect stays there until the links
+are going and then rises a thousand-fold inside one decision (3,230 with the upper link at 8.8°; the hold was
+lost three decisions later). In the swing every candidate's prospect is 140 to 300 against 10³ to 10⁶ for the
+present state, so the search drives nearly all of it.
+
+**Result (4 brains, 600 s, the brain as holder).**
+
+| arm | model | grade | step-in | recovered, by third | level, last third (°) | past 45° and recovered | search's share: held / swing |
+|---|---|---|---|---|---|---|---|
+| (a) | true | look-ahead | true | 0.63 / 0.48 / 0.52 | 6.3 (3.5–6.9) | 0 | 0.05–0.06 / 0.83–0.88 |
+| (b) | true | look-ahead | look-ahead's miss | 0.63 / 0.47 / 0.52 | 6.3 (4.3–6.3) | 0 | 0.06–0.08 / 0.81–0.88 |
+| (c) | true | true | look-ahead's miss | 0.62 / 0.50 / 0.52 | 5.2 (4.7–6.9) | 3 | 0.06–0.07 / 0.84–0.88 |
+| (d) | rules, every tick | look-ahead | look-ahead's miss | 0.59 / 0.44 / 0.51 | 4.7 (1.0–4.7) | 0 | 0.07–0.10 / 0.88–0.93 |
+
+The holder alone on these brains: 5.2 to 5.7°.
+
+**Against the predictions.** (1) half met: the hold is not damaged (a half recovered, the search in 6 to 8 % of
+the held ticks), and the level is the holder's own, not 7° or more. (2) met (equal). (3) met. (4) met, with a
+slightly lower level in two brains.
+
+**Verdicts (signals, n = 4).** Step-in on a lead above the look-ahead's own miss: `WORKING` as a rule that does
+not harm the hold, where every rule on the outlook did (§14.12). The holder's look-ahead as the grade of a
+hand-over state: `NULL` for reach: with a true model under it, the search drives 85 % of every swing toward the
+states the look-ahead rates best and none is kept. *Re-use context:* the look-ahead was learned inside the hold;
+its prospect for a state outside it is the rules and the model read where neither was fitted. It can be retried
+as a grade once the holder has lived hand-overs from motion.
+
+**Where §14.10 to §14.13 leave the two-loop form.** With true parts and a holder of the regulator's reach it
+raises the links from near hanging. The brain's holder keeps a hand-over only from near rest (12 of 32 in the
+calmest band, next to none beyond; §14.12), sees a loss a tenth of a second before it (the trace above), and
+takes the cart cleanly from a controller that has calmed the links first (§14.11, `--s_lead`). No grade tried,
+true or learned, makes a one-second search deliver states that calm. The part to work on is the holder's reach
+on moving hand-overs; the planner's parts cannot be judged until it has one.
+
+**Proposed next (not built).** A life of hand-overs for a learning holder, with the regulator as a named
+scaffold that is withdrawn: after each release the regulator has the cart for a lead time and then the brain;
+the lead time shortens after each hand-over the brain keeps and lengthens after each it loses, so it settles
+where half are kept, as the release level does. The brain learns from its own error as it always has; the
+regulator's commands are never shown to it. Read: the lead time and the share of moving hand-overs kept
+(`--s_lock`) over hours, against a frozen holder. §14.10's learning holder did not widen in 30 minutes at rest,
+so the run is hours and the prediction is uncertain.
