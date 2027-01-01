@@ -997,14 +997,22 @@ public:
         p3_held_ = false; swing_ = true; swing_left_ = p3_wait_; p3_up_ = 0; age_ = 0; p3_swing_age_ = 0; }
     // §14.10: a hand sets both links at rest at the angles given and lets go.  Inside the fall angle the release is a
     // held stretch to the brain (as a placed start is); outside it is a swing.  The stretch or swing in progress is closed.
-    void release(double th1, double th2) {
+    void release(double th1, double th2, double w1 = 0.0, double w2 = 0.0, double x = 0.0, double v = 0.0) {   // §14.14: with rates and the cart off its centre and moving
         if (p3_held_) { holds_.push_back({age_ * p_.tick_dt, ticks_ * p_.tick_dt, true}); p3_from_.push_back(p3_caught_); brain_.ended(false); if (p3_guard_) brain_.swing_keep(p3_guard_); }
         else p3_swings_.push_back({p3_swing_age_ * p_.tick_dt, ticks_ * p_.tick_dt, false});
-        rig_.reset(th1, th2); prev_ = rig_.observe(); brain_.handled(); brain_.observe(prev_.steps, prev_.encoder1, prev_.encoder2, 0.0, false);
+        rig_.reset(th1, th2, w1, w2, x, v); prev_ = rig_.observe(); brain_.handled(); brain_.observe(prev_.steps, prev_.encoder1, prev_.encoder2, 0.0, false);
         if (std::fabs(th1) < kFall && std::fabs(th2) < kFall) { if (p3_guard_) brain_.swing_restore(); p3_held_ = true; p3_caught_ = false; swing_ = false; age_ = 0; }
         else { p3_held_ = false; swing_ = true; swing_left_ = p3_wait_; p3_up_ = 0; age_ = 0; p3_swing_age_ = 0; }
     }
-    bool reload_brain(std::string const& path) { return brain_.load(path); }   // §14.10: the brain as it was saved; the rig is not touched
+    // §14.14: another loop hands the cart to the holder in a swing.  If the brain reads both links inside the fall angle
+    // the swing ends there and a held stretch starts (the brain acts with its memory again), as it does at a catch.
+    bool engage() {
+        if (!p3_ || p3_held_) return false;
+        double z[6]; brain_.read(z); if (!(std::abs(z[0]) < kFall && std::abs(std::remainder(z[0] + z[1], 2.0 * M_PI)) < kFall)) return false;
+        p3_swings_.push_back({p3_swing_age_ * p_.tick_dt, ticks_ * p_.tick_dt, true}); p3_held_ = true; p3_caught_ = true; swing_ = false; age_ = 0; brain_.resume(); if (p3_guard_) brain_.swing_restore();
+        return true; }
+    bool reload_brain(std::string const& path) { return brain_.load(path); }
+    bool save_brain(std::string const& path) const { return brain_.save(path); }   // §14.10: the brain as it was saved; the rig is not touched
     bool held() const { return p3_held_; }
     bool caught() const { return p3_caught_; }                           // the held stretch in progress began with a catch
     int64_t swing_age() const { return p3_swing_age_; }

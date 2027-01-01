@@ -6587,3 +6587,154 @@ where half are kept, as the release level does. The brain learns from its own er
 regulator's commands are never shown to it. Read: the lead time and the share of moving hand-overs kept
 (`--s_lock`) over hours, against a frozen holder. §14.10's learning holder did not widen in 30 minutes at rest,
 so the run is hours and the prediction is uncertain.
+
+### 14.14 Stage F6e: a life of moving releases for a learning holder (operator's direction, 2026-12-31; design and predictions written before any long run)
+
+**The question.** Every placing in the holders' six hours was each link within ±2° of upright, still, the cart
+at rest at its centre (§12). A planner delivers links that turn and a cart that is off its centre and moving.
+§14.13's proposal put the regulator in front of the holder as a scaffold. The operator's form is simpler and
+uses no second controller: the hand, which is already the scaffold of every life here, lets go of moving links,
+at a width that follows what the brain recovers. Wider starts were tried once (§13.3: 30-minute lives, an
+earlier brain that held 2 to 3 s, at rest only; `NULL` at that power, re-use context a longer life and starts
+with a turning rate). This is that retry.
+
+**Built (one lever, default off; with it off the bench output is byte-identical to the build before, checked on
+two arms).** `--r_move m` on the release staircase of §14.10. At level L each link is let go at an angle drawn
+with spread L, as before, and also:
+
+| what the hand sets | spread at level L | at L = 5° |
+|---|---|---|
+| each link's turning rate | m · L · √(g / (l1 + l2)), the rate a link at that tilt reaches falling for one natural period | 0.35 rad/s |
+| the cart's offset | m · (L / 45°) · half the travel, kept within 0.6 of the travel | 2.2 cm |
+| the cart's speed | m · (L / 45°) · half the top speed, kept within 0.6 of it | 8 cm/s |
+
+The brain watches the release for `--r_watch` ticks (3, 60 ms) with the cart's command at zero before it has the
+cart: its rates are read from encoder differences and a hand-over in the two-loop form is always watched. The
+level moves as before (times 1.1 on a recovery, divided by it on a miss), so it settles where half are
+recovered. `--save DIR` writes the brains at the end of the life. The scales in the table are the hand's, a
+scaffold's settings; nothing in the brain reads them.
+
+**Smoke (2 brains, 90 s, learning):** level 2.2 to 2.7° on moving releases, against about 5° at rest.
+
+**Arms.**
+
+| arm | holder | releases | brains | life |
+|---|---|---|---|---|
+| A | learns | moving | 16 | 3 h |
+| B | read back from its file at every release | moving | 16 | 30 min |
+| A0 (added 2026-12-31 once the second machine was free) | learns | at rest (§14.10's releases) | 16 | 3 h |
+| then, on arm A's saved brains, read back at every release: C moving releases, D releases at rest, E the true-model search with the lock of §14.12 | | | | |
+
+**Predictions.**
+1. B: the frozen holder's level on moving releases is flat by third and about half its level at rest (2.5 to 3°).
+2. A: the level rises by third and ends at 1.5 times B's or more in a majority of brains. This is the one the
+   stage is run for and I hold it at about even odds: §14.10's learning arm did not widen in 30 minutes at rest.
+3. C against B: the same reading with learning stopped, so the gain is in what was saved, not in the last
+   minutes' adaptation.
+4. D: the level at rest is not below 4.7° (the hold is not damaged) and not far above 5.7° (reach from rest sits
+   at a linear controller's edge and practice on moving states should not move it).
+5. E: hand-overs kept in the calmest band (regulator's cost-to-go 100 to 320) rise above the 12 of 32 of §14.12.
+
+6. A0 is the control for hours alone: its saved brains, on tests C and E, read as B does. If they improve as A's do, the gain is three more hours of releases of any kind, not the motion in them.
+
+*Machines.* A runs on the dev machine, B and A0 on the second; the bench's output on the two is byte-identical on a two-brain release run.
+
+**What would count as no.** A's level by third within 10 % of B's: `NULL` at three hours. The re-use context
+would then be the choose-by-look-ahead step itself (the trace of §14.13: the look-ahead sees a loss a tenth of a
+second ahead), which no amount of placing changes.
+
+**Results (2026-12-31; 16 brains unless said; level = the width at which half the releases are recovered, median
+over brains, by third of the life).**
+
+| arm | holder | releases | level |
+|---|---|---|---|
+| A | learns, 3 h (about 31,000 releases) | moving | 2.4 / 2.4 / 2.4° |
+| B | frozen, 30 min | moving | 2.7 / 2.9 / 2.7° |
+| A0 | learns, 3 h | at rest | 4.7 / 4.7 / 4.7° |
+| C | A's saved brains, frozen | moving | 2.4° |
+| C0 | A0's saved brains, frozen | moving | 2.4° |
+| D | A's saved brains, frozen | at rest | 4.3 / 4.7 / 4.7° |
+| E | search hand-overs kept, band 100 to 320 | | original 5 of 15; after A 2 of 22; after A0 3 of 14 |
+
+**Against the predictions.** (1) met. (2) failed: no brain of 16 rises, and A ends level with B. (3) moot: nothing
+was gained to save. (4) met: the hold is undamaged. (5) failed. (6) A0's brains read as A's do.
+
+**Verdict.** Practice on wider and moving releases, for a mature holder: `NULL` at three hours and 16 brains, with
+a control for hours alone. It is a loud null (flat in every brain, every third). *Re-use context:* a newborn
+raised on releases at its own level from the start (these brains were six hours old, and §13.10 found a mature
+brain slow to change); a lever on plasticity at a plateau (the operator's suggestion, parked).
+
+**Checks run before recording it (§3.2), and what they turned up.** Instruments added to the bench, all default
+off: `--r_watch`, `--r_probe`, `--encoder`, `--r_fair`, `--s_tight`.
+
+*The room is there.* The regulator with the true equations on the same moving releases (`--s_lead 100`): 6.3°.
+
+*The idle ticks are the cost of a moving release, for any controller.* Moving releases, frozen original brains:
+
+| ticks with the cart idle before the driver has it | brain | regulator | ratio |
+|---|---|---|---|
+| 0 | 4.3° | 6.3° | 0.68 |
+| 1 | 3.5° | 4.7 to 5.2° | 0.7 |
+| 3 (the arms above) | 2.7° | 3.2 to 3.5° | 0.8 |
+| 6 / 10 | 1.7° / 0.7° | | |
+| at rest (§14.10) | 4.7 to 5.2° | 5.7 to 8.4° | 0.7 |
+
+Each 20 ms without a command costs about 14 % of the reach (about 7 per second, the links' own rate of falling
+away). The first regulator arm had no idle ticks and the brain's had three: the "motion halves the reach" reading
+of the first hours was that difference. With the regulator for the first 0.1 / 0.2 / 0.5 s and then the brain
+(no idle ticks): 5.2 / 5.7 / 5.7°.
+
+*Not the encoder.* A hypothesis written before its run: the first rates are read from one-tick encoder
+differences (0.13 rad/s a count), as coarse as the motion released. Encoders 16 times finer: moving 2.9 to 3.2°
+(3 idle ticks), 3.9° (1), at rest 5.2°. A small gain; refuted as the cause.
+
+*Not small commands.* At one fixed width the brain's largest command of the first half second is the motor's
+limit and its mean 0.52 to 0.57 of it in recoveries, against the regulator's 0.32; recovered 32 % against 73 %
+(moving, 4°, the brain with 3 idle ticks) and 42 % against 59 % (at rest, 6°).
+
+*The ratio holds as motion dominates.* Motion ×3 for the same tilt: 2.2 to 2.4° against 3.5 to 3.9°; ×10: 0.7 to
+0.9° against 1.2 to 1.4°; ×30: both at the staircase's floor.
+
+**What this corrects.** §14.12 and §14.13 read the brain's holder as weak on moving hand-overs (12 of 32 kept in
+the calmest band where the regulator keeps most). On releases, moving or still, at equal idle time, its reach is
+about two thirds of the regulator's in every direction tried. The hand-over test was not a fair reading of the
+holder: the search grades a candidate by rolling the regulator from the hand-over state, so it delivers states the
+regulator keeps, and the regulator kept them. *Process note:* an instrument that selects its test cases by one
+contestant's own forecast grades that contestant.
+
+**A holder-matched true grade, first try (`--s_tight f`; 8 brains, 600 s, brain holder, all else true).** The
+grade and the step-in test roll the regulator from the state with every deviation from upright multiplied by f.
+Level in the last third: f = 1: 5.2°; 1.25: 4.7°; 1.5: 3.5°; 2: 1.4°; 3: 0.5°; the search's share of the held
+ticks 3 % rising to 8 %. `REGRESSION` (signal). The tighter test takes the cart from a holder that would have
+kept it, and the one-second search then has no candidate that returns a state calm enough. A scaled regulator is
+a crude stand-in for this brain; the cell is still open in its proper form.
+
+**Where this leaves the form.** The regulator as holder under the true search raises releases to a level of 38°
+(§14.11); the brain as holder, 5 to 6°, although its reach on releases is two thirds of the regulator's. That
+gap is not explained by reach. Two readings remain, not yet separated: the regulator after a hand-over is doing
+the grade's own plan (it is the controller the grade rolled), which no other holder can be; or the search needs
+more than a second of free commands to deliver into a smaller region.
+
+**Proposed next (not built).** The missing cell done properly, as an instrument: grade each candidate by rolling
+a copy of *this brain* through the true model from the hand-over state. About 80 times the cost of a run (8
+candidates, 1 s), affordable for 4 to 8 brains over the two machines. If the brain holder then rises well past
+6°, the form works with the holder we have and the outlook's job is defined (learn that grade). If not, the
+search's one-second reach is the limit and the next work is a longer plan.
+
+**A harness fact found while planning that instrument, and its lever (`--s_wake`; 2026-12-31).** Once a link has
+passed 45° the session is "in a swing": the brain's choosing by its memory and look-ahead is paused
+(`set_recall_pause(swing_)`, the protection of stage F5) until both links have read within 10° and slow for half
+a second. So in every search arm of §14.11 to §14.13 a hand-over after a wide tilt went to the brain without the
+skill that makes it a holder. `--s_wake 1`: when the search leaves the cart in a swing and the brain reads both
+links inside the fall angle, the held stretch starts there (`PendulumCart2Session::engage`). Default off;
+with it off the search arm's output is byte-identical to the build before.
+
+| brain holder, all else true; 16 brains, 600 s | level, last third | recovered after a link had passed 45°, by third |
+|---|---|---|
+| as before | 5.2° (3.5 to 6.9) | 0 / 2 / 3 |
+| `--s_wake 1` (engaged 288 times) | 5.7° (3.9 to 6.9) | 0 / 7 / 17 |
+
+`PARTIAL` (signal): five times as many recoveries from beyond 45°, from a small base, and half a degree of level.
+It is a fault worth having out of the way and it is not the explanation of the 38° against 6° gap. (A third arm
+with the lock of §14.12 engaged once: the lever is written to stand aside while the lock holds the search out;
+nothing is read from it.) The proposed instrument above stands, and should carry `--s_wake 1`.

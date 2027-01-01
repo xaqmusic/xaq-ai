@@ -47,7 +47,7 @@ using Planner2 = PendulumCartPlannerT<8, 2>;
 struct Cfg { std::string resume; int seeds = 20, jobs = 16, arb = 0, tracks = 16, roll = 5, within = 100, world = 7000; bool tie = false, accrue = false, per_seed = false, near = false, rest = false, gentle = false; int track = 20;
              double seconds = 1800, warm = 60, knock = 5, wait = 20, catch_s = 0.5, hand_until = -1, mie = 0.1, plan_mie = 0.1, disturbance = 0.3, kick = 0, shadow = 300, bar = -1; int guard = 0;
              bool search = false; int s_hold = 0, s_model = 0, s_grade = 0, s_step = 0, s_cands = 48; double s_thr = 50, s_lead = 0, s_lock = 0; bool s_support = false, s_probe = false, s_disc = false, dense = false;
-             bool release = false, freeze = false; double success = 3, limit = 8, step = 1.1, level0 = 2; };
+             bool release = false, freeze = false; double success = 3, limit = 8, step = 1.1, level0 = 2; double r_move = 0; int r_watch = 3; std::string save; bool r_probe = false; int encoder = 0; bool r_fair = false; double s_tight = 1; bool s_wake = false; };
 
 struct Out {
     double up = 0, wall = 0, rule_err = 0; int nodes_plan = 0, nodes_out = 0;
@@ -55,6 +55,7 @@ struct Out {
     // by third of the life: placed starts and how many reached the knock; catch starts and how many reached it; swings and catches
     int placed[3] = {}, placed_ok[3] = {}, caught[3] = {}, caught_ok[3] = {}, swings[3] = {}, catches[3] = {}, ret05[3] = {}, ret1[3] = {};
     std::vector<double> to_catch, caught_len; double longest_ret = 0;
+    int wakes = 0; double rp_n[2] = {}, rp_peak[2] = {}, rp_mean[2] = {}, rp_first[2] = {};   // --r_probe: releases lost / recovered; the largest and the mean command of the first half second as a share of the motor's limit; the first command sent
     int rel[3] = {}, rel_ok[3] = {}, rel_far_ok[3] = {}; std::vector<double> lvl[3]; double widest[3] = {};   // releases (§14.10), by third: made, recovered, recovered after a link passed 45 degrees; the level at each; the widest recovered
     double pr_n[3][3] = {}, pr_e[3][3] = {}, pr_s[3][3] = {}; double lk_n[12] = {}, lk_ok[12] = {};   // §14.12: the rules' error at a hand-over by blocks and fits; hand-overs kept by cost-to-go
     int met = 0, kept = 0;                                                  // held stretches that met the first push, and those still held 1.5 s after it
@@ -65,7 +66,7 @@ struct Out {
 
 Out run(Cfg const& c, int seed) {
     const auto t_start = std::chrono::steady_clock::now();
-    PendulumCart2Params p; p.disturbance = c.disturbance;
+    PendulumCart2Params p; p.disturbance = c.disturbance; if (c.encoder > 0) p.encoder_counts = c.encoder;
     const int hz = static_cast<int>(std::lround(1.0 / p.tick_dt)), TW = static_cast<int>(c.warm * hz), TR = static_cast<int>(c.seconds * hz);
     PendulumCart2BrainOptions o; o.recall = true; o.recall_credit = 2; o.recall_imagine_block = 1; o.recall_miss_sent = 2; o.recall_inherit = 2; o.rate_filter = 3; o.imagine_noise = 1;
     PendulumCart2Session s; s.set_phase3(std::max(1, static_cast<int>(c.catch_s * hz)), -1); s.set_phase3_guard(c.guard);
@@ -95,11 +96,17 @@ Out run(Cfg const& c, int seed) {
     s.set_phase3_wait(c.release ? -1 : wait); s.hang();
     const std::string file = c.resume + "/brain_" + std::to_string(seed) + ".bin";
     double level = c.level0 * M_PI / 180.0, rel_wide = 0; int64_t rel_age = 0; bool rel_far = false, rel_open = false; int rel_third = 0;
-    PendulumCartRng lot(7700 + seed + c.world);
+    PendulumCartRng lot(7700 + seed + c.world); double rp_pk = 0, rp_sm = 0, rp_f = 0;
     auto let_go = [&](int third) {
         if (c.freeze && !s.reload_brain(file)) { std::fprintf(stderr, "seed %d: the brain file could not be read again\n", seed); std::exit(3); }
         const double t1 = std::max(-M_PI, std::min(M_PI, level * lot.normal())), t2 = std::max(-M_PI, std::min(M_PI, level * lot.normal()));
-        s.release(t1, t2); rel_age = 0; rel_far = false; rel_open = true; rel_third = third; rel_wide = std::max(std::fabs(t1), std::fabs(t2)); };
+        if (c.r_move > 0) {   // §14.14: the hand lets go of links that turn and a cart that is off its centre and moving, all at the one level
+            const double w0 = std::sqrt(p.gravity / (p.length1 + p.length2)), f = c.r_move * level / (45.0 * M_PI / 180.0);
+            const double w1 = c.r_move * w0 * level * lot.normal(), w2 = c.r_move * w0 * level * lot.normal();
+            const double x = std::max(-0.6 * p.travel, std::min(0.6 * p.travel, 0.5 * p.travel * f * lot.normal())), v = std::max(-0.6 * p.speed_max, std::min(0.6 * p.speed_max, 0.5 * p.speed_max * f * lot.normal()));
+            s.release(t1, t2, w1, w2, x, v); }
+        else s.release(t1, t2);
+        rp_pk = rp_sm = rp_f = 0; rel_age = 0; rel_far = false; rel_open = true; rel_third = third; rel_wide = std::max(std::fabs(t1), std::fabs(t2)); };
     // §14.11: the search.  True parts read the rig and its equations: instruments, never the brain's.
     constexpr int SB = 5, SNB = 10, SH = 75;
     struct Cand { int k = 0; double u[SNB] = {}; double cost = 0, bid = 0; };
@@ -109,8 +116,8 @@ Out run(Cfg const& c, int seed) {
     double s_now = 0; bool s_ready = true;
     rule.set_support(c.s_support); if (c.s_disc) judge2.tie_to_planner = false; plan.set_dense(c.dense); int64_t lock_left = 0; int lock_bin = 0; bool lock_ok = true;
     auto wrapa = [](double a) { return std::remainder(a, 2.0 * M_PI); };
-    auto true_worth = [&](double th1, double th2, double w1, double w2, double x, double v, int ticks, uint64_t hits) {
-        PendulumCart2 m(pm); m.reset(th1, th2, w1, w2, x, v);
+    auto true_worth = [&](double th1, double th2, double w1, double w2, double x, double v, int ticks, uint64_t hits, double f = 1.0) {
+        PendulumCart2 m(pm); if (f != 1.0) m.reset(f * wrapa(th1), f * wrapa(th2), f * w1, f * w2, f * x, f * v); else m.reset(th1, th2, w1, w2, x, v);   // f: the grade of a holder with 1/f of the regulator's reach (--s_tight)
         for (int i = 0; i < ticks; ++i) { auto const& t = m.truth(); m.step(ref.command(wrapa(t.theta1), wrapa(t.theta2), t.omega1, t.omega2, t.x, t.v)); }
         auto const& t = m.truth(); const double q[6] = {wrapa(t.theta1), wrapa(t.theta2), t.omega1, t.omega2, t.x, t.v};
         double cst = 0; for (int i = 0; i < 6; ++i) for (int j = 0; j < 6; ++j) cst += q[i] * ref.cost_to_go(i, j) * q[j];
@@ -128,7 +135,7 @@ Out run(Cfg const& c, int seed) {
         cd.bid = rule.outlook_at(zz) * (c.s_disc ? std::pow(1.0 - 1.0 / c.within, SB * cd.k) : 1.0);
         if (c.s_grade == 2) { const double dt = p.tick_dt, st[7] = {h[0], h[1], h[2] * dt, h[3] * dt, h[4], h[5] * dt, cd.k > 0 ? cd.u[cd.k - 1] : s.last_command()};
             cd.cost = s.brain().prospect(st) + 1e6 * static_cast<double>(hits); }
-        else cd.cost = c.s_grade == 0 ? true_worth(h[0], h[1], h[2], h[3], h[4], h[5], SH - cd.k * SB, hits) : -cd.bid; };
+        else cd.cost = c.s_grade == 0 ? true_worth(h[0], h[1], h[2], h[3], h[4], h[5], SH - cd.k * SB, hits, c.s_tight) : -cd.bid; };
     auto s_search = [&](bool free_only) {
         Cand keep = sbest; if (keep.k > 0) { for (int i = 0; i + 1 < SNB; ++i) keep.u[i] = keep.u[i + 1]; --keep.k; } s_eval(keep);
         Cand now; s_eval(now); s_now = now.cost; if (now.cost <= keep.cost) keep = now;
@@ -148,6 +155,8 @@ Out run(Cfg const& c, int seed) {
         if (c.release) {
             const int th = std::min(2, 3 * t / TR);
             const bool won = rel_open && s.held() && s.age_seconds() >= c.success, lost = rel_open && !won && rel_age >= static_cast<int64_t>(c.limit * hz);
+            if (c.r_probe && rel_open && rel_age >= 1 && rel_age <= 25) { const double u = std::fabs(s.last_command()) / p.accel_max; rp_pk = std::max(rp_pk, u); rp_sm += u / 25.0; if (rel_age == c.r_watch + 2) rp_f = u; }
+            if (c.r_probe && (won || lost)) { const int k = won ? 1 : 0; r.rp_n[k] += 1; r.rp_peak[k] += rp_pk; r.rp_mean[k] += rp_sm; r.rp_first[k] += rp_f; }
             if (won || lost) { ++r.rel[rel_third]; r.lvl[rel_third].push_back(level * 180.0 / M_PI);
                 if (won) { ++r.rel_ok[rel_third]; r.rel_far_ok[rel_third] += rel_far; r.widest[rel_third] = std::max(r.widest[rel_third], rel_wide * 180.0 / M_PI); }
                 level = std::max(0.5 * M_PI / 180.0, std::min(M_PI, won ? level * c.step : level / c.step)); }
@@ -168,13 +177,14 @@ Out run(Cfg const& c, int seed) {
         const int was = owner, said = judge.decide(rule.outlook(), pl.bid);
         owner = t < static_cast<int>(c.shadow * hz) ? 0 : c.arb == 1 ? said : c.arb == 2 ? (swing ? 1 : 0) : 0;
         if (owner == 1) s.drive_next(pl.u * p.accel_max);
-        if (c.release && c.s_lead > 0 && rel_age <= static_cast<int64_t>(c.s_lead * hz)) { auto const& tr = s.rig().truth(); s.drive_next(ref.command(wrapa(tr.theta1), wrapa(tr.theta2), tr.omega1, tr.omega2, tr.x, tr.v)); owner = 1; }
+        if (c.release && c.r_move > 0 && rel_age <= c.r_watch) s.drive_next(0.0);   // the brain watches the motion for r_watch ticks before it has the cart
+        if (c.release && c.s_lead > 0 && !(c.r_fair && c.r_move > 0 && rel_age <= c.r_watch) && rel_age <= static_cast<int64_t>(c.s_lead * hz)) { auto const& tr = s.rig().truth(); s.drive_next(ref.command(wrapa(tr.theta1), wrapa(tr.theta2), tr.omega1, tr.omega2, tr.x, tr.v)); owner = 1; }
         if (c.search && t >= static_cast<int>(c.shadow * hz)) {
             auto const& tr = s.rig().truth();
             if (lock_left > 0) { lock_ok = lock_ok && std::fabs(wrapa(tr.theta1)) < M_PI / 4 && std::fabs(wrapa(tr.theta2)) < M_PI / 4; if (--lock_left == 0) { r.lk_n[lock_bin] += 1; r.lk_ok[lock_bin] += lock_ok; } }
             if (t % SB == 0 && lock_left == 0) { for (int i = 0; i < 8; ++i) zs[i] = z[i];
                 const bool drove = s_drive; bool may = true;
-                if (c.s_step == 0) may = true_worth(tr.theta1, tr.theta2, tr.omega1, tr.omega2, tr.x, tr.v, SH, 0) >= c.s_thr;
+                if (c.s_step == 0) may = true_worth(tr.theta1, tr.theta2, tr.omega1, tr.omega2, tr.x, tr.v, SH, 0, c.s_tight) >= c.s_thr;
                 if (!may) { sbest = Cand{}; s_drive = false; }
                 else { s_ready = c.s_grade != 2 || s.brain().prospect_begin(); if (s_ready) s_search(false); else sbest = Cand{};
                     if (c.s_step == 1) may = judge2.decide(rule.outlook(), sbest.bid) == 1;
@@ -196,6 +206,7 @@ Out run(Cfg const& c, int seed) {
                     lock_bin = std::max(0, std::min(11, static_cast<int>(std::floor(2.0 * std::log10(std::max(1e-9, cg)))) + 2)); lock_left = static_cast<int64_t>(c.s_lock * hz); lock_ok = true; sbest = Cand{}; } }
             if (lock_left > 0) s_drive = false;
             if (s_drive) { s.drive_next(s_u); owner = 1; }
+            else if (c.s_wake && !s.held() && lock_left <= 0 && s.engage()) ++r.wakes;   // §14.14: the cart goes to the holder with its memory, not to the brain as it is in a swing
             else if (c.s_hold == 1) s.drive_next(ref.command(wrapa(tr.theta1), wrapa(tr.theta2), tr.omega1, tr.omega2, tr.x, tr.v));
         }
         r.hand_overs += owner != was;
@@ -221,6 +232,7 @@ Out run(Cfg const& c, int seed) {
     for (int m = 0; m < 2; ++m) for (int k = 0; k < Planner2::kHorizons; ++k) r.roll[m][k] = plan.roll(k, false, m == 1);
     r.up = static_cast<double>(ups) / TR; r.hold = rule.score_probe(); r.minutes = TR / (60.0 * hz); r.nodes_plan = plan.nodes(); r.nodes_out = rule.nodes();
     r.rule_err = s.brain().error_rms() * 180.0 / M_PI;
+    if (!c.save.empty() && !s.save_brain(c.save + "/brain_" + std::to_string(seed) + ".bin")) std::fprintf(stderr, "seed %d: the brain could not be saved\n", seed);
     r.wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_start).count();
     return r;
 }
@@ -252,8 +264,16 @@ int main(int argc, char** argv) {
         else if (a == "--s_grade") c.s_grade = std::atoi(val());
         else if (a == "--s_step") c.s_step = std::atoi(val());
         else if (a == "--s_cands") c.s_cands = std::atoi(val());
+        else if (a == "--s_wake") c.s_wake = std::atoi(val()) != 0;     // §14.14, a lever: when the search leaves the cart in a swing and the brain reads both links inside the fall angle, the held stretch starts there
+        else if (a == "--s_tight") c.s_tight = std::atof(val());       // §14.14, an instrument: the true grade rolls the regulator from the hand-over state with every deviation from upright multiplied by this
         else if (a == "--s_thr") c.s_thr = std::atof(val());
         else if (a == "--release") c.release = std::atoi(val()) != 0;   // §14.10: a life of releases at a level set by the brain's own recoveries
+        else if (a == "--r_move") c.r_move = std::atof(val());       // §14.14, a lever, 0 = off: releases with turning rates, a cart offset and a cart speed, as a multiple of the natural scales
+        else if (a == "--r_watch") c.r_watch = std::atoi(val());     // ticks the brain watches a moving release before it has the cart
+        else if (a == "--save") c.save = val();                      // the brains at the end of the life are written here
+        else if (a == "--r_fair") c.r_fair = std::atoi(val()) != 0;   // an instrument: the regulator of --s_lead also waits out the watch ticks of a moving release
+        else if (a == "--encoder") c.encoder = std::atoi(val());     // an instrument: the encoders' counts per turn (the rig's 2400 when 0)
+        else if (a == "--r_probe") c.r_probe = std::atoi(val()) != 0; // an instrument: the commands of the first half second after a release, by outcome
         else if (a == "--freeze") c.freeze = std::atoi(val()) != 0;     // a lever: the holder is read back from its file at every release
         else if (a == "--success") c.success = std::atof(val());
         else if (a == "--limit") c.limit = std::atof(val());
@@ -312,6 +332,10 @@ int main(int argc, char** argv) {
         std::printf("  held stretches that met the first push of %.1f rad/s: %d; still held 1.5 s after it: %d (%.3f); brains that keep half or more: %d of %d\n", c.kick, met, kept, met ? static_cast<double>(kept) / met : 0.0, all, c.seeds); }
     if (c.release) {
         std::printf("  RELEASES: both links let go at rest at angles drawn with spread L; recovered = held %.0f s within %.0f s; L times %.2f after a recovery, divided by it after a miss, from %.1f degrees; the holder %s\n", c.success, c.limit, c.step, c.level0, c.freeze ? "is read back from its file at every release" : "learns as it always has");
+        if (c.r_move > 0) std::printf("  MOVING RELEASES (x%.2f): at level L each link also turns at a rate drawn with spread L times the natural rate, the cart is off its centre and moving (half the travel and half the top speed at 45 degrees), and the brain watches %d ticks before it has the cart\n", c.r_move, c.r_watch);
+        if (c.r_probe) { double n[2] = {}, pk[2] = {}, mn[2] = {}, fs[2] = {}; for (auto const& r : out) for (int k = 0; k < 2; ++k) { n[k] += r.rp_n[k]; pk[k] += r.rp_peak[k]; mn[k] += r.rp_mean[k]; fs[k] += r.rp_first[k]; }
+            for (int k = 0; k < 2; ++k) std::printf("  THE FIRST HALF SECOND, releases %s (%.0f): the largest command %.2f of the motor's limit, the mean %.2f, the first command the driver of the cart sends %.2f\n", k ? "recovered" : "lost", n[k], n[k] ? pk[k] / n[k] : 0, n[k] ? mn[k] / n[k] : 0, n[k] ? fs[k] / n[k] : 0); }
+        if (c.s_wake) { int w = 0; for (auto const& r : out) w += r.wakes; std::printf("  the holder was engaged in a swing %d times\n", w); }
         int n[3] = {}, ok[3] = {}, far[3] = {}; double wide[3] = {}; std::vector<double> lv[3];
         for (auto const& r : out) for (int k = 0; k < 3; ++k) { n[k] += r.rel[k]; ok[k] += r.rel_ok[k]; far[k] += r.rel_far_ok[k]; wide[k] = std::max(wide[k], r.widest[k]); if (!r.lvl[k].empty()) lv[k].push_back(med(r.lvl[k])); }
         three("releases recovered", ok, n);
